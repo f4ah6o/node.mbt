@@ -122,3 +122,18 @@ test "directory operations queue reads before close and reject sync overlap" {
   directory.finish()
   assert_eq(directory.reserve(true, true, close), "closed")
 }
+
+///|
+test "copy decisions precede filesystem mutations" {
+  assert_eq(copy_step(2, 0, false, true, true, true, false), "descendant")
+  assert_eq(copy_step(1, 1, true, false, true, true, false), "same")
+  assert_eq(copy_step(1, 3, false, false, true, true, false), "copy")
+  assert_eq(copy_step(1, 3, false, false, true, false, false), "skip")
+  assert_eq(copy_step(1, 1, false, false, true, false, true), "exists")
+  assert_eq(copy_step(3, 1, false, false, true, true, true), "symlink")
+  assert_eq(copy_step(2, 2, false, false, true, true, true), "merge")
+  assert_eq(copy_step(2, 0, false, false, true, true, true), "mkdir")
+  assert_eq(descendant("/tmp/a", "/tmp/ab"), false)
+  assert_eq(descendant("/tmp/a", "/tmp/a/b"), true)
+  assert_eq(descendant("/", "/tmp/a"), true)
+}

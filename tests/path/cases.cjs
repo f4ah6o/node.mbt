@@ -36,6 +36,7 @@ const pairs = [
   ['', '.'], ['x', ''], ['foo', 'bar'], ['/a/b', '/a'], ['/', '/x'],
   ['/x', '/'], ['C:/a/b', 'c:\\A\\D'], ['C:/foo', 'D:/bar'],
   ['/a', '/abc'], ['/ab', '/abc'], ['//s', '//serv/share'], ['/a', '//a/one'],
+  ['/abc', '/ab'], ['/abc/def', '/ab'], ['/abc', '/a'],
   ['//a/share', '//a/other/x'], ['//a/share', '//b/other/x'],
   ['//a/x', '//a/x/y/z'], ['C:\\İ\\a', 'c:\\i̇\\b\\test'],
 ];
@@ -44,6 +45,15 @@ const patterns = [
   ['foo', 'foo/**'], ['foo/bar1', 'foo/bar[0-9]'], ['foo/b', 'foo/[!xy]'],
   ['foo/.env', 'foo/*'], ['a.js', '*.{js,ts}'], ['a.js', '?.js'],
   ['a\\b\\c.ts', 'a\\**\\*.ts'], ['FOO', 'foo'], ['x/y', '*/?'],
+  ['lib/index.mjs', '**/*.@(js|mjs)'], ['abcabc', '+(@(a|b)c|a)'],
+  ['xyxy', '*(x|y)'], ['index.js', 'index.?(m)js'], ['lib/a.js', '**/!(a).js'],
+  ['lib/b.js', '**/!(a).js'], ['.git', '!(test)'], ['.git', '@(.git|src)'],
+  ['foo.123', 'foo.{121..125}'], ['foo.122', 'foo.{125..121..2}'],
+  ['file03.ts', 'file{01..05..2}.{ts,js}'], ['file04.ts', 'file{01..05..2}.{ts,js}'],
+  ['dir\\b5', 'dir/{z..a}[[:digit:]]'], ['b69', '[[:alpha:]][[:digit:]]*'],
+  ['.foo', '[.]foo'], ['aaa', '[[:digit:]]*'], ['aa', '+(a|)'], ['x:', 'x[x:]'],
+  ['foo.zz', 'foo.!(ts|js)'], ['.git/data', '**/data'], ['foo', '!foo'],
+  ['a/../b', 'b'], ['a/b', 'a\\*'], ['x', '{a,b,{c,x}}'], ['#note', '#note'],
 ];
 
 for (const ns of ['posix', 'win32']) {
@@ -73,6 +83,13 @@ for (const ns of ['posix', 'win32']) {
     record(ns, 'format', [obj]);
   }
   for (const args of patterns) record(ns, 'matchesGlob', args);
+  for (const arg of [2n, -0, Symbol('name'), { constructor: null },
+    Object.create(null), Object.assign(Object.create(null), { key: 1 })]) {
+    record(ns, 'normalize', [arg]);
+  }
+  for (const arg of ["a'b", '', 'a longer path string than can fit in the error message']) {
+    record(ns, 'format', [arg]);
+  }
   for (const v of [undefined, null, 2, false, {}, []]) {
     for (const op of ['normalize', 'join', 'resolve', 'dirname', 'basename',
       'extname', 'isAbsolute', 'parse', 'toNamespacedPath', 'format']) {
@@ -82,4 +99,5 @@ for (const ns of ['posix', 'win32']) {
     record(ns, 'basename', ['a', v]);
   }
 }
-console.log(JSON.stringify(observations));
+console.log(JSON.stringify(observations, (_, value) =>
+  typeof value === 'bigint' ? String(value) + 'n' : value));

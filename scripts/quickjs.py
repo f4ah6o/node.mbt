@@ -2,6 +2,7 @@
 from pathlib import Path
 import sys
 from quickjs_async import adapt_async
+from quickjs_utilities import adapt_utilities
 
 source = Path(sys.argv[1]).read_text()
 
@@ -59,4 +60,4 @@ int nm_qjs_async_graph(JSModuleDef *m) {
     return nm_visit_async(m, ++before);
 }
 """
-Path(sys.argv[2]).write_text(adapt_async(source))
+Path(sys.argv[2]).write_text(adapt_utilities(adapt_async(source)))

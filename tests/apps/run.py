@@ -21,7 +21,8 @@ FIXTURES = HERE / "fixtures"
 NODE = "v26.15.0"
 COMMIT = "d818f1a89471e73fe9d139b743784b7a9d24224c"
 SEMVER_TREE = "c81e85cf5638aa9c4eafc7b5f2afddfd26b65d44970b0ca5a237fb313410dbab"
-GROUPS = ("semver", "commander", "yaml", "tsc", "express", "ws", "hono", "prettier")
+GROUPS = ("semver", "commander", "yaml", "tsc", "express", "ws", "hono", "prettier",
+          "acorn", "marked", "eslint")
 ENV = {"PATH": "", "LANG": "C.UTF-8", "TZ": "UTC", "NODE_DISABLE_COMPILE_CACHE": "1"}
 LISTEN = re.compile(rb"^LISTEN ([0-9]+)\n")
 TS_FLAGS = ("--pretty", "false", "--target", "ES2020", "--module", "nodenext",
@@ -90,10 +91,14 @@ def cases(semver, modules):
         memory = server + "-memory.cjs"
         yield Case(server, "memory", (memory,), files=(memory, *shared))
         if server == "express":
-            yield Case(server, "wire", ("express-wire.cjs",),
-                       files=("express-wire.cjs", "routes.cjs", "wire.cjs", "duplex.cjs"))
+            files = ("express-wire.cjs", "routes.cjs", "wire.cjs", "duplex.cjs")
+            yield Case(server, "wire", ("express-wire.cjs",), files=files)
+            yield Case(server, "gzip", ("express-wire.cjs", "gzip"), files=files)
+        else:
+            yield Case(server, "deflate", ("ws-deflate.cjs",), files=("ws-deflate.cjs",))
         entry = server + ".cjs"
         yield Case(server, "tcp", (entry,), files=(entry, *shared), server=server)
+    yield Case("ws", "client-tcp", ("ws.cjs",), files=("ws.cjs",), server="ws-client")
 
     yield Case("hono", "fetch", ("hono-fetch.mjs",), files=("hono-fetch.mjs", "hono-app.mjs"))
     yield Case("hono", "wire", ("hono-wire.mjs",),
@@ -108,6 +113,30 @@ def cases(semver, modules):
                stdin='const data={name:"hello",values:[1,2,3]}')
     yield Case("prettier", "json", (prettier, *flags, "json"), stdin='{"values":[1,2,3]}')
     yield Case("prettier", "bad-parser", (prettier, *flags, "not-a-parser"), 1, stdin="42")
+
+    acorn = str(modules / "acorn/bin/acorn")
+    flags = ("--ecma2024", "--module", "--compact")
+    yield Case("acorn", "module", (acorn, *flags), stdin="export const sum=(a,b=1)=>a+b;\n")
+    yield Case("acorn", "tokens", (acorn, *flags, "--tokenize", "--locations"),
+               stdin="let 名前 = '日本語';\n")
+    yield Case("acorn", "syntax", (acorn, *flags), 1, stdin="const bad = ;\n")
+
+    marked = str(modules / "marked/bin/marked.js")
+    config = ("--config", "marked.json")
+    markdown = "# 見出し\n\n- [x] hello **world**\n- [ ] finish\n"
+    yield Case("marked", "html", (marked, *config), stdin=markdown, files=("marked.json",))
+    yield Case("marked", "tokens", (marked, *config, "--tokens"),
+               stdin="text *item*\n", files=("marked.json",))
+    yield Case("marked", "file", (marked, *config, "--output", "article.html", "article.md"),
+               files=("marked.json", "article.md"))
+
+    eslint = str(modules / "eslint/bin/eslint.js")
+    flags = ("--no-config-lookup", "--stdin", "--format", "json", "--rule", "no-undef:error")
+    yield Case("eslint", "version", (eslint, "--version"))
+    yield Case("eslint", "clean", (eslint, *flags), stdin="export const answer = 6 * 7;\n")
+    yield Case("eslint", "missing", (eslint, *flags), 1, stdin="export const answer = missing + 2;\n")
+    yield Case("eslint", "fix", (eslint, *flags, "--rule", "prefer-const:error", "--fix-dry-run"),
+               stdin="let x = 7; export { x };\n")
 
 
 def fixture(name):
@@ -178,7 +207,7 @@ def http_exchange(port, timeout):
     return results
 
 
-def run_server(cmd, cwd, timeout, name, node):
+def run_server(cmd, cwd, timeout, name, client_runtime):
     start = time.monotonic()
     prefix = b""
     effects = {}
@@ -204,8 +233,11 @@ def run_server(cmd, cwd, timeout, name, node):
             if name in ("express", "hono"):
                 effects["requests"] = http_exchange(port, timeout)
             else:
-                client = [node, FIXTURES / "ws-client.mjs", str(port)]
+                entry = "ws-flow.mjs" if name == "ws-client" else "ws-client.mjs"
+                client = [client_runtime, FIXTURES / entry, str(port)]
                 effects["client"] = run(client, cwd, timeout)
+                if effects["client"]["exit"] != 0:
+                    proc.terminate()
         out, err = proc.communicate(timeout=timeout)
     except (TimeoutError, subprocess.TimeoutExpired, OSError, http.client.HTTPException) as exc:
         status = "TIMEOUT" if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)) else "FAIL"
@@ -228,6 +260,8 @@ def execute(case, runtime, opts):
         if case.group != "semver":
             (cwd / "node_modules").symlink_to(opts.modules, target_is_directory=True)
         command = [runtime, *case.args]
+        if case.server == "ws-client":
+            return run_server([opts.node, *case.args], cwd, timeout, case.server, runtime)
         if case.server:
             return run_server(command, cwd, timeout, case.server, opts.node)
         result = run(command, cwd, timeout, case.stdin)
@@ -236,6 +270,9 @@ def execute(case, runtime, opts):
                               for p in sorted((cwd / "out").rglob("*")) if p.is_file()}
             if case.emitted in result["emit"]:
                 result["generated"] = run([runtime, case.emitted], cwd, timeout)
+        if case.group == "marked" and case.name == "file":
+            output = cwd / "article.html"
+            result["emit"] = {"article.html": output.read_text()} if output.is_file() else {}
         return result
 
 
@@ -249,7 +286,16 @@ def reference_failure(case, r):
     if case.group == "tsc" and case.name == "type-error":
         if r["emit"] or "TS2322" not in r["stdout"]:
             return "reference did not reject the assignment without emitting"
-    if case.name in ("memory", "wire", "fetch"):
+    if case.group == "marked" and case.name == "file":
+        if "<table>" not in r["emit"].get("article.html", ""):
+            return "markdown renderer did not generate the table"
+    if case.group == "eslint" and case.name == "missing" and '"ruleId":"no-undef"' not in r["stdout"]:
+        return "reference did not report the missing binding"
+    if case.group == "eslint" and case.name == "fix" and "const x = 7" not in r["stdout"]:
+        return "reference did not emit the corrected source"
+    if case.group == "ws" and case.name == "deflate" and r["stdout"] != "permessage-deflate\nreceived 4096\n":
+        return "compressed frame was not received"
+    if case.name in ("memory", "wire", "gzip", "fetch"):
         messages = r["stdout"].splitlines()
         if len(messages) != 3:
             return "incomplete in-memory exchange"
@@ -273,6 +319,10 @@ def reference_failure(case, r):
         client = r.get("client", {})
         if client.get("exit") != 0 or client.get("stdout") != "echo:日本語\n[2,1,0,255]\nclose 1000 done\n":
             return "websocket exchange incomplete"
+    if case.server == "ws-client":
+        client = r.get("client", {})
+        if client.get("exit") != 0 or not client.get("stdout", "").endswith("closed 1000 done true\n"):
+            return "client framing or close exchange incomplete"
     return None
 
 
@@ -291,11 +341,14 @@ def compare(case, reference, candidate):
         return "NOT_RUN", problem
     if candidate is None:
         return "NOT_RUN", "reference only"
+    for field in ("client", "generated"):
+        if field in candidate:
+            if candidate[field]["status"] != "EXIT":
+                return candidate[field]["status"], f"{field} did not exit normally"
+            if candidate[field]["exit"] != 0:
+                return "FAIL", f"{field} exited with an error"
     if candidate["status"] != "EXIT":
         return candidate["status"], "candidate did not exit normally"
-    for field in ("client", "generated"):
-        if field in candidate and candidate[field]["status"] != "EXIT":
-            return candidate[field]["status"], f"{field} did not exit normally"
     expected, actual = comparable(reference), comparable(candidate)
     if case.server:
         # Preserve the raw transcripts. Only ephemeral ports vary in the protocol.
@@ -366,20 +419,26 @@ def main():
         reference = execute(case, opts.node, opts)
         candidate = None if opts.reference_only else execute(case, opts.runtime, opts)
         status, reason = compare(case, reference, candidate)
+        problem = reference_failure(case, reference)
         entry = {"name": f"{case.group}/{case.name}", "status": status, "reason": reason,
-                 "reference_status": reference_failure(case, reference) or "PASS",
+                 "reference_status": "FAIL" if problem else "PASS", "reference_reason": problem,
                  "input": {"stdin": case.stdin, "files": {n: fixture(n).read_text() for n in case.files}},
                  "reference": reference, "candidate": candidate}
+        if case.group == "ws" and case.server:
+            filename = "ws-flow.mjs" if case.server == "ws-client" else "ws-client.mjs"
+            entry["input"]["files"][filename] = fixture(filename).read_text()
         report["tests"].append(entry)
         print(f"{status:11} {entry['name']} {reason}".rstrip(), flush=True)
     report["summary"] = dict(Counter(c["status"] for c in report["tests"]))
+    if not opts.reference_only and report["runtime_sha256"] and sha256(opts.runtime) != report["runtime_sha256"]:
+        report["error"] = "runtime changed during this run; repeat with one build"
     if opts.out:
         opts.out.parent.mkdir(parents=True, exist_ok=True)
         opts.out.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     print(report["summary"])
     if opts.reference_only:
         return int(any(c["reason"] != "reference only" for c in report["tests"]))
-    return int(any(c["status"] != "PASS" for c in report["tests"]))
+    return int("error" in report or any(c["status"] != "PASS" for c in report["tests"]))
 
 
 if __name__ == "__main__":

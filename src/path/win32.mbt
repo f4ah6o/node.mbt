@@ -221,5 +221,10 @@ fn win_relative(from : String, to : String) -> String? {
   if result.is_empty() && split < b.length() && b[split] == 92 {
     split += 1
   }
-  Some(result.join("\\") + dest[split:b.length()].to_owned())
+  let remainder = if split < b.length() {
+    dest[split:b.length()].to_owned()
+  } else {
+    ""
+  }
+  Some(result.join("\\") + remainder)
 }

@@ -102,3 +102,37 @@ test "deep equality matches paired back edges across maps and sets" {
     deep_equal(cyclic_fixture(1), cyclic_fixture(2), true, false, true),
   )
 }
+
+///|
+test "nested tests use independent bounded queues" {
+  let suite = test_queue(2)
+  assert_eq(suite.take(), -1)
+  for i in 1..=3 {
+    assert_eq(suite.register(), i)
+  }
+  assert_eq(suite.take(), 0)
+  assert_eq(suite.take(), 1)
+  assert_eq(suite.take(), -1)
+  suite.complete()
+  assert_eq(suite.take(), 2)
+  suite.complete()
+  assert_false(suite.idle())
+  suite.complete()
+  assert_true(suite.idle())
+}
+
+///|
+test "todo failures and expected failures do not fail the suite" {
+  let summary = FixedArray::make(7, 0)
+  let todo = test_outcome(false, false, true, false, false)
+  let expected = test_outcome(false, false, false, true, false)
+  assert_false(record_test(summary, false, todo))
+  assert_false(record_test(summary, false, expected))
+  assert_true(record_test(summary, false, "fail"))
+  assert_true(record_test(summary, true, "fail"))
+  assert_eq(summary[0], 3)
+  assert_eq(summary[1], 1)
+  assert_eq(summary[2], 1)
+  assert_eq(summary[3], 1)
+  assert_eq(summary[6], 1)
+}

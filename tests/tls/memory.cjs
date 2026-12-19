@@ -27,6 +27,8 @@ const client = tls.connect({ socket: b, servername: 'localhost', ca: read('ca.pe
 const pieces = []
 server.on('data', chunk => server.write(chunk))
 client.on('secureConnect', () => {
+  console.log('transport', client.setKeepAlive(true) === client, client.setNoDelay(true) === client,
+    client.setTimeout(1000) === client, client.timeout, client.setTimeout(0) === client)
   console.log('verified', client.authorized, client.getPeerCertificate().subject.CN)
   client.write('split')
   client.write(Buffer.from([0, 255, 72]))

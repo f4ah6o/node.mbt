@@ -86,7 +86,49 @@ test "MIME normalization and multipart field decoding" {
   assert_eq(mime("invalid", false), "")
   assert_eq(mime("invalid", true), "text/plain;charset=US-ASCII")
   assert_eq(mime("; charset=UTF-8", true), "text/plain;charset=UTF-8")
-  assert_eq(mime("TEXT/PLAIN; A=1; b=\"a;b\"; a=2", false), "text/plain;a=1;b=\"a;b\"")
+  assert_eq(
+    mime("TEXT/PLAIN; A=1; b=\"a;b\"; a=2", false),
+    "text/plain;a=1;b=\"a;b\"",
+  )
   let fields = parameters("form-data; name=\" a%22b%0d%0A \"", disposition=true)
   assert_eq(fields.get("name"), Some(" a\"b\r\n "))
+}
+
+///|
+test "socket parser reassembles fragments and interleaved control frames" {
+  let wire = b"\x01\x02ab\x89\x01!\x80\x02cd\x82\x00\x88\x02\x03\xe8"
+  for split = 0; split <= wire.length(); split = split + 1 {
+    let reader = SocketReader::new()
+    let events : Array[(Int32, Bytes)] = []
+    for chunk in [wire[:split], wire[split:]] {
+      assert_eq(
+        reader.feed(chunk.to_owned(), (kind, data) => events.push((kind, data))),
+        0,
+      )
+    }
+    assert_eq(events, [(9, b"!"), (1, b"abcd"), (2, b""), (8, b"\x03\xe8")])
+  }
+}
+
+///|
+test "socket parser checks direction, frame types and message bounds" {
+  for
+    frame in [
+      b"\x80\x00", b"\x81\x80", b"\xc1\x00", b"\x09\x00", b"\x88\x01", b"\x82\x7e\x00\x01",
+    ] {
+    assert_eq(SocketReader::new().feed(frame, (_, _) => ()), 1002)
+  }
+  assert_eq(
+    SocketReader::new().feed(b"\x82\x7f\x00\x00\x00\x00\x08\x00\x00\x01", (_, _) => {
+      ()
+    }),
+    1009,
+  )
+  assert_eq(frame_prefix(1, 125), b"\x81\xfd")
+  assert_eq(frame_prefix(2, 126), b"\x82\xfe\x00\x7e")
+  assert_eq(frame_prefix(2, 65536), b"\x82\xff\x00\x00\x00\x00\x00\x01\x00\x00")
+  assert_true(close_code(1000, false))
+  assert_true(close_code(1001, true))
+  assert_false(close_code(1001, false))
+  assert_false(close_code(1006, true))
 }

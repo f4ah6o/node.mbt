@@ -15,5 +15,10 @@ globalThis.__nodeMbt = R;""", Path("lib/engine.js").read_text(), Path("build/run
          "delete globalThis.__nodeMbt;"]
 for name in sys.argv[1:]:
     parts += ["(function(R, H){", Path(name).read_text(), "})(R, H);"]
-parts.append("return R;\n})")
+parts.append("""for (const key of ['process', 'console', 'DOMException', 'EventTarget', 'Event',
+    'CustomEvent', 'AbortSignal', 'AbortController']) {
+  if (Object.hasOwn(globalThis, key)) Object.defineProperty(globalThis, key, {enumerable:false});
+}
+return R;
+})""")
 Path("build/bootstrap.js").write_text("\n".join(parts) + "\n")

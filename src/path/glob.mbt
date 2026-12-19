@@ -7,9 +7,15 @@ priv struct GlobBudget {
 
 ///|
 fn group_at(pattern : String, i : Int32) -> Bool {
-  i + 1 < pattern.length() && pattern[i + 1] == 40 &&
-    (pattern[i] == 64 || pattern[i] == 42 || pattern[i] == 43 ||
-    pattern[i] == 63 || pattern[i] == 33)
+  i + 1 < pattern.length() &&
+  pattern[i + 1] == 40 &&
+  (
+    pattern[i] == 64 ||
+    pattern[i] == 42 ||
+    pattern[i] == 43 ||
+    pattern[i] == 63 ||
+    pattern[i] == 33
+  )
 }
 
 ///|
@@ -59,12 +65,16 @@ fn glob_group(
   }
   if kind == 33 {
     for start = 0; start < count; start = start + 1 {
-      if !starts[start] { continue }
+      if !starts[start] {
+        continue
+      }
       let forbidden = FixedArray::make(count, false)
       for option in options {
         let branch = FixedArray::make(count, false)
         branch[start] = true
-        if !glob_tokens(text, option, branch, budget, depth) { return false }
+        if !glob_tokens(text, option, branch, budget, depth) {
+          return false
+        }
         for i = start; i < count; i = i + 1 {
           forbidden[i] = forbidden[i] || branch[i]
         }
@@ -81,7 +91,9 @@ fn glob_group(
     let mut changed = false
     for option in options {
       let branch = pending.copy()
-      if !glob_tokens(text, option, branch, budget, depth) { return false }
+      if !glob_tokens(text, option, branch, budget, depth) {
+        return false
+      }
       for i = 0; i < count; i = i + 1 {
         if branch[i] && !row[i] {
           row[i] = true
@@ -107,8 +119,11 @@ fn glob_tokens(
   depth : Int32,
 ) -> Bool {
   budget.remaining -= reachable.length()
-  if depth > 32 || budget.remaining <= 0 { return false }
-  if text.has_prefix(".") && !pattern.has_prefix(".") &&
+  if depth > 32 || budget.remaining <= 0 {
+    return false
+  }
+  if text.has_prefix(".") &&
+    !pattern.has_prefix(".") &&
     !pattern.has_prefix("[.]") &&
     (!group_at(pattern, 0) || pattern.has_prefix("!(")) {
     reachable[0] = false
@@ -135,10 +150,19 @@ fn glob_tokens(
     if token == 91 {
       let mut cursor = i + 2
       while cursor < pattern.length() {
-        if pattern[cursor] == 58 && cursor + 1 < pattern.length() &&
-          pattern[cursor + 1] == 93 && pattern[cursor - 1] != 91 {
-          cursor += 2
-          continue
+        if pattern[cursor] == 58 && pattern[cursor - 1] == 91 {
+          let mut stop = cursor + 1
+          while stop + 1 < pattern.length() &&
+                pattern[stop] != 58 &&
+                pattern[stop] != 93 {
+            stop += 1
+          }
+          if stop + 1 < pattern.length() &&
+            pattern[stop] == 58 &&
+            pattern[stop + 1] == 93 {
+            cursor = stop + 2
+            continue
+          }
         }
         if pattern[cursor] == 93 {
           end = cursor
@@ -163,14 +187,19 @@ fn glob_tokens(
 
 ///|
 fn glob_segment(text : String, pattern : String) -> Bool {
-  if text == "" && pattern == "*" { return false }
-  if !pattern.contains("*") && !pattern.contains("?") &&
-    !pattern.contains("[") && !pattern.contains("(") {
+  if text == "" && pattern == "*" {
+    return false
+  }
+  if !pattern.contains("*") &&
+    !pattern.contains("?") &&
+    !pattern.contains("[") &&
+    !pattern.contains("(") {
     return text == pattern
   }
   let row = FixedArray::make(text.length() + 1, false)
   row[0] = true
-  glob_tokens(text, pattern, row, { remaining: 1048576 }, 0) && row[text.length()]
+  glob_tokens(text, pattern, row, { remaining: 1048576, }, 0) &&
+  row[text.length()]
 }
 
 ///|
@@ -209,9 +238,13 @@ fn class_matches(
   while i < end {
     if i + 3 < end && pattern[i] == 91 && pattern[i + 1] == 58 {
       let mut stop = i + 2
-      while stop + 1 < end && pattern[stop] != 58 { stop += 1 }
+      while stop + 1 < end && pattern[stop] != 58 {
+        stop += 1
+      }
       if stop + 1 < end && pattern[stop + 1] == 93 {
-        if class_member(pattern[i + 2:stop], value) { return !negate }
+        if class_member(pattern[i + 2:stop], value) {
+          return !negate
+        }
         i = stop + 2
         continue
       }
@@ -283,7 +316,9 @@ fn glob_path(segments : Array[String], pattern : String) -> Bool {
 ///|
 fn glob_number(input : StringView) -> Int32? {
   let begin = if input.has_prefix("-") { 1 } else { 0 }
-  guard input.length() > begin && input.length() - begin <= 9 else { return None }
+  guard input.length() > begin && input.length() - begin <= 9 else {
+    return None
+  }
   let mut result = 0
   for i = begin; i < input.length(); i = i + 1 {
     guard input[i] >= 48 && input[i] <= 57 else { return None }
@@ -301,20 +336,25 @@ fn glob_range(body : StringView) -> Array[String]? {
   let last = parts[1]
   let (start, end, letters) = match (glob_number(first), glob_number(last)) {
     (Some(start), Some(end)) => (start, end, false)
-    _ if first.length() == 1 && last.length() == 1 &&
-      class_member("alpha", first[0]) && class_member("alpha", last[0]) =>
+    _ if first.length() == 1 &&
+      last.length() == 1 &&
+      class_member("alpha", first[0]) &&
+      class_member("alpha", last[0]) =>
       (first[0].to_int(), last[0].to_int(), true)
     _ => return None
   }
   let step = if parts.length() == 3 {
     guard glob_number(parts[2]) is Some(step) else { return None }
     step.abs().max(1)
-  } else { 1 }
+  } else {
+    1
+  }
   let count = (end - start).abs() / step + 1
   guard count <= 4096 else { return None }
   let padded = (first.length() > 1 && first.has_prefix("0")) ||
     (last.length() > 1 && last.has_prefix("0")) ||
-    first.has_prefix("-0") || last.has_prefix("-0")
+    first.has_prefix("-0") ||
+    last.has_prefix("-0")
   let width = first.length().max(last.length())
   let results = []
   for i = 0; i < count; i = i + 1 {

@@ -13,7 +13,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 CASES = ("util", "args", "assert", "query", "url", "search", "fileurl", "legacy", "metadata",
-         "style", "system", "stack")
+         "style", "system", "stack", "types")
 VECTORS = ("urltestdata.json", "urltestdata-javascript-only.json", "setters_tests.json")
 OFFICIAL = (
     "test-util-format",

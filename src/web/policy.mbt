@@ -81,6 +81,7 @@ pub fn install() -> Unit {
   )
   install_headers()
   install_forms()
+  install_socket()
 }
 
 ///|

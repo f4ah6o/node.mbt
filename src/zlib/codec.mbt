@@ -66,6 +66,49 @@ fn valid_window(mode : Int32, bits : Int32) -> Bool {
 }
 
 ///|
+/// A frame may be reset before its first write, or after a complete end.
+/// Gzip and Zstandard cannot discard an emitted fragment and then write a
+/// new frame behind that fragment. The resulting stream could not be read.
+priv struct Frame {
+  mode : Int32
+  mut pending : Bool
+  mut partial : Bool
+}
+
+///|
+fn Frame::new(mode : Int32) -> Frame {
+  { mode, pending: false, partial: false, }
+}
+
+///|
+fn Frame::start(self : Frame) -> Unit {
+  self.pending = true
+}
+
+///|
+fn Frame::complete(self : Frame, produced : Int32, ended : Bool) -> Unit {
+  self.pending = false
+  self.partial = !ended && (self.partial || produced > 0)
+}
+
+///|
+fn Frame::reset(self : Frame) -> String {
+  if self.pending {
+    return "busy"
+  }
+  if self.partial {
+    if self.mode == 3 {
+      return "gzip"
+    }
+    if self.mode == 10 {
+      return "zstd"
+    }
+  }
+  self.partial = false
+  "reset"
+}
+
+///|
 priv struct Pump {
   mode : Int32
   flush : Int32
@@ -150,10 +193,16 @@ extern "js" fn bind(
   pump : (Int32, Int32, Double, Bool) -> Pump,
   advance : (Pump, Int32, Int32, Bool, Bool, Bool) -> String,
   castagnoli : (Bytes, UInt32) -> UInt32,
+  frame : (Int32) -> Frame,
+  start : (Frame) -> Unit,
+  complete : (Frame, Int32, Bool) -> Unit,
+  reset : (Frame) -> String,
 ) -> Unit =
-  #| (codec, window, validWindow, finish, full, maxFlush, pump, advance, crc32c) => {
+  #| (codec, window, validWindow, finish, full, maxFlush, pump, advance, crc32c,
+  #|  frame, start, complete, reset) => {
   #|   globalThis.__nodeMbt.zlibCore = {
-  #|     codec, window, validWindow, finish, full, maxFlush, pump, advance, crc32c
+  #|     codec, window, validWindow, finish, full, maxFlush, pump, advance, crc32c,
+  #|     frame, start, complete, reset
   #|   };
   #| }
 
@@ -169,5 +218,9 @@ pub fn install() -> Unit {
     Pump::new,
     Pump::advance,
     crc32c,
+    Frame::new,
+    Frame::start,
+    Frame::complete,
+    Frame::reset,
   )
 }

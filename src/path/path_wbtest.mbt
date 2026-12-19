@@ -55,6 +55,7 @@ test "Win32 drive resolution preserves the selected device" {
   assert_eq(relative("C:\\Foo", "c:\\foo\\file", true), "file")
   assert_eq(relative("c:\\İ\\a", "c:\\i̇\\b\\x", true), "..\\b\\x")
   assert_eq(relative("C:\\a", "D:\\b", true), "D:\\b")
+  assert_eq(relative("\\abc", "\\ab", true), "")
   assert_eq(namespaced("C:\\a", "C:\\a"), "\\\\?\\C:\\a")
   assert_eq(namespaced("//s/x", "\\\\s\\x\\"), "\\\\?\\UNC\\s\\x\\")
 }
@@ -79,4 +80,23 @@ test "globstar crosses separators without matching a dotfile" {
   assert_true(matches_glob("foo\\bar\\c.ts", "foo/**/[a-z].{js,ts}", true))
   assert_false(matches_glob("foo/.hidden/index.js", "foo/**/*.js", false))
   assert_false(matches_glob("foo/bar/c.js", "foo/*.js", false))
+}
+
+///|
+test "extglobs handle nested alternatives, repetition and exclusion" {
+  assert_true(matches_glob("lib/index.mjs", "**/*.@(js|mjs)", false))
+  assert_true(matches_glob("abcabc", "+(@(a|b)c|a)", false))
+  assert_true(matches_glob("xyxy", "*(x|y)", false))
+  assert_true(matches_glob("index.js", "index.?(m)js", false))
+  assert_false(matches_glob("lib/a.js", "**/!(a).js", false))
+  assert_false(matches_glob(".git", "!(test)", false))
+  assert_true(matches_glob(".git", "@(.git|src)", false))
+}
+
+///|
+test "brace ranges, padded filenames and bracket classes" {
+  assert_true(matches_glob("file03.ts", "file{01..05..2}.{ts,js}", false))
+  assert_false(matches_glob("file04.ts", "file{01..05..2}.{ts,js}", false))
+  assert_true(matches_glob("dir\\b5", "dir/{z..a}[[:digit:]]", true))
+  assert_false(matches_glob("aaa", "[[:digit:]]*", false))
 }

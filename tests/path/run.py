@@ -2,6 +2,7 @@
 """Compare path results and optional unmodified upstream Node.js test files."""
 
 import argparse
+from collections import Counter
 import hashlib
 import json
 import os
@@ -36,14 +37,21 @@ def run(argv, cwd, extra_env=None):
         status = 'TIMEOUT'
         result.update(code=None, stdout=(e.stdout or b'').decode(errors='replace'),
                       stderr=(e.stderr or b'').decode(errors='replace'))
+    except OSError as error:
+        status = 'NOT_RUN'
+        result.update(code=None, stdout='', stderr=str(error))
     result['status'] = status
     return result
 
 
 def compare(node, target, *, library=None, official=None, extra_env=None):
     args = [CASES] + ([library] if library else [])
+    artifact = library or target
     report = {'mode': 'generated-js' if library else 'builtin',
-              'target_sha256': hashlib.sha256((library or target).read_bytes()).hexdigest()}
+              'target_env': extra_env or {},
+              'cases_sha256': hashlib.sha256(CASES.read_bytes()).hexdigest(),
+              'target_sha256': hashlib.sha256(artifact.read_bytes()).hexdigest()
+              if artifact.is_file() else None}
     with tempfile.TemporaryDirectory(prefix='node-mbt-path-') as tmp:
         work = Path(tmp)
         report['reference_version'] = run([node, '--version'], work)
@@ -57,8 +65,11 @@ def compare(node, target, *, library=None, official=None, extra_env=None):
         if reference['status'] != 'PASS':
             status = 'REFERENCE_FAIL'
         elif status == 'PASS':
-            expected = json.loads(reference['stdout'])
-            actual = json.loads(observed['stdout'])
+            try:
+                expected = json.loads(reference['stdout'])
+                actual = json.loads(observed['stdout'])
+            except json.JSONDecodeError:
+                expected, actual = [], []
             if library:
                 expected = [row for row in expected if row[0] != 'builtin']
             diffs = [{'expected': a, 'actual': b}
@@ -88,6 +99,11 @@ def compare(node, target, *, library=None, official=None, extra_env=None):
                 upstream.append({'file': test.name, 'status': test_status,
                                  'reference': oracle, 'observed': candidate})
             report['official'] = upstream
+            report['official_counts'] = dict(Counter(test['status'] for test in upstream))
+        report['overall_status'] = status
+        if status == 'PASS' and any(
+                test['status'] not in {'PASS', 'SKIP'} for test in report.get('official', [])):
+            report['overall_status'] = 'FAIL'
     return report
 
 
@@ -98,26 +114,26 @@ def main():
     parser.add_argument('--library', type=Path,
                         help='Only probe the generated CJS path library on Node.js')
     parser.add_argument('--official', type=Path, help='Extracted Node.js v26.15.0 tree')
+    parser.add_argument('--as-node', action='store_true',
+                        help='Set ELECTRON_RUN_AS_NODE=1 for the candidate executable')
     parser.add_argument('--output', type=Path, help='Save full stdout, stderr and results')
     opt = parser.parse_args()
-    if opt.library and opt.official:
-        parser.error('Official files must run through the actual executable')
+    if opt.library and (opt.official or opt.as_node):
+        parser.error('Official and emoon checks must run through the actual executable')
     node = Path(shutil.which(opt.node) or opt.node).resolve()
     report = compare(node, node if opt.library else opt.runtime.resolve(),
                      library=opt.library and opt.library.resolve(),
-                     official=opt.official and opt.official.resolve())
+                     official=opt.official and opt.official.resolve(),
+                     extra_env={'ELECTRON_RUN_AS_NODE': '1'} if opt.as_node else None)
     if opt.output:
         opt.output.parent.mkdir(parents=True, exist_ok=True)
         opt.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
     print(f"path {report['mode']} {report['status']} ({report.get('actual_count', 0)} cases)")
     if report.get('differences'):
         print(json.dumps(report['differences'][:3], ensure_ascii=False))
-    successful = report['status'] == 'PASS'
     for test in report.get('official', []):
         print(test['file'], test['status'])
-        if test['status'] not in {'PASS', 'SKIP'}:
-            successful = False
-    return 0 if successful else 1
+    return 0 if report['overall_status'] == 'PASS' else 1
 
 
 if __name__ == '__main__':

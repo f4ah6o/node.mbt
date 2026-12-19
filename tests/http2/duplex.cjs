@@ -29,7 +29,7 @@ module.exports = function pair() {
         });
       },
     });
-    socket.setNoDelay = socket.setTimeout = socket.ref = socket.unref = () => socket;
+    socket.setKeepAlive = socket.setNoDelay = socket.setTimeout = socket.ref = socket.unref = () => socket;
     return socket;
   });
   return endpoints;

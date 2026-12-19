@@ -26,4 +26,5 @@ pub fn install() -> Unit {
   install_urls()
   bind_legacy(legacy_parts, legacy_join_path)
   bind_metadata(parse_env, parse_mime_params, invalid_mime_char, mime_value)
+  install_runner()
 }

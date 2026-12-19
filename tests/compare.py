@@ -237,6 +237,138 @@ console.log(await check('check'), await wait(1,'ready'))
 }
 
 
+CASES["child"] = {
+    "sync": {"run.cjs": r"""
+const {spawnSync, execFileSync, execSync} = require('node:child_process')
+const script = "console.log(process.env.ITEM,process.argv[1],process.cwd().endsWith('src')); console.error('diagnostic');process.exitCode=3"
+const result = spawnSync(process.execPath,['-e',script,'two words'], {encoding:'utf8',cwd:'src',env:{ITEM:'dummy'}})
+console.log(result.status,result.signal,result.pid>0,JSON.stringify(result.output))
+const copy = execFileSync('/bin/cat',[],{input:Buffer.alloc(256*1024, 0x87)})
+console.log(copy.length,copy[copy.length-1])
+console.log(execSync("printf '%s' sample",{encoding:'utf8'}))
+""", "src/empty": ""},
+    "failures": {"run.cjs": """
+const cp = require('node:child_process')
+const r=cp.spawnSync('./missing',['a'])
+console.log(r.error.code,r.error.syscall,r.error.path,r.error.spawnargs[0],r.pid,r.status,r.signal,r.output)
+try {cp.execFileSync(process.execPath,['-e',"console.log('fail');process.exitCode=4"],{encoding:'utf8'})}
+catch(e){console.log(e.status, e.signal, e.stdout.trim())}
+const overflow=cp.spawnSync('/bin/cat',[],{input:'x'.repeat(65536),maxBuffer:100})
+console.log(overflow.error.code)
+const timeout=cp.spawnSync(process.execPath,['-e','setInterval(()=>{},1000)'],{timeout:100})
+console.log(timeout.error.code,timeout.signal)
+"""},
+    "async": {"run.cjs": """
+const {spawn} = require('node:child_process')
+const c=spawn(process.execPath,['child.js','α','b c'],{env:{FOO:'dummy'}})
+const events=[]
+let out='',err=''
+c.on('spawn',()=>events.push('spawn'))
+c.stdout.setEncoding('utf8').on('data',b=>out+=b)
+c.stderr.on('data',b=>err+=b)
+c.once('exit',(code,signal)=>events.push([code,signal]))
+c.once('close',(code,signal)=>console.log(c.pid>0,code,signal,JSON.stringify(events),out.trim(),err.trim()))
+c.stdin.write('first')
+c.stdin.end('second')
+""", "child.js": """
+let input=''
+process.stdin.setEncoding('utf8').on('data',data=>input+=data).on('end',()=>{
+ console.log(process.argv.slice(2).join('|'),process.env.FOO,input)
+ console.error('oops');process.exitCode=6
+})
+"""},
+    "promisify": {"run.mjs": """
+import {execFile,exec} from 'node:child_process'
+import {promisify} from 'node:util'
+const p=promisify(execFile)(process.execPath,['-e',"console.log('done');console.error('note')"])
+console.log(p.child.pid>0,JSON.stringify(await p))
+try {await promisify(exec)('printf fail; exit 7')} catch(e) {console.log(e.code,e.signal,e.stdout,e.stderr)}
+try {await promisify(execFile)('./missing')} catch(e) {console.log(e.code,e.path,e.stdout,e.stderr)}
+"""},
+    "kill": {"run.cjs": """
+const {spawn}=require('node:child_process')
+const child=spawn(process.execPath,['-e',"console.log('ready');setInterval(()=>{},1000)"])
+child.stdout.once('data',()=>console.log(child.kill('SIGTERM'),child.killed))
+child.once('close',(code,sig)=>console.log(code,sig,child.kill('SIGTERM')))
+"""},
+    "pipes": {"run.cjs": """
+const {spawn}=require('node:child_process')
+const child=spawn('/bin/cat')
+let count=0, mismatches=0
+child.stdout.on('data',data=>{ count+=data.length;for (const b of data) if(b!==201) mismatches++ })
+const block=Buffer.alloc(65536,201)
+for(let i=0;i<16;++i)child.stdin.write(block)
+child.stdin.end()
+child.once('close',code=>console.log(code,count,mismatches))
+"""},
+    "abort": {"run.cjs": """
+const {spawn}=require('node:child_process')
+const controller=new AbortController()
+const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{signal:controller.signal,stdio:'ignore'})
+child.on('error',e=>console.log(e.name,e.code,e.cause.message))
+child.once('spawn',()=>controller.abort(new Error('cancel')))
+child.once('close',(code,sig)=>console.log(code,sig,child.stdout,child.stdin))
+"""}
+}
+
+
+CASES["crypto"] = {
+    "hash": {"run.cjs": """
+const {createHash, hash, getHashes, createHmac} = require('node:crypto')
+const input = Buffer.from([1,2,3,4,5]).subarray(1,4)
+for (const algo of ['sha256','sha384','sha512','sha3-256']) {
+ const h=createHash(algo).update(input)
+ const branch=h.copy().update('branch')
+ console.log(algo,getHashes().includes(algo),branch.digest('base64'),h.digest('hex') === hash(algo,input))
+ try {h.update('again')} catch(e){console.log(e.code)}
+}
+const mac=createHmac('sha256',Buffer.from('dummy')).update('x').update(input)
+console.log(mac.digest('base64url'),mac.digest('hex'))
+console.log(createHash('shake256',{outputLength:21}).update('test').digest('hex'))
+console.log(hash('sha256','value','buffer').length)
+for (const f of [()=>createHash('no-such-hash'),()=>createHmac('no-such-hash','dummy')]) {
+ try { f() } catch(e) {console.log(e.name,e.code)}
+}
+"""},
+    "stream": {"run.mjs": """
+import {Readable,Writable} from 'node:stream'
+import {pipeline} from 'node:stream/promises'
+import {createHash} from 'node:crypto'
+const output=[]
+await pipeline(Readable.from(['aa','bb',Buffer.from('cc')]),createHash('sha256'),
+ new Writable({write(data,encoding,cb){output.push(data);cb()}}))
+console.log(Buffer.concat(output).toString('hex'))
+"""},
+    "web": {"run.mjs": """
+import {subtle,webcrypto} from 'node:crypto'
+console.log(webcrypto===globalThis.crypto,subtle===crypto.subtle,crypto instanceof Crypto)
+for (const name of ['SHA-256', 'sha-384', 'SHA-512']) {
+ const digest=await subtle.digest({name},new TextEncoder().encode('試験'))
+ console.log(digest instanceof ArrayBuffer, Buffer.from(digest).toString('base64'))
+}
+try{await subtle.digest('SHA256',new Uint8Array(2))} catch(e){console.log(e.name)}
+for(const a of [new Uint8Array(65537),new Float32Array(2)])
+ try {crypto.getRandomValues(a)} catch(e){console.log(e.name)}
+"""},
+    "random": {"run.mjs": r"""
+import {randomFillSync,randomFill,randomInt,randomUUID,randomBytes,timingSafeEqual} from 'node:crypto'
+import {promisify} from 'node:util'
+const data=Buffer.alloc(64)
+console.log(randomFillSync(data,2,32)===data, data[1], data[34])
+console.log((await promisify(randomFill)(data,4,45))===data)
+console.log(randomBytes(0).byteLength,(await promisify(randomBytes)(5)).length)
+console.log(timingSafeEqual(Buffer.from('same'),Buffer.from('same')),timingSafeEqual(data,Buffer.alloc(64)))
+try {timingSafeEqual(Buffer.alloc(1),Buffer.alloc(2))} catch(e){console.log(e.name,e.code)}
+const integers=[new Int8Array(9),new Uint8Array(3),new BigInt64Array(4),new Uint16Array(2)]
+console.log(integers.every(x=>crypto.getRandomValues(x)===x))
+const check=/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/
+console.log(check.test(randomUUID()),check.test(crypto.randomUUID()))
+console.log(randomInt(1),randomInt(-1,0),(await promisify(randomInt)(1)))
+for(const n of [-1,2**32])try {randomBytes(n)} catch(e){console.log(e.name,e.code)}
+"""}
+}
+
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 

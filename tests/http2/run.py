@@ -18,7 +18,7 @@ HERE = Path(__file__).resolve().parent
 ENV = {"PATH": "", "LANG": "C.UTF-8", "TZ": "UTC", "NODE_DISABLE_COMPILE_CACHE": "1"}
 PIN = "v26.15.0"
 TIMEOUT = 7
-LOCAL = ("settings", "memory", "compat")
+LOCAL = ("settings", "memory", "compat", "multiplex")
 
 
 def result(command, code, out, err, **extra):
@@ -90,7 +90,7 @@ def classify(reference, candidate):
                 return "CRASH"
             if res["exit"] != 0 or res["stderr"] or not res["stdout"]:
                 return "FAIL"
-            marker = {"memory": "closed", "compat": "SERVER_DONE", "client": "CLIENT_DONE",
+            marker = {"memory": "closed", "multiplex": "closed", "compat": "SERVER_DONE", "client": "CLIENT_DONE",
                       "server": "CLOSED"}.get(key)
             if marker and not res["stdout"].endswith(marker + "\n"):
                 return "FAIL"

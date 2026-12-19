@@ -34,4 +34,10 @@ int nm_install_http2(JSContext *ctx, JSValueConst host);
 int nm_install_zlib(JSContext *ctx, JSValueConst host);
 void nm_shutdown_zlib(JSContext *ctx);
 void nm_shutdown_dgram(JSContext *ctx);
+int nm_install_child(JSContext *ctx, JSValueConst host);
+void nm_shutdown_child(JSContext *ctx);
+int nm_install_dns(JSContext *ctx, JSValueConst host);
+void nm_shutdown_dns(JSContext *ctx);
+int nm_install_utilities(JSContext *ctx, JSValueConst host);
+int nm_install_crypto(JSContext *ctx, JSValueConst host);
 #endif

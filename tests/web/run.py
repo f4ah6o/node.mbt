@@ -18,14 +18,14 @@ ENV = {"LANG": "C.UTF-8", "TZ": "UTC", "PATH": "", "NODE_DISABLE_COMPILE_CACHE":
 def invoke(command, cwd):
     try:
         p = subprocess.run(command, cwd=cwd, env={**ENV, "TMPDIR": str(cwd)}, timeout=15,
-                           stdin=subprocess.DEVNULL, capture_output=True, text=True)
+                           stdin=subprocess.DEVNULL, capture_output=True)
         code, out, err = p.returncode, p.stdout, p.stderr
         status = "PASS" if not code else "CRASH" if code < 0 else "FAIL"
     except subprocess.TimeoutExpired as exc:
         code, status = None, "TIMEOUT"
-        out, err = (exc.stdout or b"").decode(errors="replace"), (exc.stderr or b"").decode(errors="replace")
+        out, err = exc.stdout or b"", exc.stderr or b""
     return {"command": list(map(str, command)), "cwd": str(cwd), "code": code, "status": status,
-            "stdout": out, "stderr": err}
+            "stdout": out.decode("utf-8", "backslashreplace"), "stderr": err.decode("utf-8", "backslashreplace")}
 
 
 def main():
@@ -41,8 +41,10 @@ def main():
     version = invoke([node, "--version"], HERE)
     if version["stdout"].strip() != "v26.15.0":
         parser.error("set --node or NODE26 to Node v26.15.0")
+    version["sha256"] = hashlib.sha256(Path(node).read_bytes()).hexdigest()
     report = {"mode": "native", "reference": version, "runtime": str(runtime),
               "runtime_sha256": hashlib.sha256(runtime.read_bytes()).hexdigest(),
+              "normalization": "No transcript rewriting. Compare URL paths without the dynamically assigned port and validate multipart framing against each generated boundary.",
               "env": {**ENV, "TMPDIR": "<cwd>"}, "tests": []}
     for fixture in sorted([*HERE.glob("*.cjs"), *HERE.glob("*.mjs")]):
         with tempfile.TemporaryDirectory(prefix="node-mbt-web-") as temp:
@@ -61,14 +63,17 @@ def main():
         elif status == "FAIL" and "not implemented in node.mbt" in actual["stderr"]:
             status = "UNSUPPORTED"
         report["tests"].append({"name": fixture.name, "status": status, "reason": reason,
+                                "input_sha256": hashlib.sha256(fixture.read_bytes()).hexdigest(),
                                 "reference": expected, "candidate": actual})
         print(status, fixture.name, reason, flush=True)
     report["summary"] = dict(Counter(entry["status"] for entry in report["tests"]))
+    if not runtime.is_file() or hashlib.sha256(runtime.read_bytes()).hexdigest() != report["runtime_sha256"]:
+        report["error"] = "runtime changed during this run; repeat with one build"
     print(report["summary"])
     if opts.out:
         opts.out.parent.mkdir(exist_ok=True, parents=True)
         opts.out.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
-    return int(any(t["status"] != "PASS" for t in report["tests"]))
+    return int("error" in report or any(t["status"] != "PASS" for t in report["tests"]))
 
 
 if __name__ == "__main__":

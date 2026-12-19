@@ -85,7 +85,8 @@ JSValue nm_error(JSContext *ctx, int rc, const char *syscall, const char *path) 
     char *message = NULL;
     if (asprintf(&message, "%s: %s, %s%s%s%s", code, reason, syscall,
                  path ? " '" : "", path ? path : "", path ? "'" : "") >= 0) {
-        setstr(ctx, err, "message", message);
+        JS_DefinePropertyValueStr(ctx, err, "message", JS_NewString(ctx, message),
+                                  JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
         free(message);
     }
     setstr(ctx, err, "code", code);
@@ -351,6 +352,10 @@ static int bindings(JSContext *ctx, JSValueConst host) {
     if (nm_install_dgram(ctx, host) < 0) return -1;
     if (nm_install_http2(ctx, host) < 0) return -1;
     if (nm_install_zlib(ctx, host) < 0) return -1;
+    if (nm_install_child(ctx, host) < 0) return -1;
+    if (nm_install_dns(ctx, host) < 0) return -1;
+    if (nm_install_utilities(ctx, host) < 0) return -1;
+    if (nm_install_crypto(ctx, host) < 0) return -1;
     if (nm_install_buffer(ctx, host) < 0) return -1;
     if (nm_install_platform(ctx, host) < 0) return -1;
     if (nm_install_worker(ctx, host) < 0) return -1;
@@ -380,6 +385,8 @@ static void dispose(void *opaque) {
     e->closing = 1;
     if (e->ctx) nm_shutdown_dgram(e->ctx);
     if (e->ctx) nm_shutdown_zlib(e->ctx);
+    if (e->ctx) nm_shutdown_child(e->ctx);
+    if (e->ctx) nm_shutdown_dns(e->ctx);
     if (e->ctx) nm_shutdown_worker(e->ctx);
     if (e->ctx) nm_shutdown_fs(e->ctx);
     if (e->ctx) nm_shutdown_net(e->ctx);

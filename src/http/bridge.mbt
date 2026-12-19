@@ -37,6 +37,9 @@ fn outgoing(
 ///|
 extern "js" fn register(
   make : (String, Int32, Int32, Bool) -> Parser,
+  release : (Parser) -> Unit,
+  resize : (Double) -> Unit,
+  capacity : () -> Double,
   advance : (Parser, Bytes, Int32, Bool) -> Int32,
   event : (Parser) -> String,
   payload : (Parser) -> String,
@@ -47,17 +50,21 @@ extern "js" fn register(
   methods_json : String,
   frame : (Bool, String, Int32, Bool, Bool, String, Bool, Bool, Bool, Bool) -> String,
 ) -> Unit =
-  #| (make, advance, event, payload, bodyStart, idle, token, value, methods, frame) => {
+  #| (make, release, resize, capacity, advance, event, payload, bodyStart, idle, token, value, methods, frame) => {
   #|   globalThis.__nodeMbt.httpCodec = {
-  #|     make, advance, event, payload, bodyStart, idle, token, value, frame,
+  #|     make, release, resize, capacity, advance, event, payload, bodyStart, idle, token, value, frame,
   #|     methods: JSON.parse(methods)
   #|   };
   #| }
 
 ///|
 pub fn install() -> Unit {
+  let pool : ParserPool = { idle: [], capacity: 1000.0, }
   register(
-    Parser::new,
+    (verb, size, count, join) => pool.acquire(verb, size, count, join),
+    p => pool.release(p),
+    n => pool.resize(n),
+    () => pool.capacity,
     Parser::advance,
     p => p.event,
     p => p.payload,

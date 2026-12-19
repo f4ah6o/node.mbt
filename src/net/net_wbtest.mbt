@@ -112,3 +112,25 @@ test "UDP reconnect and cancellation preserve one-shot close" {
   assert_true(udp_step(s, "closed"))
   assert_false(udp_step(s, "closed"))
 }
+
+///|
+test "resolution retries and one-shot completion" {
+  let q = resolution("demo.test", 1, 2, 2)
+  for i in [0, 1, 0, 1, -1] {
+    assert_eq(next_server(q), i)
+  }
+  assert_true(finish_query(q))
+  assert_false(finish_query(q))
+}
+
+///|
+test "aliases must start at the requested name" {
+  let q = resolution("a.test.", 1, 2, 1)
+  assert_true(add_alias(q, "A.test", "alias.test."))
+  assert_false(add_alias(q, "other.test", "foreign.test"))
+  assert_false(add_alias(q, "alias.test", "a.test"))
+  assert_true(accepts(q, "Alias.TEST", 1))
+  assert_false(accepts(q, "alias.test", 28))
+  assert_false(accepts(q, "foreign.test", 1))
+  assert_eq(reverse_name(b"\x7f\x00\x00\x01"), "1.0.0.127.in-addr.arpa")
+}

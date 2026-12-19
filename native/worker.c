@@ -15,6 +15,16 @@ typedef struct Agent Agent;
 typedef struct Port Port;
 typedef struct Worker Worker;
 
+typedef struct Variable {
+    struct Variable *next;
+    char *name, *value;
+} Variable;
+
+typedef struct {
+    size_t refs;
+    Variable *first;
+} Environment;
+
 typedef struct Packet {
     struct Packet *next;
     size_t size, store_count, port_count;
@@ -36,9 +46,10 @@ struct Port {
 };
 
 struct Worker {
-    Worker *next;
+    Worker *next, *starting;
     Agent *parent, *child;
-    Port *parent_end, *child_end;
+    Port *parent_end, *child_end, *inbox;
+    Environment *environment;
     Packet *startup, *error;
     char *argv;
     size_t argv_length;
@@ -56,6 +67,7 @@ struct Agent {
     JSValue dispatch;
     Worker *workers;
     Port *ports, *inbox;
+    Environment *environment;
     uint32_t id;
     bool closing;
 };
@@ -65,6 +77,7 @@ static _Thread_local Worker *current;
 static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
 static atomic_uint next_port, next_worker;
 static Agent *agents;
+static Worker *starting;
 static int32_t (*run_engine)(void *);
 
 void nm_register_worker_runner(int32_t (*run)(void *)) {
@@ -198,6 +211,35 @@ static Agent *find_agent(uint32_t id) {
     return NULL;
 }
 
+// A thread id is addressable immediately after construction, before its
+// runtime has finished loading. Keep its inbox in exactly one registry.
+static Port *find_inbox(uint32_t id) {
+    Agent *a = find_agent(id);
+    if (a) return a->inbox;
+    for (Worker *w = starting; w; w = w->starting)
+        if (w->id == id) return w->inbox;
+    return NULL;
+}
+
+static void remove_starting(Worker *w) {
+    Worker **slot = &starting;
+    while (*slot && *slot != w) slot = &(*slot)->starting;
+    if (*slot) *slot = w->starting;
+    w->starting = NULL;
+}
+
+static void release_environment(Environment *env) {
+    if (!env || --env->refs) return;
+    while (env->first) {
+        Variable *item = env->first;
+        env->first = item->next;
+        free(item->name);
+        free(item->value);
+        free(item);
+    }
+    free(env);
+}
+
 static Port *endpoint(bool referenced) {
     Port *p = calloc(1, sizeof(*p));
     if (!p) return NULL;
@@ -245,7 +287,7 @@ static bool acknowledge(uint32_t sender, uint32_t sequence, int status) {
     if (!a) return true;
     Packet *ack = calloc(1, sizeof(*ack));
     if (!ack) return false;
-    ack->sender = local->id;
+    ack->sender = current ? current->id : 0;
     ack->sequence = sequence;
     ack->response = status;
     enqueue(a->inbox, ack);
@@ -459,9 +501,9 @@ BIND(post_to_thread) {
         return JS_EXCEPTION;
     }
     pthread_mutex_lock(&gate);
-    Agent *agent = find_agent(id);
-    bool delivered = agent && transfer_ports(packet, ids, NULL, agent->inbox);
-    if (delivered) enqueue(agent->inbox, packet);
+    Port *inbox = find_inbox(id);
+    bool delivered = inbox && transfer_ports(packet, ids, NULL, inbox);
+    if (delivered) enqueue(inbox, packet);
     else free_packet(packet);
     pthread_mutex_unlock(&gate);
     free(ids);
@@ -480,6 +522,97 @@ BIND(acknowledge_thread) {
     return ok ? JS_UNDEFINED : JS_ThrowOutOfMemory(ctx);
 }
 
+// SHARE_ENV describes a JS environment shared by the participating workers.
+// Never use setenv(), which would also alter unrelated native libraries.
+// Copy under the lock and build JS values only after dropping it.
+BIND(worker_environment) {
+    int action;
+    if (JS_ToInt32(ctx, &action, argv[0])) return JS_EXCEPTION;
+    Environment *env = local->environment;
+    if (action == 0) {
+        if (!env) {
+            env = calloc(1, sizeof(*env));
+            if (!env) return JS_ThrowOutOfMemory(ctx);
+            env->refs = 1;
+            local->environment = env;
+        }
+        return JS_UNDEFINED;
+    }
+    if (!env) return JS_ThrowInternalError(ctx, "Missing shared worker environment");
+    if (action == 4) {
+        pthread_mutex_lock(&gate);
+        size_t count = 0;
+        for (Variable *p = env->first; p; p = p->next) count++;
+        char **names = calloc(count + 1, sizeof(*names));
+        size_t copied = 0;
+        if (names) {
+            for (Variable *p = env->first; p; p = p->next) {
+                if (!(names[copied] = strdup(p->name))) break;
+                copied++;
+            }
+        }
+        pthread_mutex_unlock(&gate);
+        JSValue keys = copied == count ? JS_NewArray(ctx) : JS_ThrowOutOfMemory(ctx);
+        for (size_t i = 0; i < copied; i++) {
+            if (!JS_IsException(keys) &&
+                JS_SetPropertyUint32(ctx, keys, (uint32_t)i, JS_NewString(ctx, names[i])) < 0) {
+                JS_FreeValue(ctx, keys);
+                keys = JS_EXCEPTION;
+            }
+            free(names[i]);
+        }
+        free(names);
+        return keys;
+    }
+    const char *name = JS_ToCString(ctx, argv[1]);
+    if (!name) return JS_EXCEPTION;
+    const char *value = action == 2 ? JS_ToCString(ctx, argv[2]) : NULL;
+    if (action == 2 && !value) {
+        JS_FreeCString(ctx, name);
+        return JS_EXCEPTION;
+    }
+    bool ok = true;
+    char *copy = NULL;
+    pthread_mutex_lock(&gate);
+    Variable **slot = &env->first;
+    while (*slot && strcmp((*slot)->name, name)) slot = &(*slot)->next;
+    Variable *item = *slot;
+    if (action == 1 && item) {
+        copy = strdup(item->value);
+        ok = copy != NULL;
+    } else if (action == 2) {
+        char *text = strdup(value);
+        if (!text) {
+            ok = false;
+        } else if (item) {
+            free(item->value);
+            item->value = text;
+        } else {
+            item = calloc(1, sizeof(*item));
+            if (!item || !(item->name = strdup(name))) {
+                free(text);
+                free(item);
+                ok = false;
+            } else {
+                item->value = text;
+                *slot = item;
+            }
+        }
+    } else if (action == 3 && item) {
+        *slot = item->next;
+        free(item->name);
+        free(item->value);
+        free(item);
+    }
+    pthread_mutex_unlock(&gate);
+    JS_FreeCString(ctx, name);
+    if (value) JS_FreeCString(ctx, value);
+    if (!ok) return JS_ThrowOutOfMemory(ctx);
+    JSValue result = copy ? JS_NewString(ctx, copy) : JS_UNDEFINED;
+    free(copy);
+    return result;
+}
+
 BIND(change_port) {
     uint32_t id;
     int action;
@@ -496,6 +629,16 @@ BIND(change_port) {
                 if (port->head || !port->peer) notify(local);
                 break;
             case 4: port->enabled = false; break;
+            case 5:
+                // A close from inside dispatch finishes the already queued
+                // messages, but no further remote writes can join the batch.
+                if (port->peer) {
+                    port->peer->peer = NULL;
+                    notify(port->peer->owner);
+                    port->peer = NULL;
+                }
+                port->enabled = false;
+                break;
         }
     }
     pthread_mutex_unlock(&gate);
@@ -517,10 +660,15 @@ BIND(send_port) {
     Port *src = lookup(id);
     Port *to = src ? src->peer : NULL;
     bool connected = to != NULL;
-    bool ok = transfer_ports(packet, ids, src, to);
+    bool self_target = false;
+    if (to) {
+        for (size_t i = 0; i < packet->port_count; i++)
+            if (to->id == ids[i]) self_target = true;
+    }
+    bool ok = transfer_ports(packet, ids, src, self_target ? NULL : to);
     if (!ok) {
         free_packet(packet);
-    } else if (to) {
+    } else if (to && !self_target) {
         enqueue(to, packet);
     } else {
         for (size_t i = 0; i < packet->port_count; i++) discard(packet->ports[i]);
@@ -530,6 +678,7 @@ BIND(send_port) {
     free(ids);
     update_reference();
     if (!ok) return JS_ThrowTypeError(ctx, "Invalid or cyclic MessagePort transfer");
+    if (self_target) return JS_NewInt32(ctx, 2);
     return JS_NewBool(ctx, connected);
 }
 
@@ -554,6 +703,15 @@ static void run_worker(void *data) {
     void *engine = nm_open_raw(w->argv, w->argv_length);
     int status = engine ? run_engine(engine) : 1;
     pthread_mutex_lock(&gate);
+    if (w->inbox) {
+        remove_starting(w);
+        for (Packet *p = w->inbox->head; p; p = p->next)
+            if (p->size) acknowledge(p->sender, p->sequence, 1);
+        discard(w->inbox);
+        w->inbox = NULL;
+    }
+    release_environment(w->environment);
+    w->environment = NULL;
     if (w->startup) {
         for (size_t i = 0; i < w->startup->port_count; i++) discard(w->startup->ports[i]);
         free_packet(w->startup);
@@ -579,6 +737,9 @@ static void join_worker(Worker *w) {
 
 BIND(spawn_worker) {
     if (!run_engine) return JS_ThrowInternalError(ctx, "No worker runner registered");
+    bool shared = argc >= 4 && JS_ToBool(ctx, argv[3]);
+    if (shared && !local->environment)
+        return JS_ThrowInternalError(ctx, "Missing shared worker environment");
     size_t length;
     const char *json = JS_ToCStringLen(ctx, &length, argv[0]);
     if (!json) return JS_EXCEPTION;
@@ -602,6 +763,11 @@ BIND(spawn_worker) {
     atomic_init(&w->cancelled, false);
     w->id = atomic_fetch_add(&next_worker, 1) + 1;
     w->child_end = w->parent_end->peer;
+    w->inbox = endpoint(false);
+    if (!w->inbox) {
+        JS_ThrowOutOfMemory(ctx);
+        goto fail;
+    }
     w->parent_end->control = w->child_end->control = true;
     w->parent_end->enabled = w->parent_end->referenced = true;
     pthread_mutex_lock(&gate);
@@ -612,8 +778,13 @@ BIND(spawn_worker) {
     }
     uv_thread_options_t options = {.flags = UV_THREAD_HAS_STACK_SIZE,
                                     .stack_size = 8 * 1024 * 1024};
+    if (shared) {
+        w->environment = local->environment;
+        w->environment->refs++;
+    }
     int rc = uv_thread_create_ex(&w->thread, &options, run_worker, w);
     if (rc < 0) {
+        release_environment(w->environment);
         for (size_t i = 0; i < w->startup->port_count; i++) attach(w->startup->ports[i]);
         pthread_mutex_unlock(&gate);
         JS_Throw(ctx, nm_error(ctx, rc, "uv_thread_create_ex", NULL));
@@ -622,11 +793,14 @@ BIND(spawn_worker) {
     attach(w->parent_end);
     w->next = local->workers;
     local->workers = w;
+    w->starting = starting;
+    starting = w;
     pthread_mutex_unlock(&gate);
     free(ids);
     update_reference();
     return pair(ctx, w->id, w->parent_end->id);
 fail:
+    free(w->inbox);
     free(w->parent_end);
     free(w->child_end);
     free_packet(w->startup);
@@ -721,7 +895,13 @@ int nm_worker_error(JSContext *ctx, JSValueConst error) {
     if (!current) return 0;
     if (nm_worker_cancelled()) return 1;
     JSValue record = JS_NewObject(ctx);
-    if (JS_IsObject(error)) {
+    if (JS_IsSymbol(error)) {
+        JSAtom symbol = JS_ValueToAtom(ctx, error);
+        JS_SetPropertyStr(ctx, record, "symbol", JS_AtomToString(ctx, symbol));
+        JS_FreeAtom(ctx, symbol);
+    } else if (!JS_IsError(ctx, error)) {
+        JS_SetPropertyStr(ctx, record, "value", JS_DupValue(ctx, error));
+    } else {
         const char *keys[] = {"name", "message", "stack", "code"};
         for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
             JSValue field = JS_GetPropertyStr(ctx, error, keys[i]);
@@ -732,11 +912,17 @@ int nm_worker_error(JSContext *ctx, JSValueConst error) {
                 JS_FreeValue(ctx, field);
             }
         }
-    } else {
-        JS_SetPropertyStr(ctx, record, "message", JS_ToString(ctx, error));
     }
     Packet *packet = serialize(ctx, record);
     JS_FreeValue(ctx, record);
+    if (!packet) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        JSValue fallback = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, fallback, "code", JS_NewString(ctx, "ERR_WORKER_UNSERIALIZABLE_ERROR"));
+        JS_SetPropertyStr(ctx, fallback, "message", JS_NewString(ctx, "Serializing an uncaught exception failed"));
+        packet = serialize(ctx, fallback);
+        JS_FreeValue(ctx, fallback);
+    }
     if (packet) {
         pthread_mutex_lock(&gate);
         free_packet(current->error);
@@ -765,13 +951,20 @@ int nm_install_worker(JSContext *ctx, JSValueConst host) {
     uv_unref((uv_handle_t *)&agent->signal);
     JS_SetCanBlock(JS_GetRuntime(ctx), 1);
     agent->id = current ? current->id : 0;
-    agent->inbox = endpoint(false);
-    if (!agent->inbox) {
+    if (!current && !(agent->inbox = endpoint(false))) {
         JS_ThrowOutOfMemory(ctx);
         return -1;
     }
     pthread_mutex_lock(&gate);
+    if (current) {
+        remove_starting(current);
+        agent->inbox = current->inbox;
+        current->inbox = NULL;
+        agent->environment = current->environment;
+        current->environment = NULL;
+    }
     attach(agent->inbox);
+    if (agent->inbox->head) notify(agent);
     agent->next = agents;
     agents = agent;
     pthread_mutex_unlock(&gate);
@@ -799,11 +992,12 @@ int nm_install_worker(JSContext *ctx, JSValueConst host) {
     struct { const char *name; JSCFunction *fn; int arity; } methods[] = {
         {"workerListen", listen_worker, 1}, {"workerChannel", make_channel, 0},
         {"workerPort", change_port, 2}, {"workerSend", send_port, 3},
-        {"workerRead", read_port, 1}, {"workerSpawn", spawn_worker, 3},
+        {"workerRead", read_port, 1}, {"workerSpawn", spawn_worker, 4},
         {"workerTerminate", terminate_worker, 1}, {"workerPoll", poll_worker, 0},
         {"workerCancelled", cancelled_worker, 0},
         {"workerSubscribe", subscribe, 1}, {"workerBroadcast", broadcast, 2},
         {"workerPost", post_to_thread, 4}, {"workerAck", acknowledge_thread, 3},
+        {"workerEnv", worker_environment, 3},
     };
     for (size_t i = 0; i < sizeof(methods)/sizeof(methods[0]); i++)
         if (nm_bind(ctx, host, methods[i].name, methods[i].fn, methods[i].arity) < 0) return -1;
@@ -821,6 +1015,8 @@ void nm_shutdown_worker(JSContext *ctx) {
     Agent **slot = &agents;
     while (*slot && *slot != local) slot = &(*slot)->next;
     if (*slot) *slot = local->next;
+    release_environment(local->environment);
+    local->environment = NULL;
     // A target can exit while its sender is waiting for an acknowledgment.
     if (local->inbox) {
         for (Packet *p = local->inbox->head; p; p = p->next)

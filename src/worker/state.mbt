@@ -96,9 +96,7 @@ pub fn install() -> Unit {
     },
     (kind, id, data, ports) => {
       if entries.get(id) is Some(entry) {
-        if kind == "exit" || kind == "close" {
-          entries.remove(id)
-        }
+        defer (if kind == "exit" || kind == "close" { entries.remove(id) })
         (entry.deliver)(kind, data, ports)
       }
     },
@@ -108,9 +106,9 @@ pub fn install() -> Unit {
       if pending.is_empty() {
         control(inbox, 1)
       }
-      sequence += 1
+      sequence = if sequence == 2147483647 { 1 } else { sequence + 1 }
       while sequence == 0 || pending.contains(sequence) {
-        sequence += 1
+        sequence = if sequence == 2147483647 { 1 } else { sequence + 1 }
       }
       pending.set(sequence, callback)
       sequence

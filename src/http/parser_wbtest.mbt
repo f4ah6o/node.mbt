@@ -155,3 +155,27 @@ test "WebSocket framing preserves bytes outside the destination" {
   websocket_mask(b"Hello", b"\x37\xfa\x21\x3d", output, 1, 5, true)
   assert_eq(Bytes::from_array(output), b"\xee\x7f\x9f\x4d\x51\x58\xee")
 }
+
+///|
+test "idle parsers discard in-flight messages and accept a new direction" {
+  let pool : ParserPool = { idle: [], capacity: 2.0, }
+  let req = pool.acquire("", 2048, 64, false)
+  let partial = b"POST /incoming HTTP/1.1\r\nHost: local\r\nX-Old: partial\r"
+  assert_eq(req.advance(partial, 0, false), partial.length())
+  assert_false(req.idle())
+  let other = pool.acquire("", 16, 2, false)
+  pool.release(req)
+  pool.release(other)
+  pool.resize(1.0)
+  assert_eq(pool.idle.length(), 1)
+  let res = pool.acquire("HEAD", 8192, 128, true)
+  assert_true(res.idle())
+  let input = b"HTTP/1.1 200 OK\r\nContent-Length: 32\r\n\r\n"
+  let pos = res.advance(input, 0, false)
+  assert_eq(res.event, "headers")
+  assert_false(res.payload.contains("Old"))
+  assert_eq(res.advance(input, pos, false), pos)
+  assert_eq(res.event, "complete")
+  pool.release(res)
+  assert_eq(pool.idle.length(), 1)
+}

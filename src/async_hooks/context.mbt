@@ -42,6 +42,18 @@ fn Frame::bind(self : Frame, key : Int32, value : Value) -> Frame {
 }
 
 ///|
+/// Restore only the binding owned by a run/withScope call. Unrelated stores
+/// can be entered or disabled during that callback, even across await.
+fn Frame::restore(self : Frame, previous : Frame, key : Int32) -> Frame {
+  let stores = self.stores.copy()
+  match previous.stores.get(key) {
+    Some(binding) => stores[key] = binding
+    None => stores.remove(key)
+  }
+  { ..self, stores, }
+}
+
+///|
 fn Frame::read(self : Frame, key : Int32, fallback : Value) -> Value {
   match self.stores.get(key) {
     Some(binding) => binding.value
@@ -59,6 +71,7 @@ extern "js" fn register(
   root : (Value) -> Frame,
   fork : (Frame, Value, Int32, Int32) -> Frame,
   bind : (Frame, Int32, Value) -> Frame,
+  restore : (Frame, Frame, Int32) -> Frame,
   read : (Frame, Int32, Value) -> Value,
   discard : (Frame, Int32) -> Unit,
   id : (Frame) -> Int32,
@@ -67,9 +80,9 @@ extern "js" fn register(
   next_id : () -> Int32,
   slot : () -> Int32,
 ) -> Unit =
-  #| (root, fork, bind, read, discard, id, trigger, resource, nextId, slot) => {
+  #| (root, fork, bind, restore, read, discard, id, trigger, resource, nextId, slot) => {
   #|   globalThis.__nodeMbt.asyncCore = {
-  #|     root, fork, bind, read, discard, id, trigger, resource, nextId, slot,
+  #|     root, fork, bind, restore, read, discard, id, trigger, resource, nextId, slot,
   #|   };
   #| }
 
@@ -81,6 +94,7 @@ pub fn install() -> Unit {
     root,
     Frame::fork,
     Frame::bind,
+    Frame::restore,
     Frame::read,
     Frame::discard,
     frame => frame.id,

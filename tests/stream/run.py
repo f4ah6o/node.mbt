@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -21,6 +22,19 @@ OFFICIAL = (
     "test-stream-duplex.js",
     "test-stream-event-names.js",
     "test-stream-events-prepend.js",
+    "test-readline-carriage-return-between-chunks.js",
+    "test-readline-input-onerror.js",
+    "test-readline-interface-no-trailing-newline.js",
+    "test-readline-interface-recursive-writes.js",
+    "test-readline-line-separators.js",
+    "test-readline-set-raw-mode.js",
+    "test-readline-undefined-columns.js",
+    "test-async-local-storage-bind.js",
+    "test-async-local-storage-enter-with.js",
+    "test-async-local-storage-exit-does-not-leak.js",
+    "test-async-local-storage-isolation.js",
+    "test-async-local-storage-run-scope.js",
+    "test-async-local-storage-snapshot.js",
 )
 
 
@@ -32,7 +46,7 @@ def run(cmd, cwd, *, official=False, stdin=""):
         result = subprocess.run(
             [str(p) for p in cmd], cwd=cwd, timeout=10, check=False,
             env=env,
-            input=stdin, capture_output=True, text=True,
+            input=stdin.encode(), capture_output=True,
         )
     except subprocess.TimeoutExpired as exc:
         return {
@@ -42,10 +56,17 @@ def run(cmd, cwd, *, official=False, stdin=""):
         }
     return {
         "command": result.args, "code": result.returncode,
-        "stdout": result.stdout, "stderr": result.stderr,
+        "stdout": result.stdout.decode(errors="replace"),
+        "stderr": result.stderr.decode(errors="replace"),
         "status": ("CRASH" if result.returncode < 0 else
                    "FAIL" if result.returncode else "PASS"),
     }
+
+
+def comparison(result):
+    # Keep the original bytes as text in the report. PIDs change on every run.
+    stderr = re.sub(r"(?m)^\(node:\d+\)(?= \[)", "(node:<pid>)", result["stderr"])
+    return result["code"], result["stdout"], stderr
 
 
 def helper_failed(stderr):
@@ -76,6 +97,9 @@ def main():
     report = {
         "reference": version, "runtime": str(runtime), "mode": "native",
         "runtime_sha256": hashlib.sha256(runtime.read_bytes()).hexdigest(),
+        "normalizations": [
+            "stderr only: replace the variable PID in a (node:PID) [warning code] prefix."
+        ],
         "tests": [],
     }
     suites = args.suite or ["stream"]
@@ -89,7 +113,7 @@ def main():
         if not fixture.is_file():
             parser.error(f"Missing test {fixture}")
         data = fixture.with_suffix(".stdin")
-        stdin = data.read_text() if data.is_file() else ""
+        stdin = data.read_bytes().decode() if data.is_file() else ""
         with tempfile.TemporaryDirectory(prefix="node-mbt-stream-") as work:
             expected = run([node, fixture], work, official=official, stdin=stdin)
             actual = run([runtime, fixture], work, official=official, stdin=stdin)
@@ -99,7 +123,7 @@ def main():
             status = "HELPER_FAIL"
         elif actual["status"] != "PASS":
             status = actual["status"]
-        elif any(expected[field] != actual[field] for field in ("stdout", "stderr", "code")):
+        elif comparison(expected) != comparison(actual):
             status = "DIFF"
         else:
             status = "PASS"

@@ -76,7 +76,8 @@ static void finalize_codec(JSRuntime *rt, JSValue obj) {
 static JSValue codec_error(JSContext *ctx, const char *name, const char *message, int number) {
     JSValue err = JS_NewError(ctx);
     if (JS_IsException(err)) return err;
-    JS_SetPropertyStr(ctx, err, "message", JS_NewString(ctx, message));
+    JS_DefinePropertyValueStr(ctx, err, "message", JS_NewString(ctx, message),
+                              JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
     JS_SetPropertyStr(ctx, err, "code", JS_NewString(ctx, name));
     if (number) JS_SetPropertyStr(ctx, err, "errno", JS_NewInt32(ctx, number));
     return JS_Throw(ctx, err);

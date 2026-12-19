@@ -43,7 +43,8 @@ def main(here=HERE):
             status = 'TIMEOUT'
         elif candidate['exit'] < 0:
             status = 'CRASH'
-        elif candidate['exit'] and '/test/common/' in candidate['stderr']:
+        elif (candidate['exit'] and '/test/common/' in candidate['stderr']
+              and 'Cannot find module' in candidate['stderr']):
             status = 'FAIL_HELPER'
         elif diff:
             status = 'FAIL'

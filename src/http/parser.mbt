@@ -18,10 +18,10 @@ priv enum Phase {
 ///|
 priv struct Parser {
   // Empty on the server, otherwise the originating method (HEAD/CONNECT).
-  response_to : String
-  max_size : Int32
-  max_fields : Int32
-  join : Bool
+  mut response_to : String
+  mut max_size : Int32
+  mut max_fields : Int32
+  mut join : Bool
   mut phase : Phase
   mut head : Head
   line : StringBuilder
@@ -58,6 +58,57 @@ fn Parser::new(
 ///|
 fn Parser::idle(self : Parser) -> Bool {
   self.phase is Start && self.header_bytes == 0
+}
+
+///|
+/// A transport owns its parser until the close or protocol-upgrade boundary.
+/// Returned parsers must not retain fields or partial lines from the peer.
+priv struct ParserPool {
+  idle : Array[Parser]
+  mut capacity : Double
+}
+
+///|
+fn ParserPool::acquire(
+  self : ParserPool,
+  verb : String,
+  max_size : Int32,
+  max_fields : Int32,
+  join : Bool,
+) -> Parser {
+  guard self.idle.pop() is Some(parser) else {
+    return Parser::new(verb, max_size, max_fields, join)
+  }
+  parser.response_to = verb
+  parser.max_size = max_size
+  parser.max_fields = max_fields
+  parser.join = join
+  parser
+}
+
+///|
+fn ParserPool::release(self : ParserPool, p : Parser) -> Unit {
+  if self.idle.length().to_double() >= self.capacity {
+    return
+  }
+  p.phase = Start
+  p.response_to = ""
+  p.head = Head::new()
+  p.line.reset()
+  p.after_cr = false
+  p.header_bytes = 0
+  p.body_start = 0
+  p.event = ""
+  p.payload = ""
+  self.idle.push(p)
+}
+
+///|
+fn ParserPool::resize(self : ParserPool, capacity : Double) -> Unit {
+  self.capacity = capacity
+  while self.idle.length().to_double() > capacity {
+    ignore(self.idle.pop())
+  }
 }
 
 ///|

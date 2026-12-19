@@ -22,4 +22,5 @@ pub fn install() -> Unit {
   )
   install_block_list()
   install_udp()
+  install_dns()
 }

@@ -24,9 +24,11 @@ python3 tests/net/run.py --node "$node26" --runtime dist/node-mbt --out "$result
 python3 tests/tls/run.py --node "$node26" --runtime dist/node-mbt --out "$results/tls.json" || status=1
 python3 tests/http/run.py --node "$node26" --runtime dist/node-mbt --out "$results/http.json" || status=1
 python3 tests/web/run.py --node "$node26" --runtime dist/node-mbt --out "$results/web.json" || status=1
-python3 tests/stream/run.py --node "$node26" --suite stream --suite async_hooks --out "$results/stream.json" || status=1
+python3 tests/stream/run.py --node "$node26" --suite stream --suite async_hooks --suite readline --out "$results/stream.json" || status=1
 python3 tests/worker/run.py --node "$node26" --runtime dist/node-mbt --out "$results/worker.json" || status=1
 python3 tests/http2/run.py --node "$node26" --runtime dist/node-mbt --out "$results/http2.json" || status=1
+python3 tests/https/run.py --node "$node26" --runtime dist/node-mbt --out "$results/https.json" || status=1
+python3 tests/zlib/run.py --node "$node26" --runtime dist/node-mbt --out "$results/zlib.json" || status=1
 if test -d tests/apps/node_modules; then
   python3 tests/apps/run.py --node "$node26" --runtime dist/node-mbt --out "$results/apps.json" || status=1
 fi

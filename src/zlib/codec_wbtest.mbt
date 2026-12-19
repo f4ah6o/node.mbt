@@ -33,3 +33,22 @@ test "Castagnoli supports incremental input" {
   assert_eq(crc32c(b"6789", c), 0xe3069283U)
   assert_eq(crc32c(b"123456789", 0U), 0xe3069283U)
 }
+
+///|
+test "reset observes pending writes and incomplete wrappers" {
+  let gzip = Frame::new(codec("Gzip"))
+  gzip.start()
+  assert_eq(gzip.reset(), "busy")
+  gzip.complete(10, false)
+  assert_eq(gzip.reset(), "gzip")
+  gzip.complete(8, true)
+  assert_eq(gzip.reset(), "reset")
+  let raw = Frame::new(codec("DeflateRaw"))
+  raw.complete(8, false)
+  assert_eq(raw.reset(), "reset")
+  let zstd = Frame::new(codec("ZstdCompress"))
+  zstd.complete(0, false)
+  assert_eq(zstd.reset(), "reset")
+  zstd.complete(1, false)
+  assert_eq(zstd.reset(), "zstd")
+}

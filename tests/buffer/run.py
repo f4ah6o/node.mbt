@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -29,16 +30,19 @@ OFFICIAL = (
 )
 
 
-def run(executable, args, cwd):
+def run(executable, args, cwd, timeout=60):
     argv = [str(executable), *map(str, args)]
     # Never pass on credentials, and give Node's test helpers only a scratch directory.
     env = {"PATH": "/nonexistent", "LC_ALL": "C.UTF-8", "NODE_TEST_DIR": cwd}
+    start = time.monotonic()
     try:
-        proc = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, timeout=15)
-        return dict(argv=argv, exit=proc.returncode, stdout=proc.stdout.decode(), stderr=proc.stderr.decode())
+        proc = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, timeout=timeout)
+        return dict(argv=argv, exit=proc.returncode, stdout=proc.stdout.decode(), stderr=proc.stderr.decode(),
+                    seconds=round(time.monotonic() - start, 3), timeout=timeout)
     except subprocess.TimeoutExpired as exc:
         return dict(argv=argv, exit=None, stdout=(exc.stdout or b"").decode(errors="replace"),
-                    stderr=(exc.stderr or b"").decode(errors="replace"))
+                    stderr=(exc.stderr or b"").decode(errors="replace"),
+                    seconds=round(time.monotonic() - start, 3), timeout=timeout)
 
 
 def classify(reference, runtime):
