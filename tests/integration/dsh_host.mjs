@@ -3,15 +3,18 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const executable = resolve(process.argv[2]);
 const entry = resolve(process.argv[3], 'apps/desktop-host/lib/index.js');
+const extraArgs = process.argv.slice(4);
+const executable_sha256 = createHash('sha256').update(readFileSync(executable)).digest('hex');
 const temp = mkdtempSync(join(tmpdir(), 'node-mbt-dsh-host-'));
 try {
-  const argv = ['--expose-internals', entry, temp, temp, ''];
+  const argv = [...extraArgs, '--expose-internals', entry, temp, temp, ''];
   const child = spawn(executable, argv, {
     cwd: temp,
     env: {
@@ -38,7 +41,7 @@ try {
     }
   });
   const [code, signal] = await once(child, 'close');
-  console.log(JSON.stringify({ executable, argv, messages, started, code, signal }));
+  console.log(JSON.stringify({ executable, executable_sha256, argv, messages, started, code, signal }));
   assert.equal(signal, null);
   assert.equal(code, 0);
   assert.equal(started, true);

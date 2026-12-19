@@ -50,7 +50,7 @@ if sys.argv[1:] == ["--wasmtime"]:
             if entry.name.startswith(prefix + "/include/") or entry.name in (
                 prefix + "/lib/libwasmtime.a", prefix + "/LICENSE"
             ):
-                tar.extract(entry, deps, filter="data")
+                tar.extract(entry, deps, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
     verify(deps / prefix / "lib/libwasmtime.a",
            "aaa8c1d9ad78f34ae4ec3196854d515e55e9e0ea2b50299358accf279e985e4e")
     for path in ("include/wasmtime.h", "lib/libwasmtime.a", "LICENSE"):
@@ -73,4 +73,4 @@ with zipfile.ZipFile(engine) as src:
 with tarfile.open(headers) as src:
     for entry in src:
         if entry.name.startswith("libuv-v1.48.0/include/") or entry.name == "libuv-v1.48.0/LICENSE":
-            src.extract(entry, deps, filter="data")
+            src.extract(entry, deps, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
