@@ -86,6 +86,16 @@ python3 tests/compare.py --node "$NODE26" --out /tmp/node-mbt-loader.json option
 V8 と Node.js の C++ ABI、`RTLD_GLOBAL` と `RTLD_DEEPBIND` を要する拡張には未対応です。
 外部文字列は QuickJS が内部形式にコピーし、呼び出し元に `copied=true` を返します。
 
+### オプトイン互換モード（`--node-mbt-compat=dsh`）
+
+既定では無効で、明示的に `--node-mbt-compat=dsh` を指定した場合のみ有効になります。
+通常のモジュール解決後に `node-addon-require-builtin@0.1.10` の公開エントリー（`lib/index.js`）に厳密一致した読み込みだけを純粋な互換実装に切り替え、ネイティブ `.node` を読み込まずに DeepSeek Harness（DSH）起動・HMR 向けの限定的な内部モジュールを提供します。
+
+- 診断トレース: `--node-mbt-compat-trace=<file>` で互換選択・`requireBuiltin` 呼び出し・`dlopen` イベントを JSONL で記録できます。
+- 起動用 5 モジュール: `internal/modules/cjs/loader`、`internal/modules/esm/loader`、`internal/modules/helpers`、`internal/modules/esm/utils`、`internal/modules/esm/resolve`
+- HMR 用 3 モジュール: `internal/bootstrap/realm`（`internalBinding('modules')` のみに限定）、`internal/modules/package_json_reader`、`internal/modules/esm/module_map`（実 `ResolveCache`）
+- 既定モード、`--no-addons` によるネイティブ拡張の拒否、および公開 Node-API 経路の挙動は変更しません。
+
 ## SQLite と保存先
 
 `node:sqlite` は SQLite の C API を呼び出します。

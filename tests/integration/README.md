@@ -251,6 +251,23 @@ python3 tests/integration/loopback.py --work "$work" --node "$NODE26" \
   --out "$work/standalone-ipc" --standalone-only dist/node-mbt --dsh-ready
 ```
 
+QuickJS + libuv 版（`libnode` 依存なし）で無改造 DSH の `--lifecycle` および Desktop ホストの `ready` までを検証する場合は、候補バイナリ専用の `--standalone-arg` でオプトイン互換モードを渡す（対照の Node.js v26.15.0 には渡さない）。既定モード（`--standalone-arg` なし）の結果と互換モードの結果は出力先を分けて記録する。各証跡には実際の `argv` と実行ファイルの SHA-256 が記録される。
+
+```sh
+python3 tests/integration/dsh.py --work "$work" --node "$NODE26" \
+  --output "$work/dsh-compat" --standalone dist/node-mbt \
+  --standalone-arg=--node-mbt-compat=dsh \
+  --standalone-arg=--node-mbt-compat-trace="$work/dsh-compat/compat-trace.jsonl" \
+  --lifecycle
+python3 tests/integration/loopback.py --work "$work" --node "$NODE26" \
+  --out "$work/loopback-compat" --standalone-only dist/node-mbt \
+  --standalone-arg=--node-mbt-compat=dsh \
+  --standalone-arg=--node-mbt-compat-trace="$work/loopback-compat/compat-trace.jsonl" \
+  --dsh-ready
+python3 tests/loader/dsh_compat.py --runtime dist/node-mbt --node "$NODE26" \
+  --dsh "$work/dsh"
+```
+
 コマンドごとの引数、終了コード、標準出力、標準エラーは
 `--output`（省略時は `$work/results`）に保存する。障害を含む検証は
 終了コード 1 を返す。比較先の初期化で失敗した場合も元の試験結果を保持する。
