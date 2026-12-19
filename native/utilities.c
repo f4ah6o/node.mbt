@@ -6,6 +6,7 @@
 const char *nm_qjs_object_kind(JSValueConst value);
 JSValue nm_qjs_constructor_name(JSContext *ctx, JSValueConst obj);
 JSValue nm_qjs_call_sites(JSContext *ctx, JSValueConst skip, uint32_t limit);
+JSValue nm_qjs_assertion_line(JSContext *ctx);
 int nm_qjs_mark_promise_handled(JSContext *ctx, JSValueConst promise);
 void nm_qjs_stack_renderer(JSContext *ctx, JSValueConst ctor, JSValueConst renderer);
 
@@ -34,6 +35,10 @@ static JSValue call_sites(JSContext *ctx, JSValueConst self, int argc, JSValueCo
     return nm_qjs_call_sites(ctx, argv[0], limit);
 }
 
+static JSValue assertion_line(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    return nm_qjs_assertion_line(ctx);
+}
+
 static JSValue mark_handled(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     if (argc < 1 || !nm_qjs_mark_promise_handled(ctx, argv[0]))
         return JS_ThrowTypeError(ctx, "Expected a Promise");
@@ -45,6 +50,7 @@ int nm_install_utilities(JSContext *ctx, JSValueConst host) {
         nm_bind(ctx, host, "constructorName", constructor_name, 1) < 0 ||
         nm_bind(ctx, host, "setStackRenderer", stack_renderer, 2) < 0 ||
         nm_bind(ctx, host, "callSites", call_sites, 2) < 0 ||
+        nm_bind(ctx, host, "assertionLine", assertion_line, 0) < 0 ||
         nm_bind(ctx, host, "markPromiseHandled", mark_handled, 1) < 0)
         return -1;
     return 0;

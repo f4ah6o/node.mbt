@@ -192,10 +192,26 @@ HOST(heap) {
     JSMemoryUsage mem;
     JS_ComputeMemoryUsage(JS_GetRuntime(ctx), &mem);
     JSValue obj = JS_NewObject(ctx);
+    struct rlimit limit;
+    if (getrlimit(RLIMIT_AS, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY)
+        NUM(obj, "addressLimit", limit.rlim_cur);
+    NUM(obj, "engineLimit", mem.malloc_limit);
     NUM(obj, "used", mem.memory_used_size);
     NUM(obj, "allocated", mem.malloc_size);
     NUM(obj, "binary", mem.binary_object_size);
     return obj;
+}
+
+HOST(heap_limit) {
+    int64_t limit;
+    if (argc < 1 || JS_ToInt64(ctx, &limit, args[0]) < 0) return JS_EXCEPTION;
+    JSMemoryUsage mem;
+    JS_ComputeMemoryUsage(JS_GetRuntime(ctx), &mem);
+    if (limit <= mem.malloc_size)
+        return JS_ThrowRangeError(ctx, "Heap limit below current runtime allocation");
+    if (mem.malloc_limit < 0 || limit < mem.malloc_limit)
+        JS_SetMemoryLimit(JS_GetRuntime(ctx), (size_t)limit);
+    return JS_UNDEFINED;
 }
 
 HOST(usage) {
@@ -248,7 +264,7 @@ int nm_install_platform(JSContext *ctx, JSValueConst host) {
         {"userInfo", user_info, 0}, {"systemInfo", system_info, 0},
         {"cpus", cpus, 0}, {"interfaces", interfaces, 0}, {"systemNumber", sys_number, 1},
         {"loadavg", loadavg, 0}, {"resident", resident, 0}, {"heap", heap, 0},
-        {"resourceUsage", usage, 0}, {"terminal", terminal, 1}, {"priority", priority, 1}
+        {"setHeapLimit", heap_limit, 1}, {"resourceUsage", usage, 0}, {"terminal", terminal, 1}, {"priority", priority, 1}
     };
     for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); ++i)
         if (nm_bind(ctx, host, methods[i].name, methods[i].fn, methods[i].arity)) return -1;

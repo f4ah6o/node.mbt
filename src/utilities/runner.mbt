@@ -10,7 +10,7 @@ priv struct TestQueue {
 
 ///|
 fn test_queue(limit : Int32) -> TestQueue {
-  { limit, cursor: 0, active: 0, count: 0 }
+  { limit, cursor: 0, active: 0, count: 0, }
 }
 
 ///|
@@ -50,11 +50,19 @@ fn test_outcome(
   if skipped {
     "skipped"
   } else if todo {
-    if ok { "todo" } else { "todo-failed" }
+    if ok {
+      "todo"
+    } else {
+      "todo-failed"
+    }
   } else if cancelled {
     "cancelled"
   } else if expected {
-    if ok { "unexpected-pass" } else { "expected-failure" }
+    if ok {
+      "unexpected-pass"
+    } else {
+      "expected-failure"
+    }
   } else if ok {
     "pass"
   } else {
@@ -114,7 +122,13 @@ extern "js" fn bind_runner(
 ///|
 fn install_runner() -> Unit {
   bind_runner(
-    test_queue, TestQueue::register, TestQueue::take, TestQueue::complete,
-    TestQueue::idle, test_outcome, record_test, test_marker,
+    test_queue,
+    TestQueue::register,
+    TestQueue::take,
+    TestQueue::complete,
+    TestQueue::idle,
+    test_outcome,
+    record_test,
+    test_marker,
   )
 }

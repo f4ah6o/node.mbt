@@ -63,4 +63,7 @@ test "name selection keeps pending data inaccessible" {
   assert_true(match_context("A.test", "a.test"))
   assert_false(match_context("*.service.test", "a.b.service.test"))
   assert_false(match_context("*.service.test", "service.test"))
+  assert_eq(peer_name("host.service.test."), "host.service.test")
+  assert_eq(peer_name("host.service.test.."), "host.service.test.")
+  assert_eq(peer_name("::1"), "::1")
 }

@@ -17,12 +17,10 @@ def adapt_dispose(source: str) -> str:
     def insert(marker: str, extra: str) -> None:
         replace(marker, marker + extra)
 
-    insert("    JSValue global_obj; /* global object */", "\n    JSValue nm_resource_factory;")
-    insert("    ctx->promise_ctor = JS_NULL;", "\n    ctx->nm_resource_factory = JS_UNDEFINED;")
-    insert("    JS_MarkValue(rt, ctx->global_obj, mark_func);",
-           "\n    JS_MarkValue(rt, ctx->nm_resource_factory, mark_func);")
-    insert("    JS_FreeValue(ctx, ctx->global_obj);",
-           "\n    JS_FreeValue(ctx, ctx->nm_resource_factory);")
+    insert("    JSValue current_exception;", "\n    JSValue nm_resource_factory;")
+    insert("    memset(rt, 0, sizeof(*rt));", "\n    rt->nm_resource_factory = JS_UNDEFINED;")
+    insert("    JS_FreeValueRT(rt, rt->current_exception);",
+           "\n    JS_FreeValueRT(rt, rt->nm_resource_factory);")
     insert("""static __exception int js_parse_statement_or_decl(JSParseState *s,
                                                   int decl_mask);""", PARSER)
     insert("""static __exception int js_parse_statement_or_decl(JSParseState *s,
@@ -117,8 +115,9 @@ def adapt_dispose(source: str) -> str:
     return source + """
 void nm_qjs_resource_factory(JSContext *ctx, JSValueConst factory)
 {
-    JS_FreeValue(ctx, ctx->nm_resource_factory);
-    ctx->nm_resource_factory = JS_DupValue(ctx, factory);
+    JSValue previous = ctx->rt->nm_resource_factory;
+    ctx->rt->nm_resource_factory = JS_DupValue(ctx, factory);
+    JS_FreeValue(ctx, previous);
 }
 """
 
@@ -176,11 +175,11 @@ static int nm_capture_using(JSParseState *s, BOOL async)
     JSFunctionDef *fd = s->cur_func;
     if (async && (!(fd->func_kind & JS_FUNC_ASYNC) || !fd->in_function_body))
         return js_parse_error(s, "await using outside async context");
-    if (JS_IsUndefined(s->ctx->nm_resource_factory))
+    if (JS_IsUndefined(s->ctx->rt->nm_resource_factory))
         return js_parse_error(s, "resource management unavailable");
     int slot = add_var(s->ctx, fd, JS_ATOM__ret_);
     emit_op(s, OP_dup);
-    if (slot < 0 || emit_push_const(s, s->ctx->nm_resource_factory, FALSE) < 0)
+    if (slot < 0 || emit_push_const(s, s->ctx->rt->nm_resource_factory, FALSE) < 0)
         return -1;
     emit_op(s, OP_swap);
     emit_op(s, async ? OP_push_true : OP_push_false);

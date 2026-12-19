@@ -22,7 +22,7 @@ SHA = "b41e7fba2d7ecb25d3a6155bb6a4308023ac1df783e05ae078d3e24340235f4b"
 # These are upstream files, including the test harness. No rewriting, preload,
 # environment flag for skipping checks, or substitutions in the tested code.
 FIXTURES = {
-    "empty.txt", "x.txt", "baz.js", "a.js", "path-resolve.js",
+    "empty.txt", "x.txt", "loop.js", "baz.js", "a.js", "path-resolve.js",
     "mime-whatwg.js", "mime-whatwg-generated.js", "url-tests-additional.js",
     "url-searchparams.js", "wpt/url/resources/urltestdata.json",
     "wpt/url/resources/urltestdata-javascript-only.json", "wpt/url/resources/setters_tests.json",

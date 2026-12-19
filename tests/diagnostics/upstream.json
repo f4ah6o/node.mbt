@@ -18,6 +18,10 @@
     "parallel/test-diagnostics-channel-tracing-channel-promise-run-stores.js": "29a2d0c6131ef63cd8b706e2e9cba6b38e9cdd869b69a615e95d64c1c4b92d00",
     "parallel/test-diagnostics-channel-tracing-channel-callback.js": "8dd2f7203d3e6da2942691ea6c4f984c3cafa6d6e5a57cb8dd5850694d691111",
     "parallel/test-diagnostics-channel-tracing-channel-callback-error.js": "a8782e29365cff05e1683173340ac58687311261bb554451192f434e7e57a81e",
-    "parallel/test-diagnostics-channel-tracing-channel-context.js": "6ba7bf23c78e5157d311f881816a7b8eee5be472c254db0441a7b04f21ccc512"
+    "parallel/test-diagnostics-channel-tracing-channel-context.js": "6ba7bf23c78e5157d311f881816a7b8eee5be472c254db0441a7b04f21ccc512",
+    "parallel/test-diagnostics-channel-bind-store.js": "03dd91c934c8607745f3aff5c5ecf74fef24e2521f5e5dd3d36f89cc306db590",
+    "parallel/test-diagnostics-channel-safe-subscriber-errors.js": "061f3ffb5d453148b8f2e400be2c8e32b03781e16a88ef27c310b95e4ed47ad5",
+    "parallel/test-diagnostics-channel-tracing-channel-promise-thenable.js": "902fb41b5c5c3b7ab30a5bc13cfbf4a01013b67e5e275c594e565b33ed7c33a3",
+    "parallel/test-diagnostics-channel-tracing-channel-callback-run-stores.js": "5e3fe6cd5b4054e9d997b4c5800cc4c8920a1a3ac4c18fa3b4121f4d2224cef2"
   }
 }

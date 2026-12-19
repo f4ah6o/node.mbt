@@ -1,6 +1,7 @@
 // Each thread owns its QuickJS context and libuv loop. Cross-thread queues
 // contain serialized values and retained shared stores, never JS handles.
 #include "host.h"
+#include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -10,10 +11,28 @@
 
 void nm_retain_shared(void *bytes);
 void nm_release_shared(void *bytes);
+void nm_qjs_worker_budget(JSRuntime *rt, size_t growth, size_t limit, void (*oom)(void));
+void nm_qjs_wait_hook(JSRuntime *rt,
+    JSValue (*fn)(JSContext *, JSValueConst, void *, int, int64_t, double));
+int nm_qjs_wait_begin(JSContext *ctx, void *ptr, int size_log2, int64_t expected,
+                      double timeout, void (*wake)(void *), void *opaque, void **out);
+int nm_qjs_wait_end(JSContext *ctx, void *handle);
 
 typedef struct Agent Agent;
 typedef struct Port Port;
 typedef struct Worker Worker;
+
+typedef struct AsyncWait {
+    struct AsyncWait *next;
+    Agent *owner;
+    JSRuntime *rt;
+    JSContext *ctx;
+    JSValue view, resolve;
+    void *handle;
+    uv_timer_t timer;
+    atomic_bool notified;
+    bool timed, expired;
+} AsyncWait;
 
 typedef struct Variable {
     struct Variable *next;
@@ -52,11 +71,11 @@ struct Worker {
     Environment *environment;
     Packet *startup, *error;
     char *argv;
-    size_t argv_length;
+    size_t argv_length, stack_bytes, gc_growth, heap_limit;
     uv_thread_t thread;
     atomic_bool cancelled;
     uint32_t id;
-    bool online, done;
+    bool online, done, exhausted;
     int status;
 };
 
@@ -65,6 +84,7 @@ struct Agent {
     uv_async_t signal;
     JSContext *ctx;
     JSValue dispatch;
+    AsyncWait *first_wait, *last_wait;
     Worker *workers;
     Port *ports, *inbox;
     Environment *environment;
@@ -94,6 +114,13 @@ static int interrupt(JSRuntime *rt, void *opaque) {
     return nm_worker_cancelled();
 }
 
+// Called by the child allocator. No locks, JS heap allocations or callbacks
+// into the parent. The parent only inspects exhausted after done is published.
+static void memory_exhausted(void) {
+    current->exhausted = true;
+    atomic_store_explicit(&current->cancelled, true, memory_order_release);
+}
+
 static void notify(Agent *agent) {
     if (agent && !agent->closing) uv_async_send(&agent->signal);
 }
@@ -102,6 +129,119 @@ static void dispatch(uv_async_t *signal) {
     Agent *agent = signal->data;
     if (!agent->closing && !JS_IsUndefined(agent->dispatch))
         nm_enqueue(agent->ctx, agent->dispatch, 0, NULL);
+}
+
+// The engine calls this under its waiter mutex. A notifying thread may only
+// signal another agent, never touch the other runtime's JS state. Local
+// notifications queue a completion even if there are no referenced handles.
+static void wake_wait(void *opaque) {
+    AsyncWait *wait = opaque;
+    atomic_store_explicit(&wait->notified, true, memory_order_release);
+    if (local == wait->owner) dispatch(&local->signal);
+    else uv_async_send(&wait->owner->signal);
+}
+
+static void expire_wait(uv_timer_t *timer) {
+    AsyncWait *wait = timer->data;
+    wait->expired = true;
+    dispatch(&wait->owner->signal);
+}
+
+static void free_wait(uv_handle_t *handle) {
+    AsyncWait *wait = handle->data;
+    js_free_rt(wait->rt, wait);
+}
+
+static void release_wait(AsyncWait *wait) {
+    if (wait->handle) nm_qjs_wait_end(wait->ctx, wait->handle);
+    JS_FreeValue(wait->ctx, wait->resolve);
+    JS_FreeValue(wait->ctx, wait->view);
+    JS_FreeContext(wait->ctx);
+    if (wait->timed) uv_close((uv_handle_t *)&wait->timer, free_wait);
+    else js_free_rt(wait->rt, wait);
+}
+
+static JSValue wait_async(JSContext *ctx, JSValueConst view, void *ptr, int size_log2,
+                          int64_t expected, double timeout) {
+    AsyncWait *wait = js_mallocz(ctx, sizeof(*wait));
+    if (!wait) return JS_EXCEPTION;
+    wait->owner = local;
+    wait->ctx = JS_DupContext(ctx);
+    wait->rt = JS_GetRuntime(ctx);
+    wait->view = JS_DupValue(ctx, view);
+    wait->resolve = JS_UNDEFINED;
+    atomic_init(&wait->notified, false);
+    int status = nm_qjs_wait_begin(ctx, ptr, size_log2, expected, timeout,
+                                   wake_wait, wait, &wait->handle);
+    JSValue result = JS_UNDEFINED;
+    if (status < 0) goto fail;
+    result = JS_NewObject(ctx);
+    if (JS_IsException(result) ||
+        JS_DefinePropertyValueStr(ctx, result, "async", JS_NewBool(ctx, !status), JS_PROP_C_W_E) < 0)
+        goto fail;
+    JSValue value;
+    if (status) {
+        value = JS_NewString(ctx, status == 1 ? "not-equal" : "timed-out");
+    } else {
+        // The Promise and timer themselves must not keep the loop alive.
+        if (timeout > 0 && timeout < 0x1p63) {
+            uv_loop_t *loop = nm_loop(ctx);
+            int rc = uv_timer_init(loop, &wait->timer);
+            if (!rc) {
+                wait->timed = true;
+                wait->timer.data = wait;
+                uv_update_time(loop);
+                rc = uv_timer_start(&wait->timer, expire_wait, (uint64_t)ceil(timeout), 0);
+                uv_unref((uv_handle_t *)&wait->timer);
+            }
+            if (rc < 0) {
+                JS_Throw(ctx, nm_error(ctx, rc, "Atomics.waitAsync", NULL));
+                goto fail;
+            }
+        }
+        JSValue functions[2];
+        value = JS_NewPromiseCapability(ctx, functions);
+        if (JS_IsException(value)) goto fail;
+        wait->resolve = functions[0];
+        JS_FreeValue(ctx, functions[1]);
+    }
+    if (JS_IsException(value) ||
+        JS_DefinePropertyValueStr(ctx, result, "value", value, JS_PROP_C_W_E) < 0)
+        goto fail;
+    if (status) release_wait(wait);
+    else {
+        if (local->last_wait) local->last_wait->next = wait;
+        else local->first_wait = wait;
+        local->last_wait = wait;
+    }
+    return result;
+fail:
+    JS_FreeValue(ctx, result);
+    release_wait(wait);
+    return JS_EXCEPTION;
+}
+
+static int poll_wait(void) {
+    AsyncWait *prev = NULL;
+    for (AsyncWait *wait = local->first_wait; wait; prev = wait, wait = wait->next) {
+        if (!wait->expired && !atomic_load_explicit(&wait->notified, memory_order_acquire))
+            continue;
+        if (prev) prev->next = wait->next;
+        else local->first_wait = wait->next;
+        if (local->last_wait == wait) local->last_wait = prev;
+        int notified = nm_qjs_wait_end(wait->ctx, wait->handle);
+        wait->handle = NULL;
+        JSValue message = JS_NewString(wait->ctx, notified ? "ok" : "timed-out");
+        JSValue result = JS_IsException(message) ? JS_EXCEPTION :
+            JS_Call(wait->ctx, wait->resolve, JS_UNDEFINED, 1, &message);
+        JS_FreeValue(wait->ctx, message);
+        bool failed = JS_IsException(result);
+        JS_FreeValue(wait->ctx, result);
+        release_wait(wait);
+        nm_enqueue(local->ctx, local->dispatch, 0, NULL);
+        return failed ? -1 : 1;
+    }
+    return 0;
 }
 
 static void update_reference(void) {
@@ -740,6 +880,14 @@ BIND(spawn_worker) {
     bool shared = argc >= 4 && JS_ToBool(ctx, argv[3]);
     if (shared && !local->environment)
         return JS_ThrowInternalError(ctx, "Missing shared worker environment");
+    uint64_t stack, growth, limit;
+    if (argc < 7) return JS_ThrowTypeError(ctx, "Missing worker limits");
+    if (JS_ToIndex(ctx, &stack, argv[4]) ||
+        JS_ToIndex(ctx, &growth, argv[5]) ||
+        JS_ToIndex(ctx, &limit, argv[6])) return JS_EXCEPTION;
+    const size_t reserve = 4 * 1024 * 1024;
+    if (!stack || stack > SIZE_MAX - reserve || growth > SIZE_MAX || limit > SIZE_MAX)
+        return JS_ThrowRangeError(ctx, "Invalid worker limits");
     size_t length;
     const char *json = JS_ToCStringLen(ctx, &length, argv[0]);
     if (!json) return JS_EXCEPTION;
@@ -751,6 +899,9 @@ BIND(spawn_worker) {
         return JS_ThrowOutOfMemory(ctx);
     }
     w->argv_length = length;
+    w->stack_bytes = (size_t)stack;
+    w->gc_growth = (size_t)growth;
+    w->heap_limit = (size_t)limit;
     w->startup = serialize(ctx, argv[1]);
     uint32_t *ids = NULL;
     if (!w->startup || collect_ports(ctx, w->startup, argv[2], &ids) < 0) goto fail;
@@ -776,8 +927,10 @@ BIND(spawn_worker) {
         JS_ThrowTypeError(ctx, "Invalid MessagePort transfer");
         goto fail;
     }
+    // Leave room outside QuickJS's enforced JS stack for libuv, the native
+    // host and shutdown. A JS stack limit must never exceed the OS stack.
     uv_thread_options_t options = {.flags = UV_THREAD_HAS_STACK_SIZE,
-                                    .stack_size = 8 * 1024 * 1024};
+                                    .stack_size = w->stack_bytes + reserve};
     if (shared) {
         w->environment = local->environment;
         w->environment->refs++;
@@ -828,6 +981,8 @@ BIND(terminate_worker) {
 // the same MoonBit checkpoint run ticks and jobs between received packets.
 BIND(poll_worker) {
     if (nm_worker_cancelled()) return event(ctx, "terminate", 0, NULL, 1);
+    int waited = poll_wait();
+    if (waited) return waited > 0 ? JS_UNDEFINED : JS_EXCEPTION;
     const char *kind = NULL;
     uint32_t id = 0;
     Packet *packet = NULL;
@@ -870,6 +1025,11 @@ BIND(poll_worker) {
             goto ready;
         }
         if (w->done) {
+            if (w->exhausted) {
+                w->exhausted = false;
+                kind = "oom";
+                goto ready;
+            }
             *slot = w->next;
             status = w->status;
             discard(w->parent_end);
@@ -946,6 +1106,7 @@ int nm_install_worker(JSContext *ctx, JSValueConst host) {
     agent->signal.data = local = agent;
     uv_unref((uv_handle_t *)&agent->signal);
     JS_SetCanBlock(JS_GetRuntime(ctx), 1);
+    nm_qjs_wait_hook(JS_GetRuntime(ctx), wait_async);
     agent->id = current ? current->id : 0;
     if (!current && !(agent->inbox = endpoint(false))) {
         JS_ThrowOutOfMemory(ctx);
@@ -967,7 +1128,8 @@ int nm_install_worker(JSContext *ctx, JSValueConst host) {
     if (JS_SetPropertyStr(ctx, host, "workerInbox", JS_NewUint32(ctx, agent->inbox->id)) < 0)
         return -1;
     if (current) {
-        JS_SetInterruptHandler(JS_GetRuntime(ctx), interrupt, NULL);
+        JSRuntime *rt = JS_GetRuntime(ctx);
+        JS_SetInterruptHandler(rt, interrupt, NULL);
         pthread_mutex_lock(&gate);
         current->child = agent;
         Port *p = current->child_end;
@@ -979,6 +1141,15 @@ int nm_install_worker(JSContext *ctx, JSValueConst host) {
         current->online = true;
         notify(current->parent);
         pthread_mutex_unlock(&gate);
+        // Account for engine setup and apply the caps before decoding the
+        // startup graph, compiling the bootstrap or running guest code.
+        JS_SetMaxStackSize(rt, current->stack_bytes);
+        nm_qjs_worker_budget(rt, current->gc_growth, current->heap_limit, memory_exhausted);
+        if (current->exhausted) {
+            free_packet(initial);
+            JS_ThrowOutOfMemory(ctx);
+            return -1;
+        }
         JSValue state = event(ctx, "startup", p->id, initial, 0);
         if (JS_IsException(state)) return -1;
         if (JS_SetPropertyStr(ctx, host, "workerState", state) < 0 ||
@@ -988,7 +1159,7 @@ int nm_install_worker(JSContext *ctx, JSValueConst host) {
     struct { const char *name; JSCFunction *fn; int arity; } methods[] = {
         {"workerListen", listen_worker, 1}, {"workerChannel", make_channel, 0},
         {"workerPort", change_port, 2}, {"workerSend", send_port, 3},
-        {"workerRead", read_port, 1}, {"workerSpawn", spawn_worker, 4},
+        {"workerRead", read_port, 1}, {"workerSpawn", spawn_worker, 7},
         {"workerTerminate", terminate_worker, 1}, {"workerPoll", poll_worker, 0},
         {"workerSubscribe", subscribe, 1}, {"workerBroadcast", broadcast, 2},
         {"workerPost", post_to_thread, 4}, {"workerAck", acknowledge_thread, 3},
@@ -1005,6 +1176,12 @@ static void release_agent(uv_handle_t *handle) {
 
 void nm_shutdown_worker(JSContext *ctx) {
     if (!local) return;
+    nm_qjs_wait_hook(JS_GetRuntime(ctx), NULL);
+    while (local->first_wait) {
+        AsyncWait *wait = local->first_wait;
+        local->first_wait = wait->next;
+        release_wait(wait);
+    }
     pthread_mutex_lock(&gate);
     local->closing = true;
     Agent **slot = &agents;

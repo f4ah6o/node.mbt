@@ -1,11 +1,14 @@
 /* Explicit child_process requests only. The synchronous variant has a
  * private loop so it cannot accidentally re-enter application callbacks. */
 #include "host.h"
+#include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+
+enum { IPC = 3, CHANNELS = 4 };
 
 typedef struct Child Child;
 typedef struct {
@@ -21,7 +24,7 @@ struct Child {
     JSValue callback;
     uv_process_t process;
     uv_timer_t timer;
-    Channel streams[3];
+    Channel streams[CHANNELS];
     Child *next;
     uint32_t id;
     int handles, running, timed, exited, signo, error, kill_signal, synchronous, closing;
@@ -61,7 +64,7 @@ static void release(Child *c) {
         while (*cursor && *cursor != c) cursor = &(*cursor)->next;
         if (*cursor) *cursor = c->next;
     }
-    for (int i = 0; i < 3; ++i) free(c->streams[i].bytes);
+    for (int i = 0; i < CHANNELS; ++i) free(c->streams[i].bytes);
     JS_FreeValue(c->ctx, c->callback);
     free(c);
 }
@@ -82,7 +85,7 @@ static void end_channel(Channel *stream) {
 
 static void close_all(Child *c) {
     c->closing = 1;
-    for (int i = 0; i < 3; ++i) end_channel(&c->streams[i]);
+    for (int i = 0; i < CHANNELS; ++i) end_channel(&c->streams[i]);
     if (c->running) {
         c->running = 0;
         uv_close((uv_handle_t *)&c->process, closed);
@@ -112,7 +115,7 @@ static void interrupt(Child *c, int rc) {
     if (c->error) return;
     c->error = rc;
     if (c->running) uv_process_kill(&c->process, c->kill_signal);
-    for (int i = 0; i < 3; ++i) end_channel(&c->streams[i]);
+    for (int i = 0; i < CHANNELS; ++i) end_channel(&c->streams[i]);
 }
 static void timed_out(uv_timer_t *timer) {
     interrupt(timer->data, UV_ETIMEDOUT);
@@ -254,14 +257,14 @@ static JSValue child_start(JSContext *ctx, JSValueConst self, int argc, JSValueC
     if (argc < 11) return JS_ThrowTypeError(ctx, "Missing child process options");
     uv_loop_t private_loop;
     uv_loop_t *loop = nm_loop(ctx);
-    uv_stdio_container_t io[3] = {0};
-    int modes[3];
+    uv_stdio_container_t io[CHANNELS] = {0};
+    int modes[CHANNELS];
     int rc = 0;
     int64_t limit, timeout;
     int32_t signo;
     if (JS_ToInt64(ctx, &limit, argv[8]) < 0 || JS_ToInt64(ctx, &timeout, argv[9]) < 0 ||
         JS_ToInt32(ctx, &signo, argv[10]) < 0) return JS_EXCEPTION;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < CHANNELS; ++i) {
         JSValue mode = JS_GetPropertyUint32(ctx, argv[4], i);
         rc = JS_ToInt32(ctx, &modes[i], mode);
         JS_FreeValue(ctx, mode);
@@ -281,7 +284,7 @@ static JSValue child_start(JSContext *ctx, JSValueConst self, int argc, JSValueC
     if (options.env && !JS_IsNull(argv[3])) options.cwd = cstring(ctx, argv[3]);
     options.flags = JS_ToBool(ctx, argv[5]) ? UV_PROCESS_DETACHED : 0;
     options.exit_cb = exited;
-    options.stdio_count = 3;
+    options.stdio_count = modes[IPC] == -1 ? CHANNELS : 3;
     options.stdio = io;
     int private_initialized = 0;
     if (!options.env || (!JS_IsNull(argv[3]) && !options.cwd)) {
@@ -294,7 +297,7 @@ static JSValue child_start(JSContext *ctx, JSValueConst self, int argc, JSValueC
         private_initialized = 1;
         loop = &private_loop;
     }
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < CHANNELS; ++i) {
         if (modes[i] == -1) {
             Channel *s = &c->streams[i];
             s->child = c;
@@ -305,6 +308,7 @@ static JSValue child_start(JSContext *ctx, JSValueConst self, int argc, JSValueC
             s->open = 1;
             ++c->handles;
             io[i].flags = UV_CREATE_PIPE | (i ? UV_WRITABLE_PIPE : UV_READABLE_PIPE);
+            if (i == IPC) io[i].flags |= UV_READABLE_PIPE;
             io[i].data.stream = (uv_stream_t *)&s->pipe;
         } else if (modes[i] >= 0) {
             io[i].flags = UV_INHERIT_FD;
@@ -323,7 +327,7 @@ static JSValue child_start(JSContext *ctx, JSValueConst self, int argc, JSValueC
         c->next = children;
         children = c;
     }
-    for (int i = 1; i < 3; ++i) {
+    for (int i = 1; i < CHANNELS; ++i) {
         if (!c->streams[i].open) continue;
         rc = uv_read_start((uv_stream_t *)&c->streams[i].pipe, allocate_read, read_chunk);
         if (rc < 0) { interrupt(c, rc); break; }
@@ -383,14 +387,14 @@ static JSValue child_control(JSContext *ctx, JSValueConst self, int argc, JSValu
         if (n) uv_ref((uv_handle_t *)&c->process);
         else uv_unref((uv_handle_t *)&c->process);
     } else {
-        if (n < 0 || n > 2 || !c->streams[n].open) return JS_FALSE;
+        if (n < 0 || n >= CHANNELS || !c->streams[n].open) return JS_FALSE;
         Channel *s = &c->streams[n];
         if (op == 2) end_channel(s);
         else if (op == 3 && n && argc >= 4) {
             if (JS_ToBool(ctx, argv[3])) rc = uv_read_start((uv_stream_t *)&s->pipe, allocate_read, read_chunk);
             else rc = uv_read_stop((uv_stream_t *)&s->pipe);
             if (rc == UV_EALREADY) rc = 0;
-        } else if (op == 4 && !n && argc >= 5)
+        } else if (op == 4 && (!n || n == IPC) && argc >= 5)
             rc = send_bytes(s, argv[3], argv[4]);
         else if (op == 5 && argc >= 4) {
             if (JS_ToBool(ctx, argv[3])) uv_ref((uv_handle_t *)&s->pipe);
@@ -401,7 +405,44 @@ static JSValue child_control(JSContext *ctx, JSValueConst self, int argc, JSValu
     return JS_TRUE;
 }
 
+/* An IPC child owns its inherited, bidirectional descriptor. It has no
+ * local uv_process_t. Reuse the ordinary read, write and shutdown paths. */
+static JSValue adopt_ipc(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    int32_t fd;
+    if (argc < 2 || !JS_IsFunction(ctx, argv[1]) ||
+        JS_ToInt32(ctx, &fd, argv[0]) < 0) return JS_ThrowTypeError(ctx, "Invalid IPC options");
+    if (fd < 3 || fcntl(fd, F_GETFD) != 0 || uv_guess_handle(fd) != UV_NAMED_PIPE)
+        return JS_Throw(ctx, nm_error(ctx, UV_EBADF, "open", NULL));
+    Child *c = calloc(1, sizeof(*c));
+    if (!c) return JS_ThrowOutOfMemory(ctx);
+    c->ctx = ctx;
+    c->callback = JS_DupValue(ctx, argv[1]);
+    Channel *s = &c->streams[IPC];
+    s->child = c;
+    s->index = IPC;
+    int rc = uv_pipe_init(nm_loop(ctx), &s->pipe, 0);
+    if (rc < 0) {
+        release(c);
+        return JS_Throw(ctx, nm_error(ctx, rc, "pipe", NULL));
+    }
+    s->pipe.data = s;
+    s->open = 1;
+    ++c->handles;
+    rc = uv_pipe_open(&s->pipe, fd);
+    if (!rc) rc = uv_read_start((uv_stream_t *)&s->pipe, allocate_read, read_chunk);
+    if (rc < 0) {
+        close_all(c);
+        return JS_Throw(ctx, nm_error(ctx, rc, "open", NULL));
+    }
+    uv_unref((uv_handle_t *)&s->pipe);
+    do { c->id = ++last_id; } while (!c->id || lookup(ctx, c->id));
+    c->next = children;
+    children = c;
+    return JS_NewUint32(ctx, c->id);
+}
+
 int nm_install_child(JSContext *ctx, JSValueConst host) {
+    if (nm_bind(ctx, host, "adoptIPC", adopt_ipc, 2) < 0) return -1;
     if (nm_bind(ctx, host, "spawn", child_start, 11) < 0) return -1;
     return nm_bind(ctx, host, "child", child_control, 3);
 }

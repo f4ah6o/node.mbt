@@ -1,4 +1,128 @@
-"""Keep Atomics.wait interruptible in every realm of a pinned QuickJS runtime."""
+"""Per-runtime worker budgets and interruptible waits for pinned QuickJS."""
+
+
+def _budgets(source: str) -> str:
+    def replace(old: str, new: str) -> None:
+        nonlocal source
+        if source.count(old) != 1:
+            raise SystemExit("QuickJS memory policy changed; review " + old)
+        source = source.replace(old, new)
+
+    # The default growth allowance is 50% of the live QuickJS allocation.
+    # QuickJS has no nursery. Bound the allowance after *every* collection,
+    # keeping the engine's earlier trigger when the heap is still small.
+    replace("    size_t malloc_gc_threshold;", """
+    size_t malloc_gc_threshold;
+    size_t nm_worker_gc_budget;
+    void (*nm_worker_oom)(void);""")
+    replace("""        rt->malloc_gc_threshold = rt->malloc_ctx.malloc_state.malloc_size +
+            (rt->malloc_ctx.malloc_state.malloc_size >> 1);""", """
+        size_t live = rt->malloc_ctx.malloc_state.malloc_size;
+        size_t growth = live >> 1;
+        if (rt->nm_worker_gc_budget && growth > rt->nm_worker_gc_budget)
+            growth = rt->nm_worker_gc_budget;
+        JS_SetGCThreshold(rt, growth > SIZE_MAX - live ? SIZE_MAX : live + growth);""")
+    # The parent must receive ERR_WORKER_OUT_OF_MEMORY even if the child
+    # cannot allocate a JS error, serialize it or enqueue another callback.
+    replace('        JS_ThrowInternalError(ctx, "out of memory");', """
+        if (rt->nm_worker_oom) rt->nm_worker_oom();
+        JS_ThrowInternalError(ctx, "out of memory");
+        if (rt->nm_worker_oom) JS_SetUncatchableException(ctx, TRUE);""")
+    return source + """
+void nm_qjs_worker_budget(JSRuntime *rt, size_t growth, size_t limit,
+                          void (*oom)(void)) {
+    size_t live = rt->malloc_ctx.malloc_state.malloc_size;
+    rt->nm_worker_gc_budget = growth;
+    if (growth && growth <= SIZE_MAX - live && rt->malloc_gc_threshold > live + growth)
+        JS_SetGCThreshold(rt, live + growth);
+    if (limit) {
+        rt->nm_worker_oom = oom;
+        JS_SetMemoryLimit(rt, limit);
+        if (live >= limit) oom();
+    }
+}
+"""
+
+
+def _async_wait(source: str) -> str:
+    def replace(old: str, new: str) -> None:
+        nonlocal source
+        if source.count(old) != 1:
+            raise SystemExit("QuickJS wait queue changed; review " + old)
+        source = source.replace(old, new)
+
+    # Share the engine's type/index/value conversions and FIFO queue with
+    # synchronous Atomics.wait. A separate JS list would lose notifications
+    # between testing the value and registering, especially across realms.
+    replace("    size_t malloc_gc_threshold;", """
+    size_t malloc_gc_threshold;
+    JSValue (*nm_wait_async)(JSContext *, JSValueConst, void *, int, int64_t, double);""")
+    replace("} JSAtomicsWaiter;", """
+    void (*nm_wake)(void *);
+    void *nm_opaque;
+} JSAtomicsWaiter;""")
+    replace("""static JSValue js_atomics_wait(JSContext *ctx,
+                               JSValueConst this_obj,
+                               int argc, JSValueConst *argv)""", """
+static JSValue js_atomics_wait(JSContext *ctx, JSValueConst this_obj,
+                               int argc, JSValueConst *argv, int async_wait)""")
+    replace("    if (!ctx->rt->can_block)", """
+    if (async_wait) {
+        if (!ctx->rt->nm_wait_async)
+            return JS_ThrowInternalError(ctx, "No event loop for Atomics.waitAsync");
+        return ctx->rt->nm_wait_async(ctx, argv[0], ptr, size_log2, v, d);
+    }
+    if (!ctx->rt->can_block)""")
+    replace("    waiter = &waiter_s;", """
+    waiter = &waiter_s;
+    waiter->nm_wake = NULL;""")
+    replace("            pthread_cond_signal(&waiter->cond);", """
+            if (waiter->nm_wake)
+                waiter->nm_wake(waiter->nm_opaque);
+            else
+                pthread_cond_signal(&waiter->cond);""")
+    replace('    JS_CFUNC_DEF("wait", 4, js_atomics_wait ),', """
+    JS_CFUNC_MAGIC_DEF("wait", 4, js_atomics_wait, 0),
+    JS_CFUNC_MAGIC_DEF("waitAsync", 4, js_atomics_wait, 1),""")
+    return source + """
+void nm_qjs_wait_hook(JSRuntime *rt,
+    JSValue (*fn)(JSContext *, JSValueConst, void *, int, int64_t, double)) {
+    rt->nm_wait_async = fn;
+}
+
+int nm_qjs_wait_begin(JSContext *ctx, void *ptr, int size_log2, int64_t expected,
+                      double timeout, void (*wake)(void *), void *opaque, void **out) {
+    JSAtomicsWaiter *w = js_mallocz(ctx, sizeof(*w));
+    if (!w) return -1;
+    w->ptr = ptr;
+    w->nm_wake = wake;
+    w->nm_opaque = opaque;
+    pthread_mutex_lock(&js_atomics_mutex);
+    int64_t value = size_log2 == 3 ? atomic_load((_Atomic(int64_t) *)ptr)
+                                   : atomic_load((_Atomic(int32_t) *)ptr);
+    int result = value != expected ? 1 : (timeout <= 0 ? 2 : 0);
+    if (!result) {
+        w->linked = TRUE;
+        list_add_tail(&w->link, &js_atomics_waiter_list);
+        *out = w;
+    }
+    pthread_mutex_unlock(&js_atomics_mutex);
+    if (result) js_free(ctx, w);
+    return result;
+}
+
+/* Remove on timeout/teardown or synchronize with a completed notify. The
+   caller can release its retained view and wake target immediately after. */
+int nm_qjs_wait_end(JSContext *ctx, void *handle) {
+    JSAtomicsWaiter *w = handle;
+    pthread_mutex_lock(&js_atomics_mutex);
+    int notified = !w->linked;
+    if (!notified) list_del(&w->link);
+    pthread_mutex_unlock(&js_atomics_mutex);
+    js_free(ctx, w);
+    return notified;
+}
+"""
 
 
 def adapt_worker(source: str) -> str:
@@ -98,4 +222,4 @@ def adapt_worker(source: str) -> str:
     }
     if (ret != 0 && ret != ETIMEDOUT)
         return JS_ThrowInternalError(ctx, "Atomics.wait failed");""")
-    return source[:first] + wait + source[last:]
+    return _async_wait(_budgets(source[:first] + wait + source[last:]))

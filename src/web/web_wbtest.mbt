@@ -41,6 +41,25 @@ test "HTTP method and request restrictions" {
 }
 
 ///|
+test "request headers distinguish a streaming payload from an empty body" {
+  let streaming = HeaderList::new()
+  assert_true(streaming.put("host", "old.example", true))
+  assert_eq(streaming.prepare("POST", "cors", "no-store", "", true, 2), "")
+  assert_eq(streaming.get("transfer-encoding"), "chunked")
+  assert_eq(streaming.get("cache-control"), "no-cache")
+  assert_eq(streaming.get("host"), "")
+  assert_eq(streaming.get("accept-encoding"), "br, gzip, deflate, zstd")
+  let empty = HeaderList::new()
+  assert_eq(empty.prepare("PUT", "cors", "default", "", false, 0), "")
+  assert_eq(empty.get("content-length"), "0")
+  assert_false(
+    empty.prepare("PUT", "cors", "default", "6", false, 0).is_empty(),
+  )
+  assert_false(allowed_port(25))
+  assert_true(allowed_port(443))
+}
+
+///|
 test "redirects drop credentials across origins and discard changed bodies" {
   assert_eq(redirect_method(301, "POST"), "GET")
   assert_eq(redirect_method(302, "PUT"), "PUT")

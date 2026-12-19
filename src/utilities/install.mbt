@@ -23,9 +23,12 @@ pub fn install() -> Unit {
     format_args, inspect_string, style_text, hex_color, deep_equal, scan_args,
   )
   install_codec()
+  bind_expression(assertion_expression)
+  bind_diff(emit_diff)
   install_urls()
   bind_legacy(legacy_parts, legacy_join_path)
   bind_metadata(parse_env, parse_mime_params, invalid_mime_char, mime_value)
   install_runner()
   install_clock()
+  bind_snapshots(snapshot_read, snapshot_entry)
 }

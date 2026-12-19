@@ -21,6 +21,19 @@ if test "${1:-}" = --upstream; then
   python3 tests/upstream/run.py --node "$node26" --out "$results/upstream.json"
   exit $?
 fi
+if test "${1:-}" = --apps; then
+  python3 tests/apps/run.py --node "$node26" --runtime dist/node-mbt --out "$results/apps.json" || status=1
+  python3 tests/tls/apps.py --node "$node26" --runtime dist/node-mbt --out "$results/tls-apps.json" || status=1
+  exit "$status"
+fi
+if test "${1:-}" = --core; then
+  python3 tests/engine.py --out "$results/engine.json" || status=1
+  python3 tests/compare.py --node "$node26" --out "$results/compare.json" || status=1
+  if test -f tests/cli/run.py; then
+    python3 tests/cli/run.py --node "$node26" --out "$results/cli.json" || status=1
+  fi
+  exit "$status"
+fi
 modules=()
 if test -d tests/apps/node_modules; then modules=(--modules tests/apps/node_modules); fi
 if test -f build/node-mbt.browser.js; then
@@ -28,6 +41,7 @@ if test -f build/node-mbt.browser.js; then
 fi
 python3 tests/engine.py --out "$results/engine.json" || status=1
 python3 tests/compare.py --node "$node26" --out "$results/compare.json" || status=1
+python3 tests/cli/run.py --node "$node26" --out "$results/cli.json" || status=1
 python3 tests/path/run.py --node "$node26" --runtime dist/node-mbt --output "$results/path.json" || status=1
 for suite in buffer utilities diagnostics; do
   python3 "tests/$suite/run.py" --node "$node26" --runtime dist/node-mbt --out "$results/$suite.json" || status=1
@@ -45,10 +59,16 @@ python3 tests/https/run.py --node "$node26" --runtime dist/node-mbt --out "$resu
 python3 tests/zlib/run.py --node "$node26" --runtime dist/node-mbt --out "$results/zlib.json" || status=1
 if test -d tests/apps/node_modules; then
   python3 tests/apps/run.py --node "$node26" --runtime dist/node-mbt --out "$results/apps.json" || status=1
+  python3 tests/fs/packages.py --node "$node26" --modules tests/apps/node_modules --out "$results/fs-apps.json" || status=1
+  python3 tests/worker/apps.py --node "$node26" --out "$results/worker-apps.json" || status=1
+  if test -f tests/tls/apps.py; then
+    python3 tests/tls/apps.py --node "$node26" --runtime dist/node-mbt --out "$results/tls-apps.json" || status=1
+  fi
 fi
 RUST_LOG=warn python3 scripts/audit.py --out "$results/audit" || status=1
 semver="$(dirname "$node26")/../lib/node_modules/npm/node_modules/semver/bin/semver.js"
 if test -f "$semver"; then
+  python3 tests/isolation/run.py --node "$node26" --out "$results/isolation.json" || status=1
   RUST_LOG=warn python3 scripts/audit.py --out "$results/semver-audit" "$semver" -r "^1.0.0" 2.0.0 1.4.0 1.0.0 || status=1
 fi
 exit "$status"

@@ -15,16 +15,24 @@ priv struct MockClock {
 
 ///|
 fn mock_clock(now : Double) -> MockClock {
-  { now, next_id: 1, timers: {} }
+  { now, next_id: 1, timers: {}, }
 }
 
 ///|
-fn MockClock::schedule(self : MockClock, delay : Double, repeat : Bool) -> Int32 {
+fn MockClock::schedule(
+  self : MockClock,
+  delay : Double,
+  repeat : Bool,
+) -> Int32 {
   let id = self.next_id
   self.next_id += 1
   self.timers[id] = {
     due: self.now + delay,
-    period: if repeat { delay } else { 0.0 },
+    period: if repeat {
+      delay
+    } else {
+      0.0
+    },
   }
   id
 }
@@ -77,8 +85,12 @@ extern "js" fn bind_clock(
 ///|
 fn install_clock() -> Unit {
   bind_clock(
-    mock_clock, clock => clock.now, (clock, now) => clock.now = now,
-    MockClock::schedule, (clock, id) => clock.timers.remove(id),
-    MockClock::last, MockClock::pop,
+    mock_clock,
+    clock => clock.now,
+    (clock, now) => clock.now = now,
+    MockClock::schedule,
+    (clock, id) => clock.timers.remove(id),
+    MockClock::last,
+    MockClock::pop,
   )
 }

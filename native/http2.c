@@ -158,6 +158,35 @@ static int received(nghttp2_session *session, const nghttp2_frame *frame, void *
     }
     case NGHTTP2_PING:
         return event(s, "ping", 0, flags, JS_NewArrayBufferCopy(ctx, frame->ping.opaque_data, 8));
+    case NGHTTP2_ALTSVC: {
+        const nghttp2_ext_altsvc *value = frame->ext.payload;
+        if (!value) break;
+        JSValue fields = JS_NewArray(ctx);
+        if (JS_IsException(fields) ||
+            put(ctx, fields, 0, JS_NewArrayBufferCopy(ctx, value->field_value,
+                                                     value->field_value_len)) < 0 ||
+            put(ctx, fields, 1, JS_NewStringLen(ctx, value->origin_len ?
+                (const char *)value->origin : "", value->origin_len)) < 0) {
+            JS_FreeValue(ctx, fields);
+            return NGHTTP2_ERR_CALLBACK_FAILURE;
+        }
+        return event(s, "altsvc", id, flags, fields);
+    }
+    case NGHTTP2_ORIGIN: {
+        const nghttp2_ext_origin *value = frame->ext.payload;
+        if (!value) break;
+        JSValue origins = JS_NewArray(ctx);
+        if (JS_IsException(origins)) return NGHTTP2_ERR_CALLBACK_FAILURE;
+        for (size_t i = 0; i < value->nov; ++i) {
+            const nghttp2_origin_entry *entry = &value->ov[i];
+            if (put(ctx, origins, i, JS_NewStringLen(ctx, entry->origin_len ?
+                    (const char *)entry->origin : "", entry->origin_len)) < 0) {
+                JS_FreeValue(ctx, origins);
+                return NGHTTP2_ERR_CALLBACK_FAILURE;
+            }
+        }
+        return event(s, "origin", id, flags, origins);
+    }
     case NGHTTP2_GOAWAY:
         return event(s, "goaway", frame->goaway.last_stream_id, frame->goaway.error_code,
                      JS_NewArrayBufferCopy(ctx, frame->goaway.opaque_data, frame->goaway.opaque_data_len));
@@ -227,6 +256,8 @@ static JSValue open_session(JSContext *ctx, JSValueConst this_val,
     nghttp2_session_callbacks_set_on_data_chunk_recv_callback(callbacks, chunk);
     nghttp2_session_callbacks_set_on_stream_close_callback(callbacks, closed);
     nghttp2_option_set_no_auto_window_update(options, 1);
+    nghttp2_option_set_builtin_recv_extension_type(options, NGHTTP2_ALTSVC);
+    nghttp2_option_set_builtin_recv_extension_type(options, NGHTTP2_ORIGIN);
     int rc = argc && JS_ToBool(ctx, argv[0]) ?
         nghttp2_session_server_new2(&s->session, callbacks, s, options) :
         nghttp2_session_client_new2(&s->session, callbacks, s, options);
@@ -362,6 +393,30 @@ static int submit_settings(Session *s, const uint8_t *bytes, size_t length) {
     return rc;
 }
 
+static int submit_origins(Session *s, JSValueConst values, uint32_t count) {
+    // Each entry needs a two-byte length prefix in the 16 KiB frame.
+    if (!count || count > 8192) return NGHTTP2_ERR_INVALID_ARGUMENT;
+    JSContext *ctx = s->ctx;
+    nghttp2_origin_entry *entries = calloc(count, sizeof(*entries));
+    if (!entries) return NGHTTP2_ERR_NOMEM;
+    int rc = NGHTTP2_ERR_CALLBACK_FAILURE;
+    uint32_t used = 0;
+    for (; used < count; ++used) {
+        JSValue value = JS_GetPropertyUint32(ctx, values, used);
+        if (JS_IsException(value)) goto done;
+        const char *text = JS_ToCStringLen(ctx, &entries[used].origin_len, value);
+        JS_FreeValue(ctx, value);
+        if (!text) goto done;
+        entries[used].origin = (uint8_t *)text;
+    }
+    rc = nghttp2_submit_origin(s->session, NGHTTP2_FLAG_NONE, entries, count);
+done:
+    for (uint32_t i = 0; i < used; ++i)
+        JS_FreeCString(ctx, (const char *)entries[i].origin);
+    free(entries);
+    return rc;
+}
+
 static int operate(Session *s, const char *op, int32_t id, JSValueConst value, uint32_t flags) {
     nghttp2_session *h = s->session;
     if (!strcmp(op, "request") || !strcmp(op, "respond") || !strcmp(op, "trailers") ||
@@ -381,6 +436,8 @@ static int operate(Session *s, const char *op, int32_t id, JSValueConst value, u
     }
     if (!strcmp(op, "close"))
         return nghttp2_session_terminate_session(h, flags);
+    if (!strcmp(op, "origin"))
+        return submit_origins(s, value, flags);
     uint8_t *bytes;
     size_t length;
     int rc = span(s->ctx, value, &bytes, &length);
@@ -396,6 +453,12 @@ static int operate(Session *s, const char *op, int32_t id, JSValueConst value, u
         return 0;
     }
     if (!strcmp(op, "settings")) return submit_settings(s, bytes, length);
+    if (!strcmp(op, "altsvc")) {
+        if (flags > length || length > 16382) return NGHTTP2_ERR_INVALID_ARGUMENT;
+        return nghttp2_submit_altsvc(h, NGHTTP2_FLAG_NONE, id,
+                                     flags ? bytes : NULL, flags,
+                                     length > flags ? bytes + flags : NULL, length - flags);
+    }
     if (!strcmp(op, "ping"))
         return length == 8 ? nghttp2_submit_ping(h, NGHTTP2_FLAG_NONE, bytes) : NGHTTP2_ERR_INVALID_ARGUMENT;
     if (!strcmp(op, "goaway"))

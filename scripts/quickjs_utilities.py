@@ -84,6 +84,16 @@ def adapt_utilities(source: str) -> str:
             """    if (p->class_id == JS_CLASS_OBJECT && p->u.nm_instance.name != JS_ATOM_NULL)
         JS_FreeAtomRT(rt, p->u.nm_instance.name);
     finalizer = rt->class_array[p->class_id].finalizer;""")
+    # QuickJS keeps function source, but normally drops script and eval
+    # source. Retain small scripts for the lifetime of their own bytecode
+    # so assert.ok can identify a call without reopening a guest path.
+    replace("    err = js_parse_program(s);", """    if (!fd->strip_debug && input_len <= (4u << 20) &&
+        filename && strcmp(filename, "node.mbt:bootstrap") != 0) {
+        fd->source = js_strndup(ctx, input, input_len);
+        if (!fd->source) goto fail;
+        fd->source_len = (int)input_len;
+    }
+    err = js_parse_program(s);""")
     return source + r"""
 JSValue nm_qjs_constructor_name(JSContext *ctx, JSValueConst obj)
 {
@@ -160,6 +170,58 @@ static int nm_site_field(JSContext *ctx, JSValueConst frame, const char *key, JS
 {
     if (JS_IsException(value)) return -1;
     return JS_DefinePropertyValueStr(ctx, frame, key, value, JS_PROP_C_W_E | JS_PROP_THROW);
+}
+
+// Inspect only the closest guest frame. Do not follow nested calls into a
+// different realm or return a reference to a function, its file or scope.
+JSValue nm_qjs_assertion_line(JSContext *ctx)
+{
+    for (JSStackFrame *sf = ctx->rt->current_stack_frame; sf; sf = sf->prev_frame) {
+        if (sf->js_mode & JS_MODE_BACKTRACE_BARRIER) break;
+        if (!js_class_has_bytecode(JS_GetClassID(sf->cur_func))) continue;
+        JSFunctionBytecode *b = JS_VALUE_GET_OBJ(sf->cur_func)->u.func.function_bytecode;
+        if (ctx != b->realm || !b->has_debug || !sf->cur_pc) break;
+        const char *file = JS_AtomToCString(ctx, b->debug.filename);
+        if (!file) return JS_EXCEPTION;
+        int bootstrap = !strcmp(file, "node.mbt:bootstrap");
+        JS_FreeCString(ctx, file);
+        if (bootstrap) continue;
+        if (!b->debug.source || b->debug.source_len <= 0) break;
+        int column, first_column;
+        int pc = sf->cur_pc - b->byte_code_buf - 1;
+        int line = find_line_num(ctx, b, pc, &column);
+        int first = find_line_num(ctx, b, -1, &first_column);
+        if (line < first || first < 1) break;
+        const char *start = b->debug.source;
+        const char *end = start + b->debug.source_len;
+        for (int n = first; n < line; n++) {
+            const char *next = memchr(start, '\n', end - start);
+            if (!next) return JS_UNDEFINED;
+            start = next + 1;
+        }
+        const char *stop = memchr(start, '\n', end - start);
+        if (!stop) stop = end;
+        if (stop - start > 8192) break;
+        int offset = column - (line == first ? first_column : 1);
+        // Engine positions count Unicode code points, JS uses UTF-16.
+        int units = 0;
+        for (const char *p = start; p < stop && offset > 0; ++p) {
+            uint8_t c = (uint8_t)*p;
+            if ((c & 0xc0) != 0x80) {
+                units += c >= 0xf0 ? 2 : 1;
+                offset--;
+            }
+        }
+        JSValue out = JS_NewObjectProto(ctx, JS_NULL);
+        if (JS_IsException(out)) return out;
+        if (nm_site_field(ctx, out, "text", JS_NewStringLen(ctx, start, stop - start)) < 0 ||
+            nm_site_field(ctx, out, "offset", JS_NewInt32(ctx, units)) < 0) {
+            JS_FreeValue(ctx, out);
+            return JS_EXCEPTION;
+        }
+        return out;
+    }
+    return JS_UNDEFINED;
 }
 
 JSValue nm_qjs_call_sites(JSContext *ctx, JSValueConst skip, uint32_t limit)

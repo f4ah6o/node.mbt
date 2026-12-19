@@ -27,6 +27,7 @@ function start(secure, listening) {
       return;
     }
     if (req.url === '/parts') {
+      req.stream.session.altsvc('clear', req.stream.id);
       res.setHeader('set-cookie', ['a=1', 'b=2']);
       res.write('alpha');
       setImmediate(() => res.end('beta'));
@@ -42,7 +43,9 @@ function start(secure, listening) {
   }
   const server = secure ? http2.createSecureServer({
     key: fs.readFileSync('server.key'), cert: fs.readFileSync('server.pem'),
+    origins: ['https://service.test/metadata'],
   }, handler) : http2.createServer(handler);
+  server.on('session', session => session.altsvc('clear', 'https://service.test/metadata'));
   server.on('error', err => { console.error('LISTEN_ERROR ' + err.code); process.exitCode = 1; });
   if (listening) server.listen(0, '127.0.0.1', () => console.log('LISTEN ' + server.address().port));
   return server;

@@ -284,20 +284,21 @@ class Pair:
         cli = self.src / 'out/Release/node'
         for case in VM_TESTS:
             self.run('oracle-' + case, [self.node, 'tests/acceptance/' + case + '.mjs'],
-                     cwd=self.emoon, required=False)
+                     cwd=self.emoon, required=False, contains=['PASS'])
         for name, program, env in [('node', cli, {}), ('shim', self.smoke, as_node),
                                    ('emoon', self.binary, as_node)]:
             self.run(name + '-ldd', ['ldd', program], required=False,
                      excludes=['libnode.so', 'libv8.so', 'not found'])
             self.run(name + '-proof', [program, HERE / 'probe.cjs',
-                     self.src / 'lib/path.js', self.label], env=env, required=False)
+                     self.src / 'lib/path.js', self.label], env=env, required=False,
+                     contains=['"node":"v26.15.0"', '"moonbitCalled":' + json.dumps(self.replacing)])
             result = self.output / f'{self.label}.{name}-path.json'
             self.run(name + '-path-suite', [sys.executable, HERE.parent / 'path/run.py',
                      '--node', self.node, '--runtime', program, '--official', self.src,
                      '--output', result, *(['--as-node'] if env else [])], required=False)
             for case in VM_TESTS:
                 self.run(name + '-' + case, [program, 'tests/acceptance/' + case + '.mjs'],
-                         cwd=self.emoon, env=env, required=False)
+                         cwd=self.emoon, env=env, required=False, contains=['PASS'])
         self.run('smoke', [self.smoke], cwd=self.emoon, required=False,
                  contains=['nodecute_profile=cute-emoon', 'eval="ok"', 'promise=settled',
                            'revoke="revoked-ok"', 'emoon_node_smoke: PASS'])
@@ -305,7 +306,8 @@ class Pair:
                  cwd=self.emoon, required=False,
                  contains=['"realLibnodeLinked": true', '"runAsNodeExitCode": 42'])
         self.run('app-exit', [self.node, 'tests/acceptance/main_exit.mjs', self.binary],
-                 cwd=self.emoon, required=False, env={'EMOON_DISABLE_WINDOW_HOST': '1'})
+                 cwd=self.emoon, required=False, env={'EMOON_DISABLE_WINDOW_HOST': '1'},
+                 contains=['embedded Main success/failure distinction PASS'])
         self.run('app-path', [self.binary, '--app-dir', HERE / 'emoon-app'],
                  cwd=self.temp, env={'EMOON_DISABLE_WINDOW_HOST': '1'}, timeout=30,
                  contains=['emoon embedded path PASS'], required=False)
@@ -314,9 +316,9 @@ class Pair:
                                  ('reentry', 'tests/acceptance/node_mode_reentry.mjs'),
                                  ('recovery', 'tests/acceptance/host_crash_recovery.mjs')]:
                 self.run(name + '-' + case, [self.node, script, target], cwd=self.emoon,
-                         required=False)
+                         required=False, contains=['PASS'])
         self.run('audit', [self.binary, 'targets/deepseek-harness/audit_api_coverage.mjs'],
-                 cwd=self.emoon, env=as_node, required=False)
+                 cwd=self.emoon, env=as_node, required=False, contains=['runtimeCoveragePct'])
         self.run('dsh', [sys.executable, HERE / 'loopback.py', '--work', self.work,
                  '--node', self.node, '--out', self.output, '--variant', self.label],
                  required=False)

@@ -27,6 +27,20 @@
     "parallel/test-worker-nested-uncaught.js": "96232da766691ef09e3ba0340f7e180deeaab5bfdafdb614da5bd910f540039f",
     "parallel/test-worker-hasref.js": "3ea7d27fce060fa85922c7e32e658a51871c9c9975858c40ef2b88d359bc4e0d",
     "parallel/test-worker-cjs-workerdata.js": "05b4e7dc1128d611a444e1b40a87ab13de4712a3ee94c8fbdd2ace1b1f95e39e",
-    "parallel/test-worker-mjs-workerdata.js": "8e9cc05833e52e21ee83a10242d87c3b2ab8276f6dc7e74e25cb692fa3f483df"
+    "parallel/test-worker-mjs-workerdata.js": "8e9cc05833e52e21ee83a10242d87c3b2ab8276f6dc7e74e25cb692fa3f483df",
+    "common/countdown.js": "80bb5cfb1faeeee0e2848ae2c2fa2a2e05a8748c8e045ac81370c480b11d5b4b",
+    "parallel/test-worker-process-argv.js": "75a89495309365b890da73ca506a666373e66cb40241b9b9859289d32dbf63fc",
+    "parallel/test-worker-message-port-multiple-sharedarraybuffers.js": "c31de5b80763d3dedac51d5dafe6097c11cd3ef97edee4d5757d84f3540946f2",
+    "parallel/test-worker-event.js": "c93896bb0d6bd72f20689dbb453a6554531489cecff5c7ca8fc567e53f1ecff2",
+    "parallel/test-worker-message-port-move.js": "6d7bc26f0aaab2698c737d2f7a19723ee52eccfc534c41f6dab23a65be1c9fc2",
+    "parallel/test-worker-parent-port-ref.js": "b078d3a99567ed01b2e9a24b20049abb26ade021c73d4d7afceb952ad8ded62a",
+    "parallel/test-worker-message-port-close.js": "d1da0fa9914babb8faa8baaf235902dcd95fb20054ae6337f308fcefe6adfc76",
+    "parallel/test-worker-onmessage.js": "22a66dd92891531b794447ab319e9fa9b74894a595ddafeef3db7d0779bfd5e7",
+    "parallel/test-worker-messaging.js": "3a6011c8357ed13b1c867d548a4f134ae0ccd9b4534c2350b8af739f7624d6dc",
+    "parallel/test-worker-thread-name.js": "433dca7b6972b16162316dc177ccef67f95ae3003b80c3d854776eff50ff6f80",
+    "parallel/test-worker-onmessage-not-a-function.js": "9a341acd127f5bd0a02e1f4205154a472396d603fa2ac18bcf7896536efa4c23",
+    "parallel/test-worker-message-port-message-port-transferring.js": "6dbbf88c41ca26fafc855219216b8f4c91154b1fb00bf8a76dce457fe7d06d5c",
+    "parallel/test-worker-workerdata-messageport.js": "ddc503436e863d4701d06c1d6a7277e41f54ad8c4a965a7ff2c7f9e4654ab877",
+    "parallel/test-worker-messageerror-listener-cleanup.js": "53394f7bd32ccdfd9f4c89de55885c289967a5c6a2ddb9f364b26ab60ae6d2f4"
   }
 }

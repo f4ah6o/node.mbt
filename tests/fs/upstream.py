@@ -12,10 +12,23 @@ from run import HERE, ROOT, digest, run
 
 def comparable(record, key):
     if key == 'stderr':
-        # Process IDs in Node's warning prefix necessarily differ. Keep the
-        # complete, unmodified streams in the report.
-        return re.sub(r'^\(node:\d+\) ', '(node:<pid>) ', record[key], flags=re.MULTILINE)
+        # Preserve mismatches between the received fd and the stream's fd.
+        value = re.sub(r'^fs\.close (\d+) \1$', 'fs.close <fd> <fd>', record[key], flags=re.MULTILINE)
+        value = re.sub(r'^(\(node:\d+\) Warning: File descriptor )\d+(?= (?:opened|closed) )',
+                       r'\1<fd>', value, flags=re.MULTILINE)
+        return re.sub(r'^\(node:\d+\) ', '(node:<pid>) ', value, flags=re.MULTILINE)
+    if key == 'stdout':
+        value = re.sub(r'^(✔ .+) \([0-9.]+ms\)$', r'\1 (<duration>ms)', record[key], flags=re.MULTILINE)
+        value = re.sub(r'^\d{1,2}/\d{1,2}/\d{4}, \d{1,2}:\d{2}:\d{2} [AP]M ',
+                       '<wall-time> ', value, flags=re.MULTILINE)
+        value = re.sub(r'^<wall-time> closed \d+$', '<wall-time> closed <fd>', value, flags=re.MULTILINE)
+        return re.sub(r'^ℹ duration_ms [0-9.]+$', 'ℹ duration_ms <duration>', value, flags=re.MULTILINE)
     return record[key]
+
+
+def skipped(output):
+    return bool(re.search(r'^.*#\s*skip\b|^ℹ skipped [1-9]|^skip(?:ped)?\b', output, re.MULTILINE | re.I))
+
 
 def main(here=HERE):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -40,7 +53,9 @@ def main(here=HERE):
         parser.error('Unknown test: ' + ','.join(sorted(set(args.case) - available)))
     report = {'upstream': pin, 'node': version, 'node_sha256': digest(oracle),
               'runtime_sha256': digest(runtime), 'cases': [],
-              'normalization': 'Only process IDs at the start of stderr warning lines vary by process.',
+              'normalization': ('Warning PIDs and descriptor numbers in fd warnings and equal fs.close pairs vary per '
+                                'process. node:test durations, debug timestamps and allocated close descriptors vary '
+                                'per execution. Locale hour padding is outside this FS check. Raw streams retained.'),
               'environment': {'LANG': 'C.UTF-8', 'TZ': 'UTC', 'TMPDIR': 'per-case cwd',
                               'NODE_TEST_DIR': 'per-case cwd'}}
     for name in pin['files']:
@@ -54,7 +69,7 @@ def main(here=HERE):
             status = 'ORACLE_FAIL'
         elif not candidate['binary_unchanged']:
             status = 'RUNTIME_CHANGED'
-        elif 'skip' in expected['stdout'].lower() or 'skip' in candidate['stdout'].lower():
+        elif skipped(expected['stdout']) or skipped(candidate['stdout']):
             status = 'SKIPPED'
         elif candidate['exit'] is None:
             status = 'TIMEOUT'

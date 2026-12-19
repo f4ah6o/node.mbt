@@ -102,6 +102,16 @@ fn match_context(pattern : String, name : String) -> Bool {
 }
 
 ///|
+/// A fully qualified name may include the terminal DNS root label.
+fn peer_name(host : String) -> String {
+  if host.length() > 1 && host.has_suffix(".") {
+    host[:host.length() - 1].to_owned()
+  } else {
+    host
+  }
+}
+
+///|
 extern "js" fn expose(
   session : (Bool, Bool) -> Session,
   step : (Session, String) -> Bool,
@@ -109,12 +119,15 @@ extern "js" fn expose(
   version : (String) -> Int32,
   protocols : (Bytes) -> Bool,
   matches : (String, String) -> Bool,
+  identity : (String) -> String,
 ) -> Unit =
-  #| (session, step, ready, version, protocols, matches) => {
-  #|   globalThis.__nodeMbt.tls = { session, step, ready, version, protocols, matches }
+  #| (session, step, ready, version, protocols, matches, identity) => {
+  #|   globalThis.__nodeMbt.tls = { session, step, ready, version, protocols, matches, identity }
   #| }
 
 ///|
 pub fn install() -> Unit {
-  expose(create, advance, negotiate, version, valid_protocols, match_context)
+  expose(
+    create, advance, negotiate, version, valid_protocols, match_context, peer_name,
+  )
 }

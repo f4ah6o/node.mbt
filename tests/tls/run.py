@@ -20,6 +20,8 @@ ROOT = HERE.parents[1]
 ENV = {"PATH": "/nonexistent", "LANG": "C.UTF-8", "TZ": "UTC"}
 CASES = {
     "context": ["context.cjs"],
+    "x509": ["x509.cjs"],
+    "names": ["names.cjs"],
     "memory": ["memory.cjs"],
     "memory-sni": ["memory.cjs", "sni"],
     "memory-key": ["memory.cjs", "key"],
@@ -33,6 +35,8 @@ CASES = {
     "external-client": ["client.cjs"],
     "peer-hostname": ["peer-reject.cjs"],
     "peer-untrusted": ["peer-reject.cjs"],
+    "peer-no-client-cert": ["peer-policy.cjs", "mutual"],
+    "peer-no-protocol": ["peer-policy.cjs", "protocol"],
 }
 
 
@@ -76,6 +80,24 @@ def rejecting_client(directory, port, mode):
                 raise ValueError("Peer certificate should have failed verification")
         except ssl.SSLCertVerificationError as exc:
             return {"verify_code": exc.verify_code, "verify_message": exc.verify_message}
+
+
+def rejected_by_server(directory, port, mode):
+    trust = ssl.create_default_context(cafile=str(directory / "ca.pem"))
+    trust.minimum_version = ssl.TLSVersion.TLSv1_3
+    trust.set_alpn_protocols(["echo" if mode == "peer-no-client-cert" else "other"])
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as raw:
+        try:
+            with trust.wrap_socket(raw, server_hostname="worker.service.test") as peer:
+                # TLS 1.3 can report the server's client-authentication
+                # failure on the first read after the local handshake.
+                if peer.recv(1):
+                    raise ValueError("unauthenticated application data")
+                raise ValueError("expected a fatal TLS alert")
+        except ssl.SSLCertVerificationError:
+            raise
+        except ssl.SSLError as exc:
+            return {"alert": exc.reason}
 
 
 def drive_server(directory, listener):
@@ -123,8 +145,12 @@ def run(exe, name, directory):
                 m = re.fullmatch(rb"ready (\d+)\n", first)
                 if m:
                     port = int(m[1])
-                    result["side_effects"] = (drive_client(directory, port) if name == "external-server"
-                                              else rejecting_client(directory, port, name))
+                    if name == "external-server":
+                        result["side_effects"] = drive_client(directory, port)
+                    elif name in ("peer-no-client-cert", "peer-no-protocol"):
+                        result["side_effects"] = rejected_by_server(directory, port, name)
+                    else:
+                        result["side_effects"] = rejecting_client(directory, port, name)
                 else:
                     result["driver_error"] = "No usable port"
             elif name == "external-client":
@@ -181,7 +207,7 @@ def main():
     for name in opts.only or CASES:
         with tempfile.TemporaryDirectory(prefix="node-mbt-tls-") as path:
             directory = Path(path)
-            make_credentials(directory)
+            make_credentials(directory, names=name == "names")
             baseline = run(reference, name, directory)
             native = run(runtime, name, directory)
         status = classify(baseline, native)

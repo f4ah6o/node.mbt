@@ -13,6 +13,7 @@ struct Tcp {
     JSContext *ctx;
     JSValue callback;
     uint32_t id;
+    uint32_t read_size;
     Tcp *next, *prev;
 };
 
@@ -240,7 +241,9 @@ static JSValue tcp_connect(JSContext *ctx, JSValueConst self, int argc, JSValueC
 }
 
 static void read_alloc(uv_handle_t *handle, size_t suggested, uv_buf_t *buf) {
+    Tcp *s = handle->data;
     size_t n = suggested > 65536 ? 65536 : suggested;
+    if (s->read_size && n > s->read_size) n = s->read_size;
     buf->base = malloc(n);
     buf->len = buf->base ? n : 0;
 }
@@ -262,6 +265,8 @@ static JSValue tcp_read(JSContext *ctx, JSValueConst self, int argc, JSValueCons
     if (argc < 1) return JS_ThrowTypeError(ctx, "Socket ID required");
     Tcp *s = get_socket(ctx, argv[0]);
     if (!s) return JS_EXCEPTION;
+    s->read_size = 0;
+    if (argc > 1 && JS_ToUint32(ctx, &s->read_size, argv[1]) < 0) return JS_EXCEPTION;
     int rc = uv_read_start((uv_stream_t *)&s->tcp, read_alloc, on_read);
     if (rc < 0 && rc != UV_EALREADY) return fail_uv(ctx, rc, "read");
     return JS_UNDEFINED;
@@ -481,7 +486,7 @@ int nm_install_net(JSContext *ctx, JSValueConst host) {
     const struct { const char *name; JSCFunction *func; int argc; } methods[] = {
         {"tcpOpen", tcp_open, 1}, {"tcpAttach", tcp_attach, 2},
         {"tcpListen", tcp_listen, 5}, {"tcpConnect", tcp_connect, 5},
-        {"tcpRead", tcp_read, 1}, {"tcpWrite", tcp_write, 3},
+        {"tcpRead", tcp_read, 2}, {"tcpWrite", tcp_write, 3},
         {"tcpShutdown", tcp_shutdown, 2}, {"tcpClose", tcp_close, 2},
         {"tcpConfigure", tcp_configure, 4},
         {"ipInfo", ip_info, 1}, {"lookup", lookup, 4}, {"lookupService", lookup_service, 3}

@@ -32,11 +32,13 @@ CASES = {
     "unref": ["unref.cjs"],
     "restart": ["restart.cjs"],
     "reconnect": ["reconnect.cjs"],
+    "onread": ["onread.cjs"],
     "drain": ["drain.cjs"],
     "refused": ["refused.cjs"],
     "timeout": ["timeout.cjs"],
     "external": ["external.cjs"],
     "datagram-api": ["datagram-api.cjs"],
+    "datagram-block": ["datagram-block.cjs"],
     "datagram-v4": ["datagram.cjs", "127.0.0.1"],
     "datagram-v6": ["datagram.cjs", "::1"],
 }
@@ -47,6 +49,10 @@ OFFICIAL = (
     "test-net-connect-options-invalid", "test-net-socket-connect-invalid-autoselectfamily",
     "test-net-socket-connect-invalid-autoselectfamilyattempttimeout",
     "test-dns-setlocaladdress", "test-tls-alpn-protocols-validation",
+    "test-net-access-byteswritten", "test-net-end-without-connect", "test-net-negative-zero",
+    "test-net-timeout-no-handle", "test-dns-promises-exists", "test-dgram-abort-closed",
+    "test-dgram-close-signal", "test-dgram-ref", "test-tls-socket-allow-half-open-option",
+    "test-tls-wrap-event-emmiter",
 )
 
 

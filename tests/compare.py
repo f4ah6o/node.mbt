@@ -424,6 +424,96 @@ try {vm.runInNewContext('throw new RangeError("hi")')} catch(e){console.log(e.na
 }
 
 
+CASES["ipc"] = {
+    "fork": {"run.cjs": """
+const {fork} = require('node:child_process')
+const child = fork('./sub.cjs', ['dummy'], {silent:true, env:{TEST_VALUE:'dummy'}})
+let text = '', notices = 0, sent = 0
+child.stdout.setEncoding('utf8').on('data',chunk=>text+=chunk)
+child.once('disconnect',()=>notices++)
+child.on('message',msg=>{
+  console.log(JSON.stringify(msg))
+  if (msg.done) child.disconnect()
+})
+child.on('close',(status,signal)=>{
+  console.log('closed', status, signal, child.connected, notices, sent, text.trim())
+})
+console.log(child.connected,child.stdio.length,child.stdio[3] === null,
+  child.send({request:'こんにちは'},e=>{if(e) throw e;sent++}))
+""", "sub.cjs": """
+process.once('message',msg=>{
+  console.log('received',msg.request)
+  process.send([process.argv[2],process.env.TEST_VALUE, process.connected,
+                process.env.NODE_CHANNEL_FD === undefined, process.channel.fd, msg])
+  process.send({done:true})
+})
+process.once('disconnect',()=>console.log('closed',process.connected))
+"""},
+    "fragmented": {"run.mjs": """
+import { fork } from 'node:child_process'
+const cp = fork(new URL('./child.mjs',import.meta.url), {silent:true})
+const input='😀漢字'.repeat(60000)
+cp.on('message', msg=>console.log('got', msg.data===input, msg.seq))
+cp.on('close', (status,signal)=>console.log('closed',status,signal,cp.connected))
+cp.send({seq:1,data:input})
+cp.send({seq:2,data:input})
+""", "child.mjs": """
+process.on('message',msg=>{
+  process.send(msg)
+  if(msg.seq===2) process.disconnect()
+})
+"""},
+    "spawn": {"run.cjs": """
+const {spawn}=require('child_process')
+const c = spawn(process.execPath,['./sub.cjs'],{stdio:['ignore','pipe','pipe','ipc']})
+const replies=[]
+c.on('message',x=>replies.push(x))
+c.on('close',(code,sig)=>{
+  console.log(JSON.stringify(replies),code,sig,c.connected)
+  console.log(c.send(true,e=>console.log(e.code)))
+})
+for (const x of [true,42,'a\\nb',null,[1,2]]) c.send(x)
+""","sub.cjs": """
+let n=0
+process.on('message',x=>{ process.send(x);if(++n===5) process.disconnect() })
+"""},
+    "validation": {"run.cjs": """
+const {fork,spawnSync}=require('child_process')
+for (const stdio of [['ignore','ignore','ignore'],['pipe','pipe','pipe','ipc','ipc']]){
+  try{fork('./sub.cjs',{stdio})}catch(e){console.log(e.code)}
+}
+try{spawnSync(process.execPath,['./sub.cjs'],{stdio:['ignore','ignore','ignore','ipc']})}catch(e){console.log(e.code)}
+const p=fork('./sub.cjs',{silent:true})
+for (const msg of [undefined, 10n, Symbol(), ()=>0]) {
+  try{p.send(msg)} catch(e){console.log(e.name,e.code)}
+}
+p.on('close',(code,signal)=>console.log(code,signal,p.connected))
+""","sub.cjs":"process.exitCode=5"},
+    "no-listeners": {"run.cjs": """
+const {fork}=require('child_process')
+const c=fork('./sub.cjs',{silent:true})
+c.on('message', x=>console.log('message', x))
+c.on('close', code=>console.log('close',code))
+""","sub.cjs": "process.send('completed')"},
+}
+
+
+CASES["ipc"]["large-acknowledged"] = {
+  **CASES["ipc"]["fragmented"],
+  "child.mjs": """process.on('message',msg=>{
+    process.send(msg,err=>{
+      if(err)throw err
+      if(msg.seq===2)process.disconnect()
+    })
+  })"""
+}
+CASES["ipc"]["child-disconnect"] = {
+  "run.cjs": CASES["ipc"]["fork"]["run.cjs"].replace("if (msg.done) child.disconnect()", ""),
+  "sub.cjs": CASES["ipc"]["fork"]["sub.cjs"].replace("process.send({done:true})",
+                                                   "process.send({done:true},()=>process.disconnect())")
+}
+
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 

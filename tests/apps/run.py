@@ -22,7 +22,7 @@ NODE = "v26.15.0"
 COMMIT = "d818f1a89471e73fe9d139b743784b7a9d24224c"
 SEMVER_TREE = "c81e85cf5638aa9c4eafc7b5f2afddfd26b65d44970b0ca5a237fb313410dbab"
 GROUPS = ("semver", "commander", "yaml", "tsc", "express", "ws", "hono", "prettier",
-          "acorn", "marked", "eslint", "webpack", "fastify")
+          "acorn", "marked", "eslint", "webpack", "fastify", "babel", "socketio")
 ENV = {"PATH": "", "LANG": "C.UTF-8", "TZ": "UTC", "NODE_DISABLE_COMPILE_CACHE": "1"}
 LISTEN = re.compile(rb"^LISTEN ([0-9]+)\n")
 TS_FLAGS = ("--pretty", "false", "--target", "ES2020", "--module", "nodenext",
@@ -40,6 +40,7 @@ class Case:
     files: tuple = ()
     emitted: str = ""
     server: str = ""
+    verify: tuple = ()
 
 
 def cases(semver, modules):
@@ -84,6 +85,8 @@ def cases(semver, modules):
     yield Case("tsc", "type-error", (tsc, *TS_FLAGS, "bad.ts"), 1, files=("bad.ts",))
     yield Case("tsc", "project", (tsc, "--pretty", "false", "-p", "."),
                files=("tsconfig.json", "lib.ts", "main.ts"), emitted="out/main.js")
+    yield Case("tsc", "declarations", (tsc, *TS_FLAGS, "--declaration", "--sourceMap", "lib.ts", "main.ts"),
+               files=("lib.ts", "main.ts"), emitted="out/main.js")
 
     for server in ("express", "ws"):
         yield Case(server, "load", ("load.cjs", server), files=("load.cjs",))
@@ -113,6 +116,10 @@ def cases(semver, modules):
                stdin='const data={name:"hello",values:[1,2,3]}')
     yield Case("prettier", "json", (prettier, *flags, "json"), stdin='{"values":[1,2,3]}')
     yield Case("prettier", "bad-parser", (prettier, *flags, "not-a-parser"), 1, stdin="42")
+    flags = (prettier, "--config", "prettier.config.mjs", "--no-editorconfig", "--log-level", "silent")
+    yield Case("prettier", "write", (*flags, "--write", "format.mjs"),
+               files=("prettier.config.mjs", "format.mjs"), emitted="format.mjs",
+               verify=(*flags, "--check", "format.mjs"))
 
     acorn = str(modules / "acorn/bin/acorn")
     flags = ("--ecma2024", "--module", "--compact")
@@ -137,6 +144,10 @@ def cases(semver, modules):
     yield Case("eslint", "missing", (eslint, *flags), 1, stdin="export const answer = missing + 2;\n")
     yield Case("eslint", "fix", (eslint, *flags, "--rule", "prefer-const:error", "--fix-dry-run"),
                stdin="let x = 7; export { x };\n")
+    flags = (eslint, "--config", "eslint.config.mjs")
+    yield Case("eslint", "write", (*flags, "--fix", "format.mjs"),
+               files=("eslint.config.mjs", "format.mjs"), emitted="format.mjs",
+               verify=(*flags, "--max-warnings", "0", "format.mjs"))
 
     webpack = str(modules / "webpack/bin/webpack.js")
     webpack_cli = str(modules / "webpack-cli/bin/cli.js")
@@ -148,15 +159,37 @@ def cases(semver, modules):
                files=("split.mjs", *shared), emitted="out/main.cjs")
     yield Case("webpack", "missing", (webpack_cli, *config, "--entry-reset", "--entry", "./broken.mjs"),
                1, files=("webpack.config.cjs", "broken.mjs"))
+    yield Case("webpack", "production", (webpack_cli, *config, "--mode", "production"),
+               files=("entry.mjs", *shared), emitted="out/main.cjs")
 
     yield Case("fastify", "inject", ("fastify-inject.cjs",),
                files=("fastify-inject.cjs", "fastify-app.cjs"))
     yield Case("fastify", "schema", ("fastify-schema.mjs",),
                files=("fastify-schema.mjs", "fastify-app.cjs"))
+    yield Case("fastify", "tracing", ("fastify-tracing.mjs",),
+               files=("fastify-tracing.mjs", "fastify-app.cjs"))
     yield Case("fastify", "wire", ("fastify-wire.mjs",),
                files=("fastify-wire.mjs", "fastify-app.cjs", "wire.cjs", "duplex.cjs"))
     yield Case("fastify", "tcp", ("fastify-server.mjs",),
                files=("fastify-server.mjs", "fastify-app.cjs"), server="fastify")
+
+    babel = str(modules / "@babel/cli/bin/babel.js")
+    yield Case("babel", "version", (babel, "--version"))
+    yield Case("babel", "unknown", (babel, "--unknown-flag"), 1)
+    yield Case("babel", "syntax", ("babel-error.mjs",), files=("babel-error.mjs",))
+    yield Case("babel", "compile", (babel, "source.mjs", "--config-file", "./babel.config.json",
+               "--no-babelrc", "--source-maps", "--out-file", "out/compiled.cjs"),
+               files=("source.mjs", "babel.config.json"), emitted="out/compiled.cjs")
+
+    yield Case("socketio", "load", ("load.cjs", "socket.io"), files=("load.cjs",))
+    yield Case("socketio", "client-load", ("load.cjs", "socket.io-client"), files=("load.cjs",))
+    yield Case("socketio", "polling-wire", ("socket-memory.cjs",),
+               files=("socket-memory.cjs", "duplex.cjs"))
+    for transport in ("websocket", "polling"):
+        for endpoint in ("server", "client"):
+            channel = endpoint + "-" + transport
+            yield Case("socketio", channel, ("socket-server.cjs",),
+                       files=("socket-server.cjs", "socket-client.cjs"), server=channel)
 
 
 def fixture(name):
@@ -167,6 +200,11 @@ def fixture(name):
 
 def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def emitted_text(path):
+    # Keep line endings intact when recording compiler output.
+    return path.read_bytes().decode("utf-8", "backslashreplace")
 
 
 def tree_digest(root):
@@ -196,7 +234,7 @@ def record(cmd, cwd, status, code, out, err, start):
             "elapsed_ms": round((time.monotonic() - start) * 1000)}
 
 
-def http_exchange(port, timeout):
+def http_exchange(port, timeout, stop_only=False):
     requests = [
         ("GET", "/scale/6?by=7", b""),
         ("POST", "/messages", '{"text":"分割","tags":["a","b","c"]}'.encode()),
@@ -204,7 +242,7 @@ def http_exchange(port, timeout):
         ("GET", "/stop", b""),
     ]
     results = []
-    for method, path, data in requests:
+    for method, path, data in (requests[-1:] if stop_only else requests):
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
         try:
             connection.putrequest(method, path)
@@ -253,11 +291,16 @@ def run_server(cmd, cwd, timeout, name, client_runtime):
             if name in ("express", "hono", "fastify"):
                 effects["requests"] = http_exchange(port, timeout)
             else:
-                entry = "ws-flow.mjs" if name == "ws-client" else "ws-client.mjs"
-                client = [client_runtime, FIXTURES / entry, str(port)]
+                if name in ("ws", "ws-client"):
+                    entry = "ws-flow.mjs" if name == "ws-client" else "ws-client.mjs"
+                    client = [client_runtime, FIXTURES / entry, str(port)]
+                else:
+                    client = [client_runtime, "socket-client.cjs", str(port), name.split("-")[1]]
                 effects["client"] = run(client, cwd, timeout)
                 if effects["client"]["exit"] != 0:
                     proc.terminate()
+                elif name not in ("ws", "ws-client"):
+                    effects["requests"] = http_exchange(port, timeout, stop_only=True)
         out, err = proc.communicate(timeout=timeout)
     except (TimeoutError, subprocess.TimeoutExpired, OSError, http.client.HTTPException) as exc:
         status = "TIMEOUT" if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)) else "FAIL"
@@ -272,7 +315,7 @@ def run_server(cmd, cwd, timeout, name, client_runtime):
 
 
 def execute(case, runtime, opts):
-    timeout = opts.timeout * (5 if case.group in ("tsc", "webpack") else 1)
+    timeout = opts.timeout * (5 if case.group in ("tsc", "webpack", "babel") else 1)
     with tempfile.TemporaryDirectory(prefix="node-mbt-app-") as root:
         cwd = Path(root)
         for filename in case.files:
@@ -280,19 +323,27 @@ def execute(case, runtime, opts):
         if case.group != "semver":
             (cwd / "node_modules").symlink_to(opts.modules, target_is_directory=True)
         command = [runtime, *case.args]
-        if case.server == "ws-client":
+        if case.server == "ws-client" or case.server.startswith("client-"):
             return run_server([opts.node, *case.args], cwd, timeout, case.server, runtime)
         if case.server:
             return run_server(command, cwd, timeout, case.server, opts.node)
         result = run(command, cwd, timeout, case.stdin)
-        if case.group in ("tsc", "webpack"):
-            result["emit"] = {str(p.relative_to(cwd)): p.read_text()
+        if case.group in ("tsc", "webpack", "babel"):
+            result["emit"] = {str(p.relative_to(cwd)): emitted_text(p)
                               for p in sorted((cwd / "out").rglob("*")) if p.is_file()}
             if case.emitted in result["emit"]:
                 result["generated"] = run([runtime, case.emitted], cwd, timeout)
         if case.group == "marked" and case.name == "file":
             output = cwd / "article.html"
-            result["emit"] = {"article.html": output.read_text()} if output.is_file() else {}
+            result["emit"] = {"article.html": emitted_text(output)} if output.is_file() else {}
+        if case.verify:
+            output = cwd / case.emitted
+            result["emit"] = {case.emitted: emitted_text(output)} if output.is_file() else {}
+            if output.is_file() and result["exit"] == 0:
+                result["verify"] = run([runtime, *case.verify], cwd, timeout)
+                result["generated"] = run([runtime, case.emitted], cwd, timeout)
+        if "emit" in result:
+            result["emit_sha256"] = {path: sha256(cwd / path) for path in result["emit"]}
         return result
 
 
@@ -302,7 +353,13 @@ def reference_failure(case, r):
             return "reference cannot bind a dynamic loopback port"
         return "reference process did not reach its expected exit"
     if case.emitted and (r.get("generated", {}).get("exit") != 0):
-        return "compiler did not emit runnable JavaScript"
+        return "tool did not emit runnable JavaScript"
+    if case.verify:
+        if r["emit"][case.emitted] == emitted_text(fixture(case.emitted)) or r["verify"]["exit"] != 0:
+            return "source was not rewritten and rechecked"
+    if case.group == "tsc" and case.name == "declarations":
+        if not {"out/lib.d.ts", "out/main.d.ts", "out/main.js.map", "out/lib.js.map"} <= set(r["emit"]):
+            return "compiler did not emit declarations and source maps"
     if case.group == "tsc" and case.name == "type-error":
         if r["emit"] or "TS2322" not in r["stdout"]:
             return "reference did not reject the assignment without emitting"
@@ -326,6 +383,15 @@ def reference_failure(case, r):
     if case.group == "fastify" and case.name == "schema":
         if not r["stdout"].startswith("[400,") or "FST_ERR_VALIDATION" not in r["stdout"]:
             return "schema did not reject the malformed request"
+    if case.group == "fastify" and case.name == "tracing":
+        if not all(phase in r["stdout"] for phase in ('"start"', '"end"', '"asyncStart"', '"asyncEnd"', '"error"')):
+            return "Fastify did not publish the expected handler events"
+    if case.group == "babel" and case.name == "syntax":
+        if r["stdout"] != '["SyntaxError","BABEL_PARSE_ERROR","UnexpectedToken",1,22]\n':
+            return "Babel did not report the invalid token at the expected location"
+    if case.group == "babel" and case.name == "compile":
+        if "out/compiled.cjs.map" not in r["emit"] or r["generated"]["stdout"] != "42 6\n":
+            return "Babel source map or compiled result is missing"
     if case.name in ("memory", "wire", "gzip", "fetch", "inject"):
         messages = r["stdout"].splitlines()
         if len(messages) != 3:
@@ -354,13 +420,27 @@ def reference_failure(case, r):
         client = r.get("client", {})
         if client.get("exit") != 0 or not client.get("stdout", "").endswith("closed 1000 done true\n"):
             return "client framing or close exchange incomplete"
+    if case.group == "socketio" and case.name == "polling-wire":
+        rows = [json.loads(line) for line in r["stdout"].splitlines()]
+        expected = [[200, ["websocket"], 25000, 20000], [[200, "ok"], 200],
+                    [[200, "ok"], [200, '431["hello 試験"]']], [200, "ok"]]
+        if len(rows) != 5 or rows[:4] != expected or rows[4][0] != 400 or "Session ID unknown" not in rows[4][1]:
+            return "Socket.IO polling setup, acknowledgement or invalid session check failed"
+    if case.group == "socketio" and case.server:
+        client = r.get("client", {})
+        expected = [case.server.split("-")[1], [True, True], {"size": 4}, ["日本語", 2, 1, 0, 255]]
+        payload = json.dumps(expected, ensure_ascii=False, separators=(",", ":")) + "\n"
+        if client.get("exit") != 0 or client.get("stdout") != payload:
+            return "Socket.IO transport, binary delivery or acknowledgement incomplete"
+        if [(row["status"], row["body"]) for row in r.get("requests", [])] != [(200, "closing")]:
+            return "Socket.IO shutdown failed"
     return None
 
 
 def comparable(r):
-    view = {key: r[key] for key in ("status", "exit", "stdout", "stderr", "emit", "requests")
+    view = {key: r[key] for key in ("status", "exit", "stdout", "stderr", "emit", "emit_sha256", "requests")
             if key in r}
-    for name in ("generated", "client"):
+    for name in ("generated", "client", "verify"):
         if name in r:
             view[name] = comparable(r[name])
     return view
@@ -372,7 +452,7 @@ def compare(case, reference, candidate):
         return "NOT_RUN", problem
     if candidate is None:
         return "NOT_RUN", "reference only"
-    for field in ("client", "generated"):
+    for field in ("client", "generated", "verify"):
         if field in candidate:
             if candidate[field]["status"] != "EXIT":
                 return candidate[field]["status"], f"{field} did not exit normally"
@@ -392,7 +472,7 @@ def compare(case, reference, candidate):
     changed = sorted(k for k in expected.keys() | actual.keys() if expected.get(k) != actual.get(k))
     if changed:
         unsupported = ("ERR_NOT_IMPLEMENTED", "not implemented in node.mbt", "No such built-in module:")
-        if any(marker in candidate["stderr"] for marker in unsupported):
+        if any(marker in candidate["stderr"] + candidate["stdout"] for marker in unsupported):
             return "UNSUPPORTED", ", ".join(changed)
         if reference["exit"] == 0 and candidate["exit"] != 0:
             return "FAIL", ", ".join(changed)
@@ -427,11 +507,12 @@ def main():
     if "semver" in groups and tree_digest(semver) != SEMVER_TREE:
         parser.error("semver content mismatch, specify --semver with the original Node v26.15.0 tree")
     manifest = json.loads((HERE / "package.json").read_text())
-    selected = {("typescript" if g == "tsc" else g) for g in groups if g != "semver"}
-    if "hono" in selected:
-        selected.add("@hono/node-server")
-    if "webpack" in selected:
-        selected.add("webpack-cli")
+    dependencies = {
+        "semver": (), "tsc": ("typescript",), "hono": ("hono", "@hono/node-server"),
+        "webpack": ("webpack", "webpack-cli"), "babel": ("@babel/cli", "@babel/core", "@babel/preset-env"),
+        "socketio": ("socket.io", "socket.io-client"),
+    }
+    selected = {package for group in groups for package in dependencies.get(group, (group,))}
     packages = {}
     for name in sorted(selected):
         package = opts.modules / name / "package.json"
@@ -459,15 +540,16 @@ def main():
         problem = reference_failure(case, reference)
         entry = {"name": f"{case.group}/{case.name}", "status": status, "reason": reason,
                  "reference_status": "FAIL" if problem else "PASS", "reference_reason": problem,
-                 "input": {"stdin": case.stdin, "files": {n: fixture(n).read_text() for n in case.files}},
+                 "input": {"stdin": case.stdin, "files": {n: emitted_text(fixture(n)) for n in case.files}},
                  "reference": reference, "candidate": candidate}
         if case.group == "ws" and case.server:
             filename = "ws-flow.mjs" if case.server == "ws-client" else "ws-client.mjs"
-            entry["input"]["files"][filename] = fixture(filename).read_text()
+            entry["input"]["files"][filename] = emitted_text(fixture(filename))
         report["tests"].append(entry)
         print(f"{status:11} {entry['name']} {reason}".rstrip(), flush=True)
     report["summary"] = dict(Counter(c["status"] for c in report["tests"]))
-    if not opts.reference_only and report["runtime_sha256"] and sha256(opts.runtime) != report["runtime_sha256"]:
+    if not opts.reference_only and report["runtime_sha256"] and (
+            not opts.runtime.is_file() or sha256(opts.runtime) != report["runtime_sha256"]):
         report["error"] = "runtime changed during this run; repeat with one build"
     if opts.out:
         opts.out.parent.mkdir(parents=True, exist_ok=True)

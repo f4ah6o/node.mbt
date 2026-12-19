@@ -229,9 +229,11 @@ def lifecycle(pair, label, executable):
 def check(pair, label, executable):
     env = check_cli(pair, label, executable)
     pair.run('dsh-host', [pair.node, HERE / 'dsh_host.mjs', executable, pair.work / 'dsh'],
-             cwd=pair.temp, timeout=45, required=False)
+             cwd=pair.temp, timeout=45, required=False,
+             contains=['"messages":["starting","shutdown-complete"]'])
     pair.run('dsh-audit', [executable, 'targets/deepseek-harness/audit_api_coverage.mjs',
-             pair.output / 'dsh-desktop-baseline.json'], cwd=pair.emoon, env=env, required=False)
+             pair.output / 'dsh-desktop-baseline.json'], cwd=pair.emoon, env=env, required=False,
+             contains=['runtimeCoveragePct'])
 
 
 def main():

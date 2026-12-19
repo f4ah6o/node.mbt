@@ -26,6 +26,11 @@ python3 tests/path/run.py --node "$NODE26" --library "$work/path.cjs" --output "
 `status` は小さな比較、`official_counts` は公式ファイルの内訳、
 `overall_status` は両方を考慮した結果を示す。
 
+`path.win32` は Linux で実行した文字列処理の比較であり、Windows 実機での
+ファイルアクセスは未検証。`matchesGlob` の括弧のネストには深さ 32、
+ブレースの展開には 4096 パターンの上限を設けている。
+文字クラスの名前付き分類は ASCII を対象とする。
+
 ## nodecute と emoon
 
 試験に使ったツールは Python 3.12、MoonBit v1.0.0-rc2、moon 0.1.20261207、
@@ -78,6 +83,11 @@ python3 tests/integration/loopback.py --work "$work" --node "$NODE26" \
 - `ELECTRON_RUN_AS_NODE=1` と通常の `--app-dir` は別の経路。
   `emoon-app/` は後者で内蔵の electron モジュール、相対 ESM、createRequire、
   POSIX と Win32 のパス処理を試す。GUI を使うテストはここには含めない。
+- VM 試験は、同じ emoon の既存テストをまず公式 Node.js で実行する。
+  比較時点の `main_loader_ipc` と `main_loader_authority` では組み込み
+  ローダーが electron ファクトリの `node:child_process` を拒否する。
+  `preload_document` と `web_request` は期待するソース文字列が見つからない。
+  対照で失敗した試験も両ビルドで実行し、結果に残す。
 - 上流の `verify_nodecute_libnode.mjs` は 127.0.0.1 の動的ポート、Worker、
   サブプロセス、IPC を使う。IPC の Gate 2 は模擬ホストとのプロトコル試験。
   `loopback.py --headless` では上流の `run_suite.mjs`、`main_exit.mjs`、

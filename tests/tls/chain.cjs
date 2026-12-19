@@ -1,0 +1,57 @@
+// Test trust construction independently of TCP scheduling. Only the leaf and
+// intermediate travel on the wire. The client trusts the test root exclusively.
+'use strict'
+const tls = require('node:tls')
+const { X509Certificate } = require('node:crypto')
+const read = require('node:fs').readFileSync
+const [left, right] = require('../http2/duplex.cjs')()
+const mode = process.argv[2]
+const root = new X509Certificate(read('ca.pem'))
+const leaf = read('server.pem')
+const cert = mode === 'complete' ? Buffer.concat([leaf, read('intermediate.pem')]) : leaf
+const server = new tls.TLSSocket(left, {
+  isServer: true,
+  secureContext: tls.createSecureContext({ cert, key: read('server.key') }),
+})
+let peer, failed, done = false, checked = 0, bytes = 0
+const client = tls.connect({
+  socket: right, servername: 'localhost', ca: read('ca.pem'),
+  checkServerIdentity(host, chain) {
+    checked++
+    const issuer = chain.issuerCertificate
+    console.log('verify', host, chain.subject.CN, issuer?.subject.CN, issuer?.issuerCertificate?.subject.CN)
+    return tls.checkServerIdentity(host, chain)
+  },
+})
+server.on('error', err => { if (mode === 'complete') throw err })
+server.on('data', chunk => {
+  bytes += chunk.length
+  server.write(chunk)
+})
+client.on('secureConnect', () => {
+  if (mode !== 'complete' || !client.authorized) throw new Error('incorrect chain verification')
+  peer = client.getPeerX509Certificate()
+  const self = server.getX509Certificate()
+  console.log('identity', peer.subject, peer.raw.equals(self.raw), peer.issuerCertificate?.subject)
+  client.write('ok')
+})
+client.on('data', chunk => {
+  if (chunk.toString() !== 'ok') throw new Error('invalid application data')
+  client.destroy()
+})
+client.on('error', err => { failed = err.code })
+client.on('close', () => {
+  server.destroy()
+  if (mode === 'complete') {
+    if (failed || !peer || checked !== 1 || bytes !== 2) throw new Error('incomplete round trip')
+    // The certificate must outlive its SSL connection, including the issuer.
+    const issuer = peer.issuerCertificate
+    if (!peer.verify(issuer.publicKey) || !issuer.verify(root.publicKey)) throw new Error('broken issuer chain')
+    console.log('after close', peer.checkIssued(issuer), issuer.checkIssued(root), issuer.issuerCertificate?.subject)
+  } else {
+    if (client.authorized || !failed || checked || bytes) throw new Error('verification failure ignored')
+    console.log('rejected', failed, checked, bytes)
+  }
+  done = true
+})
+process.on('exit', () => { if (!done) process.exitCode = 1 })

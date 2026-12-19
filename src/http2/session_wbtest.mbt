@@ -30,6 +30,29 @@ test "read credit accumulates until the consumer is ready" {
 }
 
 ///|
+test "server stream diagnostic flags include HEAD and trailer state" {
+  let flow = Flow::new()
+  assert_eq(flow.diagnostic_flags(false, false), 1)
+  assert_true(flow.step("respond"))
+  assert_eq(flow.diagnostic_flags(false, false), 5)
+  assert_eq(flow.diagnostic_flags(true, false), 13)
+  assert_eq(flow.diagnostic_flags(false, true), 37)
+}
+
+///|
+test "origin updates retain insertion order and reject excess entries atomically" {
+  let pool = Origins::new("https://local.test", 3.0)
+  assert_true(pool.merge(["https://a.test", "https://a.test"]))
+  assert_false(pool.merge(["https://b.test", "https://c.test"]))
+  assert_eq(pool.snapshot(), ["https://local.test", "https://a.test"])
+  pool.forget("https://a.test")
+  assert_true(pool.merge(["https://c.test", "https://b.test"]))
+  assert_eq(pool.snapshot(), [
+    "https://local.test", "https://c.test", "https://b.test",
+  ])
+}
+
+///|
 test "header role and response payload constraints" {
   assert_eq(field_error("request", ":authority", "local", false), "")
   assert_eq(
@@ -48,4 +71,23 @@ test "file ranges stay within the opened regular file" {
   assert_eq(file_length(500.0, 8.0, 3.0), 3.0)
   assert_eq(file_length(500.0, 420.0, 100.0), 80.0)
   assert_eq(file_length(500.0, 501.0, 20.0), 0.0)
+}
+
+///|
+test "classic and extended CONNECT requests have different targets" {
+  assert_eq(request_kind("GET", false, false, false, false), "request")
+  assert_eq(request_kind("CONNECT", false, true, false, false), "tunnel")
+  assert_eq(request_kind("CONNECT", true, true, true, true), "request")
+  assert_eq(
+    request_kind("CONNECT", false, false, false, false),
+    "ERR_HTTP2_CONNECT_AUTHORITY",
+  )
+  assert_eq(
+    request_kind("CONNECT", false, true, true, false),
+    "ERR_HTTP2_CONNECT_SCHEME",
+  )
+  assert_eq(
+    request_kind("CONNECT", false, true, false, true),
+    "ERR_HTTP2_CONNECT_PATH",
+  )
 }

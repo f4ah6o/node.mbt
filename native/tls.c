@@ -2,6 +2,7 @@
  * Memory BIOs keep network ownership in net.Socket. No client key or
  * certificate material is sent through the JSON bridge. */
 #include "host.h"
+#include "x509.h"
 #include <limits.h>
 #include <openssl/err.h>
 #include <openssl/pem.h>
@@ -101,8 +102,19 @@ static JSValue ssl_error(JSContext *ctx, SSL *ssl) {
     long rc = SSL_get_verify_result(ssl);
     const char *code;
     switch (rc) {
-    case X509_V_OK:
-        return tls_error(ctx, "ERR_SSL_TLS_FAILURE", ERR_reason_error_string(ERR_peek_last_error()));
+    case X509_V_OK: {
+        unsigned long reason = ERR_peek_last_error();
+        switch (ERR_GET_REASON(reason)) {
+        case SSL_R_PEER_DID_NOT_RETURN_A_CERTIFICATE: code = "ERR_SSL_PEER_DID_NOT_RETURN_A_CERTIFICATE"; break;
+        case SSL_R_TLSV13_ALERT_CERTIFICATE_REQUIRED: code = "ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED"; break;
+        case SSL_R_TLSV1_ALERT_UNKNOWN_CA: code = "ERR_SSL_TLSV1_ALERT_UNKNOWN_CA"; break;
+        case SSL_R_NO_APPLICATION_PROTOCOL: code = "ERR_SSL_NO_APPLICATION_PROTOCOL"; break;
+        case SSL_R_WRONG_VERSION_NUMBER: code = "ERR_SSL_WRONG_VERSION_NUMBER"; break;
+        case SSL_R_UNSUPPORTED_PROTOCOL: code = "ERR_SSL_UNSUPPORTED_PROTOCOL"; break;
+        default: code = "ERR_SSL_TLS_FAILURE"; break;
+        }
+        return tls_error(ctx, code, ERR_reason_error_string(reason));
+    }
     case X509_V_ERR_CERT_NOT_YET_VALID: code = "CERT_NOT_YET_VALID"; break;
     case X509_V_ERR_CERT_HAS_EXPIRED: code = "CERT_HAS_EXPIRED"; break;
     case X509_V_ERR_CERT_REVOKED: code = "CERT_REVOKED"; break;
@@ -516,67 +528,11 @@ static JSValue tls_info(JSContext *ctx, JSValueConst self, int argc, JSValueCons
     return out;
 }
 
-static JSValue certificate_name(JSContext *ctx, X509_NAME *name) {
-    JSValue out = JS_NewObjectProto(ctx, JS_NULL);
-    for (int i = 0; i < X509_NAME_entry_count(name); i++) {
-        X509_NAME_ENTRY *entry = X509_NAME_get_entry(name, i);
-        int nid = OBJ_obj2nid(X509_NAME_ENTRY_get_object(entry));
-        if (nid == NID_undef) continue;
-        const char *key = OBJ_nid2sn(nid);
-        unsigned char *data = NULL;
-        int length = ASN1_STRING_to_UTF8(&data, X509_NAME_ENTRY_get_data(entry));
-        if (key && length >= 0)
-            JS_SetPropertyStr(ctx, out, key, JS_NewStringLen(ctx, (const char *)data, (size_t)length));
-        OPENSSL_free(data);
-    }
-    return out;
-}
-
-static void certificate_time(JSContext *ctx, JSValueConst out, const char *key, const ASN1_TIME *time) {
-    BIO *bio = BIO_new(BIO_s_mem());
-    if (!bio) return;
-    if (ASN1_TIME_print(bio, time)) {
-        char *str = NULL;
-        long size = BIO_get_mem_data(bio, &str);
-        if (size > 0) JS_SetPropertyStr(ctx, out, key, JS_NewStringLen(ctx, str, (size_t)size));
-    }
-    BIO_free(bio);
-}
-
-static JSValue tls_certificate(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+static JSValue tls_chain(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     if (argc < 2) return JS_ThrowTypeError(ctx, "Incomplete certificate request");
     Session *s = JS_GetOpaque2(ctx, argv[0], session_class);
     if (!s) return JS_EXCEPTION;
-    const X509 *cert = JS_ToBool(ctx, argv[1]) ? SSL_get_certificate(s->ssl) : SSL_get0_peer_certificate(s->ssl);
-    JSValue out = JS_NewObject(ctx);
-    if (!cert) return out;
-    JS_SetPropertyStr(ctx, out, "subject", certificate_name(ctx, X509_get_subject_name(cert)));
-    JS_SetPropertyStr(ctx, out, "issuer", certificate_name(ctx, X509_get_issuer_name(cert)));
-    certificate_time(ctx, out, "valid_from", X509_get0_notBefore(cert));
-    certificate_time(ctx, out, "valid_to", X509_get0_notAfter(cert));
-    BIGNUM *serial = ASN1_INTEGER_to_BN(X509_get0_serialNumber(cert), NULL);
-    if (serial) {
-        char *text = BN_bn2hex(serial);
-        set_text(ctx, out, "serialNumber", text);
-        OPENSSL_free(text);
-        BN_free(serial);
-    }
-    unsigned char *der = NULL;
-    int size = i2d_X509(cert, &der);
-    if (size > 0) JS_SetPropertyStr(ctx, out, "raw", JS_NewArrayBufferCopy(ctx, der, (size_t)size));
-    OPENSSL_free(der);
-    int index = X509_get_ext_by_NID(cert, NID_subject_alt_name, -1);
-    if (index >= 0) {
-        BIO *text = BIO_new(BIO_s_mem());
-        if (text && X509V3_EXT_print(text, X509_get_ext(cert, index), 0, 0)) {
-            char *str = NULL;
-            long len = BIO_get_mem_data(text, &str);
-            if (len > 0)
-                JS_SetPropertyStr(ctx, out, "subjectaltname", JS_NewStringLen(ctx, str, (size_t)len));
-        }
-        BIO_free(text);
-    }
-    return out;
+    return nm_certificate_chain(ctx, s->ssl, JS_ToBool(ctx, argv[1]), argc > 2 && JS_ToBool(ctx, argv[2]));
 }
 
 static JSValue tls_check_name(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
@@ -617,6 +573,7 @@ static JSValue tls_ciphers(JSContext *ctx, JSValueConst self, int argc, JSValueC
 }
 
 int nm_install_tls(JSContext *ctx, JSValueConst host) {
+    if (nm_install_x509(ctx, host) < 0) return -1;
     uv_once(&class_once, register_ids);
     JSRuntime *rt = JS_GetRuntime(ctx);
     const JSClassDef secure_context = { .class_name = "SecureContext", .finalizer = context_finalizer };
@@ -628,7 +585,7 @@ int nm_install_tls(JSContext *ctx, JSValueConst host) {
         {"tlsContext", tls_context, 6}, {"tlsSession", tls_session, 8},
         {"tlsIdentity", tls_identity, 3},
         {"tlsExchange", tls_exchange, 3}, {"tlsClose", tls_close, 1},
-        {"tlsInfo", tls_info, 1}, {"tlsCertificate", tls_certificate, 2},
+        {"tlsInfo", tls_info, 1}, {"tlsChain", tls_chain, 3},
         {"tlsCheckName", tls_check_name, 2}, {"tlsCiphers", tls_ciphers, 0}
     };
     for (size_t i = 0; i < sizeof(methods) / sizeof(*methods); i++)

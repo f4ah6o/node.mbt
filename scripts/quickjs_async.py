@@ -3,7 +3,7 @@
 An await does not call the public Promise.prototype.then. The context belongs
 to the *registration* of each reaction, not to the subsequently resolving
 thread, timer or native completion. Retain values with the same GC ownership
-as the neighboring QuickJS context, reaction and job fields.
+as the neighboring QuickJS runtime, reaction and job fields.
 """
 
 from quickjs_dispose import adapt_dispose
@@ -18,20 +18,23 @@ def adapt_async(source: str) -> str:
             raise SystemExit("QuickJS async context layout changed: " + before[:70])
         source = source.replace(before, after)
 
-    replace("    JSValue global_obj; /* global object */",
-            "    JSValue global_obj; /* global object */\n    JSValue nm_async_frame;\n"
-            "    JSValue nm_async_observer;\n"
-            "    BOOL nm_observing, nm_tracking;")
-    replace("    ctx->promise_ctor = JS_NULL;",
-            "    ctx->promise_ctor = JS_NULL;\n    ctx->nm_async_frame = JS_UNDEFINED;\n"
-            "    ctx->nm_async_observer = JS_UNDEFINED;")
-    replace("    JS_MarkValue(rt, ctx->global_obj, mark_func);",
-            "    JS_MarkValue(rt, ctx->global_obj, mark_func);\n"
-            "    JS_MarkValue(rt, ctx->nm_async_frame, mark_func);\n"
-            "    JS_MarkValue(rt, ctx->nm_async_observer, mark_func);")
-    replace("    JS_FreeValue(ctx, ctx->global_obj);",
-            "    JS_FreeValue(ctx, ctx->global_obj);\n    JS_FreeValue(ctx, ctx->nm_async_frame);\n"
-            "    JS_FreeValue(ctx, ctx->nm_async_observer);")
+    # A vm.Context is a separate realm on the same job queue. Keep the
+    # active frame on the owning runtime (one per worker), like its current
+    # exception. These strong roots are released before the shutdown GC.
+    marker = "    JSValue current_exception;"
+    replace(marker, marker + """
+    JSValue nm_async_frame, nm_async_observer;
+    BOOL nm_observing, nm_tracking;""")
+    marker = "    memset(rt, 0, sizeof(*rt));"
+    replace(marker, marker + """
+    rt->nm_async_frame = JS_UNDEFINED;
+    rt->nm_async_observer = JS_UNDEFINED;""")
+    marker = "    JS_FreeValueRT(rt, rt->current_exception);"
+    replace(marker, marker + """
+    JSValue frame = rt->nm_async_frame, observer = rt->nm_async_observer;
+    rt->nm_async_frame = rt->nm_async_observer = JS_UNDEFINED;
+    JS_FreeValueRT(rt, frame);
+    JS_FreeValueRT(rt, observer);""")
 
     replace("    JSJobFunc *job_func;\n    int argc;",
             "    JSJobFunc *job_func;\n    JSValue nm_async_frame;\n    int argc;")
@@ -45,20 +48,21 @@ def adapt_async(source: str) -> str:
     marker = "/* return 0 if OK, < 0 if exception */\nint JS_EnqueueJob("
     replace(marker, signature + """
 {
-    return nm_enqueue_job(ctx, job_func, argc, argv, no_exception, ctx->nm_async_frame);
+    return nm_enqueue_job(ctx, job_func, argc, argv, no_exception, ctx->rt->nm_async_frame);
 }
 
 """ + marker)
     replace("        JS_FreeContext(e->realm);",
             "        JS_FreeValueRT(rt, e->nm_async_frame);\n        JS_FreeContext(e->realm);")
-    # Move the job's reference into the context, preserving the previous
+    # Move the job's reference into the runtime, preserving the previous
     # reference locally. The callback itself may replace its frame (enterWith).
     replace("    res = e->job_func(ctx, e->argc, (JSValueConst *)e->argv);",
-            """    JSValue nm_previous = ctx->nm_async_frame;
-    ctx->nm_async_frame = e->nm_async_frame;
+            """    JSValue nm_previous = ctx->rt->nm_async_frame;
+    ctx->rt->nm_async_frame = e->nm_async_frame;
     res = e->job_func(ctx, e->argc, (JSValueConst *)e->argv);
-    JS_FreeValue(ctx, ctx->nm_async_frame);
-    ctx->nm_async_frame = nm_previous;""")
+    JSValue nm_completed = ctx->rt->nm_async_frame;
+    ctx->rt->nm_async_frame = nm_previous;
+    JS_FreeValue(ctx, nm_completed);""")
 
     replace("    JSValue handler;\n} JSPromiseReactionData;",
             "    JSValue handler;\n    JSValue nm_async_frame;\n} JSPromiseReactionData;")
@@ -77,17 +81,18 @@ def adapt_async(source: str) -> str:
     return source + """
 void nm_qjs_async_observer(JSContext *ctx, JSValueConst observer, int enabled)
 {
-    JS_FreeValue(ctx, ctx->nm_async_observer);
-    ctx->nm_async_observer = JS_DupValue(ctx, observer);
-    ctx->nm_tracking = enabled;
+    JSValue previous = ctx->rt->nm_async_observer;
+    ctx->rt->nm_async_observer = JS_DupValue(ctx, observer);
+    JS_FreeValue(ctx, previous);
+    ctx->rt->nm_tracking = enabled;
 }
 
 JSValue nm_qjs_async_frame(JSContext *ctx, JSValueConst frame, int replace)
 {
     if (!replace)
-        return JS_DupValue(ctx, ctx->nm_async_frame);
-    JSValue previous = ctx->nm_async_frame;
-    ctx->nm_async_frame = JS_DupValue(ctx, frame);
+        return JS_DupValue(ctx, ctx->rt->nm_async_frame);
+    JSValue previous = ctx->rt->nm_async_frame;
+    ctx->rt->nm_async_frame = JS_DupValue(ctx, frame);
     return previous;
 }
 """
@@ -126,9 +131,9 @@ def add_promise_hooks(replace):
 """ + marker)
     replace("    result_promise = js_new_promise_capability(ctx, resolving_funcs, ctor);",
             """    result_promise = nm_promise_capability(ctx, resolving_funcs, ctor,
-        (ctx->nm_tracking && !ctx->nm_observing) ? this_val : JS_UNDEFINED);""")
+        (ctx->rt->nm_tracking && !ctx->rt->nm_observing) ? this_val : JS_UNDEFINED);""")
     marker = "    ret = JS_Call(ctx, executor, JS_UNDEFINED, 2, (JSValueConst *)args);"
-    replace(marker, """    if (ctx->nm_tracking && !ctx->nm_observing) {
+    replace(marker, """    if (ctx->rt->nm_tracking && !ctx->rt->nm_observing) {
         JSCFunctionDataRecord *cap = JS_GetOpaque(executor, JS_CLASS_C_FUNCTION_DATA);
         JSValueConst parent = JS_UNDEFINED;
         if (cap && cap->func == js_promise_executor && cap->data_len == 3)
@@ -137,7 +142,7 @@ def add_promise_hooks(replace):
     }
 """ + marker)
     marker = "    set_value(ctx, &s->promise_result, JS_DupValue(ctx, value));"
-    replace(marker, """    if (ctx->nm_tracking)
+    replace(marker, """    if (ctx->rt->nm_tracking)
         JS_FreeValue(ctx, nm_promise_event(ctx, NM_RESOLVE, promise, JS_UNDEFINED));
 """ + marker)
 
@@ -154,7 +159,7 @@ def add_promise_hooks(replace):
 {"""
     replace(marker, perform + """
 {
-    if (ctx->nm_tracking && !ctx->nm_observing && JS_IsUndefined(cap_resolving_funcs[0])) {
+    if (ctx->rt->nm_tracking && !ctx->rt->nm_observing && JS_IsUndefined(cap_resolving_funcs[0])) {
         JSValue funcs[2];
         JSValue result = nm_promise_capability(ctx, funcs, JS_UNDEFINED, promise);
         if (JS_IsException(result)) return -1;
@@ -175,33 +180,33 @@ def add_promise_hooks(replace):
     JSValue frame = nm_promise_event(ctx, NM_CAPTURE,
                                     child ? child->promise : JS_UNDEFINED, promise);
     if (JS_IsUndefined(frame))
-        frame = JS_DupValue(ctx, ctx->nm_async_frame);
+        frame = JS_DupValue(ctx, ctx->rt->nm_async_frame);
     rd_array[0]->nm_async_frame = frame;
     rd_array[1]->nm_async_frame = JS_DupValue(ctx, frame);""")
     marker = "    assert(argc == 5);\n    handler = argv[2];"
     replace(marker, """    JSPromiseFunctionData *child = JS_GetOpaque(argv[0],
                                                   JS_CLASS_PROMISE_RESOLVE_FUNCTION);
     JSValueConst resource = child ? child->promise : JS_UNDEFINED;
-    if (ctx->nm_tracking)
+    if (ctx->rt->nm_tracking)
         JS_FreeValue(ctx, nm_promise_event(ctx, NM_BEFORE, resource, JS_UNDEFINED));
 """ + marker)
     marker = "    JS_FreeValue(ctx, res);\n\n    return res2;"
     replace(marker, """    JS_FreeValue(ctx, res);
-    if (ctx->nm_tracking && !JS_IsException(res2))
+    if (ctx->rt->nm_tracking && !JS_IsException(res2))
         JS_FreeValue(ctx, nm_promise_event(ctx, NM_AFTER, resource, JS_UNDEFINED));
     return res2;""")
 
     # Thenables are assimilated by their own job, whose resource is the
     # promise being resolved rather than a new .then() result.
     marker = "    res = JS_Call(ctx, then, thenable, 2, (JSValueConst *)args);"
-    replace(marker, """    if (ctx->nm_tracking)
+    replace(marker, """    if (ctx->rt->nm_tracking)
         JS_FreeValue(ctx, nm_promise_event(ctx, NM_BEFORE, promise, JS_UNDEFINED));
 """ + marker)
     marker = """    return res;
 }
 
 static void js_promise_resolve_function_free_resolved"""
-    replace(marker, """    if (ctx->nm_tracking && !JS_IsException(res))
+    replace(marker, """    if (ctx->rt->nm_tracking && !JS_IsException(res))
         JS_FreeValue(ctx, nm_promise_event(ctx, NM_AFTER, promise, JS_UNDEFINED));
 """ + marker)
 
@@ -227,7 +232,7 @@ static JSValue nm_resolve(JSContext *ctx, JSValueConst this_val, int argc,
     ret = JS_Call(ctx, resolving_funcs[is_reject], JS_UNDEFINED, 1, argv);""",
             """    JSPromiseFunctionData *outer = JS_GetOpaque(resolver, JS_CLASS_PROMISE_RESOLVE_FUNCTION);
     result_promise = nm_promise_capability(ctx, resolving_funcs, this_val,
-        ctx->nm_tracking && outer ? outer->promise : JS_UNDEFINED);
+        ctx->rt->nm_tracking && outer ? outer->promise : JS_UNDEFINED);
     if (JS_IsException(result_promise))
         return result_promise;
     ret = JS_Call(ctx, resolving_funcs[is_reject], JS_UNDEFINED, 1, argv);""")
@@ -257,14 +262,14 @@ static JSValue nm_hook_error(JSContext *ctx, int argc, JSValueConst *argv)
 static JSValue nm_promise_event(JSContext *ctx, int event,
                                 JSValueConst resource, JSValueConst parent)
 {
-    if (ctx->nm_observing || JS_IsUndefined(ctx->nm_async_observer) ||
+    if (ctx->rt->nm_observing || JS_IsUndefined(ctx->rt->nm_async_observer) ||
         JS_HasException(ctx))
         return JS_UNDEFINED;
     JSValueConst args[] = { JS_NewInt32(ctx, event), resource, parent };
-    JSValue observer = JS_DupValue(ctx, ctx->nm_async_observer);
-    ctx->nm_observing = TRUE;
+    JSValue observer = JS_DupValue(ctx, ctx->rt->nm_async_observer);
+    ctx->rt->nm_observing = TRUE;
     JSValue result = JS_Call(ctx, observer, JS_UNDEFINED, 3, args);
-    ctx->nm_observing = FALSE;
+    ctx->rt->nm_observing = FALSE;
     JS_FreeValue(ctx, observer);
     if (JS_IsException(result)) {
         /* The callback is an observer. Report a failure as a job, without

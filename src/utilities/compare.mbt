@@ -99,7 +99,13 @@ fn deep_equal(
   prototypes : Bool,
   classify : (JSValue) -> String,
 ) -> Bool {
-  let comparison : Comparison = { strict, partial, prototypes, classify, active: [], }
+  let comparison : Comparison = {
+    strict,
+    partial,
+    prototypes,
+    classify,
+    active: [],
+  }
   comparison.compare(actual, expected)
 }
 

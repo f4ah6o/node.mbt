@@ -1,11 +1,9 @@
-// Generated inside the pinned engine by scripts/quickjs_async.py. The JSContext
+// Generated inside the pinned engine by scripts/quickjs_async.py. The JSRuntime
 // owns the frame, independently for each worker. No process-wide store exists.
 #include "host.h"
 
 extern JSValue nm_qjs_async_frame(JSContext *ctx, JSValueConst frame, int replace);
-
 extern void nm_qjs_resource_factory(JSContext *ctx, JSValueConst factory);
-
 extern void nm_qjs_async_observer(JSContext *ctx, JSValueConst observer, int enabled);
 
 static JSValue run_microtask(JSContext *ctx, int argc, JSValueConst *argv) {

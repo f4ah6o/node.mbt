@@ -50,18 +50,34 @@ static int password(char *buf, int size, int writing, void *user) {
     return 0;
 }
 
-static JSValue decode(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
-    if (argc < 1) return JS_ThrowTypeError(ctx, "X509 certificate required");
+typedef struct {
+    JSValue root;
+    const uint8_t *bytes;
+    int size;
+} Input;
+
+static int get_input(JSContext *ctx, JSValueConst value, Input *out) {
     size_t offset, length, size;
-    JSValue root = JS_GetTypedArrayBuffer(ctx, argv[0], &offset, &length, NULL);
-    if (JS_IsException(root)) return JS_EXCEPTION;
+    JSValue root = JS_GetTypedArrayBuffer(ctx, value, &offset, &length, NULL);
+    if (JS_IsException(root)) return -1;
     uint8_t *data = JS_GetArrayBuffer(ctx, &size, root);
     if (!data || length > INT_MAX || offset > size || length > size - offset) {
         JS_FreeValue(ctx, root);
         if (data) JS_ThrowRangeError(ctx, "Invalid X509 byte range");
-        return JS_EXCEPTION;
+        return -1;
     }
-    const unsigned char *cursor = data + offset;
+    out->root = root;
+    out->bytes = data + offset;
+    out->size = (int)length;
+    return 0;
+}
+
+static JSValue decode(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 1) return JS_ThrowTypeError(ctx, "X509 certificate required");
+    Input input;
+    if (get_input(ctx, argv[0], &input) < 0) return JS_EXCEPTION;
+    const unsigned char *cursor = input.bytes;
+    int length = input.size;
     ERR_clear_error();
     X509 *cert = NULL;
     if (length && cursor[0] == 0x30) cert = d2i_X509(NULL, &cursor, (long)length);
@@ -70,19 +86,22 @@ static JSValue decode(JSContext *ctx, JSValueConst self, int argc, JSValueConst 
         if (bio) cert = PEM_read_bio_X509_AUX(bio, NULL, password, NULL);
         BIO_free(bio);
     }
-    JS_FreeValue(ctx, root);
+    JS_FreeValue(ctx, input.root);
     if (!cert) return fail(ctx, "ERR_OSSL_PEM_NO_START_LINE", "Unable to decode X509 certificate");
     return wrap_cert(ctx, cert);
 }
 
-JSValue nm_certificate_chain(JSContext *ctx, SSL *ssl, int local) {
+JSValue nm_certificate_chain(JSContext *ctx, SSL *ssl, int local, int verified) {
     JSValue out = JS_NewArray(ctx);
-    STACK_OF(X509) *chain = local ? NULL : SSL_get0_verified_chain(ssl);
+    STACK_OF(X509) *chain = local ? NULL :
+        verified ? SSL_get0_verified_chain(ssl) : SSL_get_peer_cert_chain(ssl);
     int count = chain ? sk_X509_num(chain) : 0;
     X509 *leaf = local ? SSL_get_certificate(ssl) : SSL_get0_peer_certificate(ssl);
     if (!leaf) return out;
-    for (int i = 0; i < (count ? count : 1); i++) {
-        X509 *cert = count ? sk_X509_value(chain, i) : leaf;
+    // SSL_get_peer_cert_chain omits the leaf on server-side connections.
+    int skip = count > 0 && X509_cmp(leaf, sk_X509_value(chain, 0)) == 0;
+    for (int i = 0; i < count + 1 - skip; i++) {
+        X509 *cert = i ? sk_X509_value(chain, i - 1 + skip) : leaf;
         if (!cert || X509_up_ref(cert) != 1) {
             JS_FreeValue(ctx, out);
             return JS_ThrowOutOfMemory(ctx);
@@ -344,16 +363,48 @@ static JSValue issued(JSContext *ctx, JSValueConst self, int argc, JSValueConst 
     return JS_NewBool(ctx, X509_check_issued(issuer, cert) == X509_V_OK);
 }
 
+static JSValue wrap_public(JSContext *ctx, EVP_PKEY *key) {
+    JSValue out = JS_NewObjectClass(ctx, public_class);
+    if (JS_IsException(out)) EVP_PKEY_free(key);
+    else JS_SetOpaque(out, key);
+    return out;
+}
+
 static JSValue public_key(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     if (!argc) return JS_ThrowTypeError(ctx, "X509 certificate required");
     X509 *cert = JS_GetOpaque2(ctx, argv[0], cert_class);
     if (!cert) return JS_EXCEPTION;
     EVP_PKEY *key = X509_get_pubkey(cert);
     if (!key) return fail(ctx, "ERR_CRYPTO_INVALID_KEYTYPE", "Certificate public key unavailable");
-    JSValue out = JS_NewObjectClass(ctx, public_class);
-    if (JS_IsException(out)) EVP_PKEY_free(key);
-    else JS_SetOpaque(out, key);
-    return out;
+    return wrap_public(ctx, key);
+}
+
+static JSValue import_public(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 2) return JS_ThrowTypeError(ctx, "Public key and format required");
+    Input input;
+    if (get_input(ctx, argv[0], &input) < 0) return JS_EXCEPTION;
+    int binary = JS_ToBool(ctx, argv[1]);
+    EVP_PKEY *key = NULL;
+    ERR_clear_error();
+    if (binary) {
+        const unsigned char *cursor = input.bytes;
+        key = d2i_PUBKEY(NULL, &cursor, input.size);
+    } else {
+        BIO *bio = BIO_new_mem_buf(input.bytes, input.size);
+        if (bio) key = PEM_read_bio_PUBKEY(bio, NULL, password, NULL);
+        if (!key && bio && BIO_reset(bio) == 1) {
+            ERR_clear_error();
+            X509 *cert = PEM_read_bio_X509_AUX(bio, NULL, password, NULL);
+            if (cert) key = X509_get_pubkey(cert);
+            X509_free(cert);
+        }
+        BIO_free(bio);
+    }
+    JS_FreeValue(ctx, input.root);
+    if (!key) return fail(ctx, binary ? "ERR_OSSL_ASN1_WRONG_TAG" : "ERR_OSSL_UNSUPPORTED",
+                          "Unable to decode public key");
+    ERR_clear_error();
+    return wrap_public(ctx, key);
 }
 
 static JSValue key_info(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
@@ -432,6 +483,7 @@ int nm_install_x509(JSContext *ctx, JSValueConst host) {
     const struct { const char *name; JSCFunction *func; int argc; } methods[] = {
         {"x509Decode", decode, 1}, {"x509Describe", describe, 1},
         {"x509Match", match_name, 4}, {"x509Issued", issued, 2},
+        {"x509ImportPublic", import_public, 2},
         {"x509PublicKey", public_key, 1}, {"x509KeyInfo", key_info, 1},
         {"x509Verify", verify, 2}, {"x509EqualKeys", equal_keys, 2}
     };

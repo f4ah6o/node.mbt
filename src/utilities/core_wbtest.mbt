@@ -107,7 +107,7 @@ test "deep equality matches paired back edges across maps and sets" {
 test "nested tests use independent bounded queues" {
   let suite = test_queue(2)
   assert_eq(suite.take(), -1)
-  for i in 1..=3 {
+  for i in 1..<=3 {
     assert_eq(suite.register(), i)
   }
   assert_eq(suite.take(), 0)
@@ -153,4 +153,44 @@ test "mock timers respect order, intervals and cancellation" {
   clock.timers.remove(interval)
   clock.now = 140.0
   assert_eq(clock.pop(), 0)
+}
+
+///|
+test "assertion source is bounded by the call at the given column" {
+  inspect(
+    assertion_expression("x(1); a.ok(fn(')')); b()", 10),
+    content="a.ok(fn(')'))",
+  )
+  inspect(assertion_expression("  .ok(false);", 5), content="ok(false)")
+  inspect(assertion_expression("  strict.ok(", 11), content="strict.ok(")
+  inspect(assertion_expression("x(1);", 6), content="")
+}
+
+///|
+test "diff finds a shortest path and preserves insertion order" {
+  assert_eq(diff_ops(["a", "b", "c"], ["a", "c", "d"]), [0, 1, 0, -1])
+  assert_eq(diff_ops(["a", "b"], ["b", "a"]), [1, 0, -1])
+  assert_eq(diff_ops([], ["a"]), [-1])
+  assert_eq(diff_ops([], []), [])
+  let long = FixedArray::make(1030, "a")
+  long[900] = "b"
+  let path = diff_ops(long, ["b"])
+  assert_eq(path.length(), 1030)
+  assert_eq(path[900], 0)
+}
+
+///|
+test "snapshot reader accepts escaped data but not expressions or executable code" {
+  let data = "\n\u0060\\${name}\n"
+  let text = snapshot_entry("first", data) +
+    "\n" +
+    snapshot_entry("label 1", "ok")
+  let read : Array[String] = []
+  let emit = (name, value) => read.push(name + value)
+  assert_true(snapshot_read(text, emit))
+  assert_eq(read, ["first" + data, "label 1ok"])
+  assert_false(
+    snapshot_read("exports[\u0060x\u0060] = \u0060${x}\u0060;", emit),
+  )
+  assert_false(snapshot_read("throw new Error()", emit))
 }

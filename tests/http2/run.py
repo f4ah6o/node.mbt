@@ -18,7 +18,8 @@ HERE = Path(__file__).resolve().parent
 ENV = {"PATH": "", "LANG": "C.UTF-8", "TZ": "UTC", "NODE_DISABLE_COMPILE_CACHE": "1"}
 PIN = "v26.15.0"
 TIMEOUT = 7
-LOCAL = ("settings", "memory", "compat", "multiplex", "state", "file")
+LOCAL = ("settings", "memory", "compat", "multiplex", "state", "file", "negotiation", "cancel", "headers",
+         "diagnostics", "extensions")
 APPS = ("hono", "fastify")
 
 
@@ -78,6 +79,8 @@ def exercise(server, client, name, modules):
         for source in HERE.glob("*.cjs"):
             shutil.copyfile(source, cwd / source.name)
         if name in LOCAL:
+            if name in ("negotiation", "extensions"):
+                runpy.run_path(str(HERE.parent / "tls" / "fixtures.py"))["make_credentials"](cwd)
             return {name: run([server, name + ".cjs"], cwd)}
         app = name.removesuffix("-memory")
         if app in APPS:
@@ -99,8 +102,11 @@ def classify(reference, candidate):
                 return "CRASH"
             if res["exit"] != 0 or res["stderr"] or not res["stdout"]:
                 return "FAIL"
-            marker = {"memory": "closed", "multiplex": "closed", "state": "closed", "file": "closed",
-                      "compat": "SERVER_DONE", "application": "APPLICATION_DONE", "client": "CLIENT_DONE",
+            marker = {"memory": "closed", "multiplex": "closed", "state": "closed", "file": "closed", "cancel": "closed",
+                      "headers": "closed", "diagnostics": "closed", "extensions": "closed", "compat": "SERVER_DONE",
+                      "negotiation": "negotiated",
+                      "application": "APPLICATION_DONE",
+                      "client": "CLIENT_DONE",
                       "server": "CLOSED"}.get(key)
             if marker and not res["stdout"].endswith(marker + "\n"):
                 return "FAIL"

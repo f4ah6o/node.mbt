@@ -5,6 +5,7 @@ fn main {
   @path.install()
   install_platform()
   install_child()
+  install_cli()
   install_crypto()
   install_scheduler()
   @utilities.install()

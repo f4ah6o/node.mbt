@@ -15,6 +15,10 @@ def adapt(before, after):
     source = source.replace(before, after)
 
 
+# Expose stack depth failures as the standard JS exception used by V8.
+adapt('    return JS_ThrowInternalError(ctx, "stack overflow");',
+      '    return JS_ThrowRangeError(ctx, "Maximum call stack size exceeded");')
+
 # A sync module evaluation consumes its own rejected promise and forwards
 # the error to the importer's promise. Without the handled notification a
 # *caught* import() failure still looks unhandled at the next checkpoint.

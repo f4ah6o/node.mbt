@@ -14,7 +14,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 CASES = ("util", "args", "assert", "query", "url", "search", "fileurl", "legacy", "metadata",
-         "style", "system", "stack", "types", "runner", "mocks")
+         "style", "system", "stack", "types", "runner", "mocks", "warnings", "run-events")
 VECTORS = ("urltestdata.json", "urltestdata-javascript-only.json", "setters_tests.json")
 OFFICIAL = (
     "test-util-format",
@@ -23,6 +23,19 @@ OFFICIAL = (
     "test-util-isDeepStrictEqual",
     "test-assert",
     "test-assert-async",
+    "test-diff",
+    "test-runner-aftereach-runtime-skip",
+    "test-runner-aliases",
+    "test-runner-assert",
+    "test-runner-custom-assertions",
+    "test-runner-get-test-context",
+    "test-runner-mock-timers-date",
+    "test-runner-mock-timers-scheduler",
+    "test-runner-subtest-after-hook",
+    "test-runner-test-filepath",
+    "test-runner-test-fullname",
+    "test-runner-wait-for",
+    "test-util-getcallsites-preparestacktrace",
     "test-querystring",
     "test-querystring-escape",
     "test-querystring-escape-two-byte",
@@ -77,9 +90,40 @@ def classify(ref, runtime):
         return "UNSUPPORTED" if any(msg in runtime["stderr"] for msg in missing) else "FAIL"
     if any("1..0 # Skipped:" in run["stdout"] for run in (ref, runtime)):
         return "SKIPPED"
-    if ref["stderr"] != runtime["stderr"] or spec_output(ref["stdout"]) != spec_output(runtime["stdout"]):
+    if (warning_output(ref["stderr"]) != warning_output(runtime["stderr"]) or
+            spec_output(ref["stdout"]) != spec_output(runtime["stdout"])):
         return "DIFF"
     return "PASS"
+
+
+def warning_output(output):
+    """Only a process ID may vary in a coded Node.js deprecation warning."""
+    return re.sub(r"^\(node:\d+\)(?= \[DEP\d+\] DeprecationWarning:)", "(node:<pid>)", output,
+                  flags=re.MULTILINE)
+
+
+def snapshot_roundtrip(node, runtime, cwd):
+    """Compare bytes from independent writes, then read each other's output."""
+    fixture = HERE / "fixtures" / "snapshots.cjs"
+    originals = []
+    for executable, name in ((node, "reference"), (runtime, "runtime")):
+        folder = Path(cwd) / name
+        folder.mkdir()
+        path = folder / fixture.name
+        shutil.copyfile(fixture, path)
+        update = run(executable, ["--test-update-snapshots", path], str(folder))
+        update["files"] = {p.name: p.read_bytes().hex() for p in folder.glob("*.snap*")}
+        originals.append((path, update))
+    (ref_path, ref), (candidate_path, candidate) = originals
+    status = classify(ref, candidate)
+    if status == "PASS" and (len(ref["files"]) != 2 or ref["files"] != candidate["files"]):
+        status = "DIFF"
+    common = dict(kind="differential", normalization="node:test spec reporter elapsed times",
+                  sha256=hashlib.sha256(fixture.read_bytes()).hexdigest())
+    yield dict(common, name="snapshots-write", reference=ref, runtime=candidate, status=status)
+    ref = run(node, [candidate_path], cwd)
+    candidate = run(runtime, [ref_path], cwd)
+    yield dict(common, name="snapshots-read", reference=ref, runtime=candidate, status=classify(ref, candidate))
 
 
 def main():
@@ -88,6 +132,7 @@ def main():
     parser.add_argument("--node", type=Path, default=os.getenv("NODE_REFERENCE") or shutil.which("node"))
     parser.add_argument("--official", type=Path, help="Node.js v26.15.0 source tree")
     parser.add_argument("--vectors", type=Path, help="use WPT URL inputs from Node v26.15.0 source tree")
+    parser.add_argument("--ipc", action="store_true", help="include process-isolated node:test (requires child IPC)")
     parser.add_argument("--out", type=Path, help="record commands and exact outputs as JSON")
     args = parser.parse_args()
     if not args.node or not args.node.is_file() or not args.runtime.is_file():
@@ -95,6 +140,8 @@ def main():
     node, runtime = args.node.resolve(), args.runtime.resolve()
     tests = [("differential", HERE / (name + ".cjs")) for name in CASES]
     tests.extend(("differential", HERE / name) for name in ("import.mjs", "reporters.mjs"))
+    if args.ipc:
+        tests.append(("differential", HERE / "run-ipc.cjs"))
     if args.official:
         directory = args.official.resolve() / "test" / "parallel"
         tests.extend(("official", directory / (name + ".js")) for name in OFFICIAL)
@@ -107,6 +154,9 @@ def main():
         if version["exit"] or version["stdout"].strip() != "v26.15.0":
             parser.error("reference must be Node.js v26.15.0")
         engine = run(runtime, ["-p", "JSON.stringify(process.versions)"], cwd)
+        for record in snapshot_roundtrip(node, runtime, cwd):
+            results.append(record)
+            print(record["status"], "utilities/" + record["name"])
         for kind, path in tests:
             record = dict(kind=kind, name=path.name)
             if not path.is_file():
@@ -117,8 +167,13 @@ def main():
                 result = run(runtime, argv, cwd)
                 record.update(reference=ref, runtime=result, status=classify(ref, result),
                               sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+                adjustments = []
                 if spec_output(ref["stdout"]) != ref["stdout"]:
-                    record["normalization"] = "node:test spec reporter elapsed times are nondeterministic"
+                    adjustments.append("node:test spec reporter elapsed times")
+                if warning_output(ref["stderr"]) != ref["stderr"]:
+                    adjustments.append("process IDs in deprecation warnings")
+                if adjustments:
+                    record["normalization"] = ", ".join(adjustments)
                 if kind == "url-inputs" and ref["exit"] == 0:
                     actual = result["stdout"].splitlines()
                     expected = ref["stdout"].splitlines()

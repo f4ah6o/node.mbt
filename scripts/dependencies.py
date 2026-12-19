@@ -2,6 +2,7 @@
 import hashlib
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import zipfile
 
@@ -20,6 +21,14 @@ def acquire(filename, url, sha):
     print(f"{sha}  {path}")
     return path
 
+
+if sys.argv[1:] == ["--upstream"]:
+    acquire("node-v26.15.0.tar.xz",
+            "https://nodejs.org/dist/v26.15.0/node-v26.15.0.tar.xz",
+            "b41e7fba2d7ecb25d3a6155bb6a4308023ac1df783e05ae078d3e24340235f4b")
+    raise SystemExit(0)
+if sys.argv[1:]:
+    raise SystemExit("usage: dependencies.py [--upstream]")
 
 engine = acquire("quickjs-0.2.4.zip",
                  "https://download.mooncakes.io/user/justjavac/quickjs/0.2.4.zip",

@@ -6,6 +6,7 @@ priv struct Resolver {
   read : (String) -> String
   real : (String) -> String
   packages : Map[String, Map[String, Json]]
+  conditions : Map[String, Bool]
 }
 
 ///|
@@ -143,15 +144,15 @@ fn package_parts(id : String) -> (String, String) {
 
 ///|
 /// Match in the order the author specified, including "default".
-fn select_conditions(value : Json, esm : Bool) -> String? {
+fn select_conditions(value : Json, esm : Bool, conditions : Map[String, Bool]) -> String? {
   match value {
     String(s) => Some(s)
     Null => Some("")
     Object(map) => {
       for key, item in map {
-        if key == "default" || key == "node" || key == "node-addons" ||
-          key == "module-sync" || key == (if esm { "import" } else { "require" }) {
-          if select_conditions(item, esm) is Some(target) {
+        if key == "default" || conditions.contains(key) ||
+          key == (if esm { "import" } else { "require" }) {
+          if select_conditions(item, esm, conditions) is Some(target) {
             return Some(target)
           }
         }
@@ -160,7 +161,7 @@ fn select_conditions(value : Json, esm : Bool) -> String? {
     }
     Array(items) => {
       for item in items {
-        if select_conditions(item, esm) is Some(target) && target != "" {
+        if select_conditions(item, esm, conditions) is Some(target) && target != "" {
           return Some(target)
         }
       }
@@ -171,10 +172,10 @@ fn select_conditions(value : Json, esm : Bool) -> String? {
 }
 
 ///|
-fn find_target(value : Json, sub : String, esm : Bool) -> String? {
+fn find_target(value : Json, sub : String, esm : Bool, conditions : Map[String, Bool]) -> String? {
   if value is Object(fields) {
     if fields.get(sub) is Some(exact) {
-      return select_conditions(exact, esm)
+      return select_conditions(exact, esm, conditions)
     }
     let mut subpaths = false
     let mut best = -1
@@ -192,14 +193,14 @@ fn find_target(value : Json, sub : String, esm : Bool) -> String? {
         best = head.length()
         best_len = key.length()
         let middle = sub[head.length():sub.length() - tail.length()]
-        matched = select_conditions(item, esm).map(s => s.replace_all(old="*", new=middle))
+        matched = select_conditions(item, esm, conditions).map(s => s.replace_all(old="*", new=middle))
       }
     }
     if subpaths {
       return matched
     }
   }
-  if sub == "." { select_conditions(value, esm) } else { None }
+  if sub == "." { select_conditions(value, esm, conditions) } else { None }
 }
 
 ///|
@@ -231,7 +232,7 @@ fn Resolver::mapped(
   depth : Int,
 ) -> String {
   let internal = sub.has_prefix("#")
-  guard find_target(mapping, sub, esm) is Some(target) && target != "" else {
+  guard find_target(mapping, sub, esm, self.conditions) is Some(target) && target != "" else {
     return if internal {
       loader_error("ERR_PACKAGE_IMPORT_NOT_DEFINED", "Package import '" + sub + "' is not defined in " + root)
     } else {
@@ -334,20 +335,42 @@ extern "js" fn publish_resolver(
 extern "js" fn bind_resolver(
   resolve : (String, String, Bool) -> String,
   format : (String) -> String,
+  condition : (String, Bool) -> Unit,
 ) -> Unit =
-  #| (resolve,format) => {
+  #| (resolve, format, condition) => {
   #|   const R = globalThis.__nodeMbt;
   #|   R.resolve = resolve;
   #|   R.format = format;
+  #|   R.condition = condition;
   #| }
 
 ///|
 fn install_resolver() -> Unit {
   publish_resolver((kind, read, real) => {
-    let r : Resolver = { kind, read, real, packages: {} }
+    let conditions = { "node": true, "node-addons": true, "module-sync": true }
+    let r : Resolver = { kind, read, real, packages: {}, conditions }
     bind_resolver(
       (id, parent, esm) => r.resolve(id, parent, esm, 0),
       file => r.format(file),
+      (key, enabled) => {
+        if enabled {
+          conditions[key] = true
+        } else {
+          conditions.remove(key)
+        }
+      },
     )
   })
+}
+
+///|
+test "conditional exports preserve manifest order and match patterns by specificity" {
+  let conditions = { "node": true, "development": true }
+  let source =
+    #|{".":{"development":"./debug.cjs","default":"./main.js"},"./*":"./all/*.js","./nested/*":"./lib/*.mjs"}
+  let exports_ = @json.parse(source)
+  assert_eq(find_target(exports_, ".", false, conditions), Some("./debug.cjs"))
+  conditions.remove("development")
+  assert_eq(find_target(exports_, ".", true, conditions), Some("./main.js"))
+  assert_eq(find_target(exports_, "./nested/a", true, conditions), Some("./lib/a.mjs"))
 }

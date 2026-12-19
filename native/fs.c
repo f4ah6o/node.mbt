@@ -4,6 +4,7 @@
 #include "host.h"
 #include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -65,15 +66,114 @@ struct FsRequest {
     FsDir *directory;
     uv_dirent_t *entries;
     int fd, a, b;
-    int64_t position;
+    int64_t position, lease;
     double atime, mtime;
     int raw;  /* byte names, or bigint for stat */
+    int managed;
     FsRequest *prev, *next;
 };
 
 /* A context never moves between threads. The list allows shutdown to release
  * callbacks and cancel work still waiting in libuv's pool. */
 static _Thread_local FsRequest *pending;
+
+/* A worker shares the process descriptor table. Closing a descriptor in a
+ * different thread must invalidate its original owner's cleanup entry before
+ * the kernel can reuse the number. Keep a stale entry only for the warning
+ * when that worker subsequently opens the same descriptor. */
+typedef struct FsOwnedFd FsOwnedFd;
+struct FsOwnedFd {
+    JSContext *owner;
+    int fd, live;
+    int64_t lease;
+    FsOwnedFd *next;
+};
+static pthread_mutex_t descriptor_mutex = PTHREAD_MUTEX_INITIALIZER;
+static FsOwnedFd *owned_descriptors;
+static _Thread_local int track_descriptors;
+static _Thread_local JSValue descriptor_warning;
+static _Thread_local JSContext *draining_owner;
+static _Thread_local int64_t lease_sequence;
+
+static JSValue fs_track(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    (void)self;
+    if (argc > 1) {
+        JS_FreeValue(ctx, descriptor_warning);
+        descriptor_warning = JS_DupValue(ctx, argv[1]);
+    }
+    track_descriptors = argc && JS_ToBool(ctx, argv[0]);
+    return JS_UNDEFINED;
+}
+
+static void fs_warn_fd(JSContext *ctx, int fd, int duplicate) {
+    if (!track_descriptors || !JS_IsFunction(ctx, descriptor_warning)) return;
+    JSValue args[] = { JS_NewInt32(ctx, fd), JS_NewBool(ctx, duplicate) };
+    nm_enqueue(ctx, descriptor_warning, 2, args);
+}
+
+static int fs_track_open(JSContext *ctx, int fd, int64_t lease) {
+    if (!track_descriptors && !lease) return 0;
+    pthread_mutex_lock(&descriptor_mutex);
+    FsOwnedFd *entry = owned_descriptors;
+    while (entry && (entry->owner != ctx || entry->fd != fd)) entry = entry->next;
+    int duplicate = entry != NULL;
+    if (!entry) {
+        entry = malloc(sizeof(*entry));
+        if (!entry) {
+            pthread_mutex_unlock(&descriptor_mutex);
+            close(fd);
+            JS_ThrowOutOfMemory(ctx);
+            return -1;
+        }
+        *entry = (FsOwnedFd){ctx, fd, 1, lease, owned_descriptors};
+        owned_descriptors = entry;
+    }
+    entry->live = 1;
+    entry->lease = lease;
+    pthread_mutex_unlock(&descriptor_mutex);
+    if (duplicate) fs_warn_fd(ctx, fd, 1);
+    return 0;
+}
+
+static int fs_track_close(JSContext *ctx, int fd, int64_t lease) {
+    int owned = 0;
+    pthread_mutex_lock(&descriptor_mutex);
+    for (FsOwnedFd **slot = &owned_descriptors; *slot; ) {
+        FsOwnedFd *entry = *slot;
+        /* A FileHandle finalizer must never close a reused descriptor. */
+        if (entry->fd == fd && (!lease || (entry->owner == ctx && entry->lease == lease))) {
+            if (entry->owner == ctx) {
+                owned = entry->live;
+                *slot = entry->next;
+                free(entry);
+                continue;
+            }
+            entry->live = 0;
+        }
+        slot = &entry->next;
+    }
+    pthread_mutex_unlock(&descriptor_mutex);
+    if (lease && !owned) return UV_EBADF;
+    if (!owned) fs_warn_fd(ctx, fd, 0);
+    return 0;
+}
+
+static void fs_drain_descriptors(void) {
+    if (!draining_owner || pending) return;
+    pthread_mutex_lock(&descriptor_mutex);
+    for (FsOwnedFd **slot = &owned_descriptors; *slot; ) {
+        FsOwnedFd *entry = *slot;
+        if (entry->owner != draining_owner) {
+            slot = &entry->next;
+            continue;
+        }
+        *slot = entry->next;
+        if (entry->live) close(entry->fd);
+        free(entry);
+    }
+    pthread_mutex_unlock(&descriptor_mutex);
+    draining_owner = NULL;
+}
 
 static int fs_bytes(JSContext *ctx, JSValueConst value, uv_buf_t *out) {
     size_t start, len, size;
@@ -145,7 +245,8 @@ static void fs_release(FsRequest *r) {
 
 static int fs_decode(FsRequest *r, const char *name, int argc, JSValueConst *args) {
     /* p,d paths; f descriptor; a,b integers; o offset; l read length;
-     * w write bytes; t,u timestamps; ? optional result representation. */
+     * w write bytes; t,u timestamps; ? optional result representation;
+     * M managed open; G descriptor generation guard for managed close. */
     static const struct {
         const char *name;
         uv_fs_type op;
@@ -161,8 +262,8 @@ static int fs_decode(FsRequest *r, const char *name, int argc, JSValueConst *arg
         {"opendir",   UV_FS_OPENDIR,   "p"},
         {"readdir",   UV_FS_READDIR,   "fa?"},
         {"closedir",  UV_FS_CLOSEDIR,  "f"},
-        {"open",      UV_FS_OPEN,      "pab"},
-        {"close",     UV_FS_CLOSE,     "f"},
+        {"open",      UV_FS_OPEN,      "pabM"},
+        {"close",     UV_FS_CLOSE,     "fG"},
         {"read",      UV_FS_READ,      "flo"},
         {"write",     UV_FS_WRITE,     "fwo"},
         {"access",    UV_FS_ACCESS,    "pa"},
@@ -171,7 +272,7 @@ static int fs_decode(FsRequest *r, const char *name, int argc, JSValueConst *arg
         {"ftruncate", UV_FS_FTRUNCATE, "fo"},
         {"mkdir",     UV_FS_MKDIR,     "pa"},
         {"mkdtemp",   UV_FS_MKDTEMP,   "p?"},
-        {"mkstemp",   UV_FS_MKSTEMP,   "p?"},
+        {"mkstemp",   UV_FS_MKSTEMP,   "p?M"},
         {"rmdir",     UV_FS_RMDIR,     "p"},
         {"unlink",    UV_FS_UNLINK,    "p"},
         {"rename",    UV_FS_RENAME,    "pd"},
@@ -202,7 +303,7 @@ static int fs_decode(FsRequest *r, const char *name, int argc, JSValueConst *arg
     }
     for (int i = 0; fmt[i]; ++i) {
         if (i >= argc) {
-            if (fmt[i] == '?') break;
+            if (strchr("?MG", fmt[i])) break;
             JS_ThrowTypeError(ctx, "Missing fs argument for %s", name);
             return -1;
         }
@@ -218,6 +319,8 @@ static int fs_decode(FsRequest *r, const char *name, int argc, JSValueConst *arg
         case 'o': if (JS_ToInt64Ext(ctx, &r->position, v)) return -1; break;
         case 'w': if (fs_bytes(ctx, v, &r->data)) return -1; break;
         case '?': r->raw = JS_ToBool(ctx, v); break;
+        case 'M': r->managed = JS_ToBool(ctx, v); break;
+        case 'G': if (JS_ToInt64Ext(ctx, &r->lease, v)) return -1; break;
         case 'l': {
             int32_t n;
             if (JS_ToInt32(ctx, &n, v)) return -1;
@@ -244,7 +347,9 @@ static int fs_submit(FsRequest *r, uv_loop_t *loop, uv_fs_cb cb) {
     q->data = r;
     switch (r->op) {
     case UV_FS_OPEN:      return uv_fs_open(loop, q, p, r->a, r->b, cb);
-    case UV_FS_CLOSE:     return uv_fs_close(loop, q, r->fd, cb);
+    case UV_FS_CLOSE:
+        if (fs_track_close(r->ctx, r->fd, r->lease) < 0) return UV_EBADF;
+        return uv_fs_close(loop, q, r->fd, cb);
     case UV_FS_READ:      return uv_fs_read(loop, q, r->fd, &r->data, 1, r->position, cb);
     case UV_FS_WRITE:     return uv_fs_write(loop, q, r->fd, &r->data, 1, r->position, cb);
     case UV_FS_STAT:      return uv_fs_stat(loop, q, p, cb);
@@ -382,10 +487,21 @@ static JSValue fs_value(FsRequest *r, int status) {
     case UV_FS_FSTAT:    return fs_stat(ctx, &q->statbuf, r->raw);
     case UV_FS_STATFS:   return fs_statfs(ctx, q->ptr, r->raw);
     case UV_FS_MKDTEMP:  return fs_name(ctx, q->path, r->raw);
+    case UV_FS_OPEN:
     case UV_FS_MKSTEMP: {
+        int64_t lease = r->managed ? ++lease_sequence : 0;
+        if (fs_track_open(ctx, status, lease) < 0) return JS_EXCEPTION;
+        if (r->op == UV_FS_OPEN && !lease) return JS_NewInt32(ctx, status);
         JSValue file = JS_NewObjectProto(ctx, JS_NULL);
+        if (JS_IsException(file)) {
+            fs_track_close(ctx, status, lease);
+            close(status);
+            return JS_EXCEPTION;
+        }
         JS_SetPropertyStr(ctx, file, "fd", JS_NewInt32(ctx, status));
-        JS_SetPropertyStr(ctx, file, "path", fs_name(ctx, q->path, r->raw));
+        if (lease) JS_SetPropertyStr(ctx, file, "lease", JS_NewInt64(ctx, lease));
+        if (r->op == UV_FS_MKSTEMP)
+            JS_SetPropertyStr(ctx, file, "path", fs_name(ctx, q->path, r->raw));
         return file;
     }
     case UV_FS_REALPATH:
@@ -393,7 +509,6 @@ static JSValue fs_value(FsRequest *r, int status) {
     case UV_FS_OPENDIR:  return save_cursor(ctx, q->ptr);
     case UV_FS_READDIR:
     case UV_FS_SCANDIR:  return fs_entries(r);
-    case UV_FS_OPEN:
     case UV_FS_WRITE:    return JS_NewInt32(ctx, status);
     case UV_FS_READ:     return fs_uint8(ctx, r->data.base, (size_t)status);
     default:             return JS_UNDEFINED;
@@ -422,6 +537,7 @@ static void fs_done(uv_fs_t *req) {
     }
     uv_fs_req_cleanup(req);
     fs_release(r);
+    fs_drain_descriptors();
 }
 
 static JSValue fs_call(JSContext *ctx, int argc, JSValueConst *argv, int async) {
@@ -628,6 +744,11 @@ void nm_shutdown_fs(JSContext *ctx) {
         r->ctx = NULL;
         if (r->op != UV_FS_CLOSE && r->op != UV_FS_CLOSEDIR) uv_cancel((uv_req_t *)&r->req);
     }
+    track_descriptors = 0;
+    JS_FreeValue(ctx, descriptor_warning);
+    descriptor_warning = JS_UNDEFINED;
+    draining_owner = ctx;
+    fs_drain_descriptors();
 }
 
 int nm_install_fs(JSContext *ctx, JSValueConst host) {
@@ -660,6 +781,7 @@ int nm_install_fs(JSContext *ctx, JSValueConst host) {
     if (JS_SetPropertyStr(ctx, host, "fsConstants", c) < 0) return -1;
     if (nm_bind(ctx, host, "fsWatch", fs_watch, 3) < 0) return -1;
     if (nm_bind(ctx, host, "fsWatchControl", fs_watch_control, 2) < 0) return -1;
+    if (nm_bind(ctx, host, "fsTrackDescriptors", fs_track, 1) < 0) return -1;
     if (nm_bind(ctx, host, "fsSync", fs_sync, 1) < 0) return -1;
     return nm_bind(ctx, host, "fsAsync", fs_async, 2);
 }

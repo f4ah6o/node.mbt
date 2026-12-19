@@ -90,6 +90,29 @@ fn default_end_stream(verb : String) -> Bool {
 }
 
 ///|
+/// Classic CONNECT establishes a tunnel at the supplied authority. Extended
+/// CONNECT uses the request target fields as an ordinary request does.
+fn request_kind(
+  verb : String,
+  extended : Bool,
+  authority : Bool,
+  scheme : Bool,
+  path : Bool,
+) -> String {
+  if verb != "CONNECT" || extended {
+    "request"
+  } else if !authority {
+    "ERR_HTTP2_CONNECT_AUTHORITY"
+  } else if scheme {
+    "ERR_HTTP2_CONNECT_SCHEME"
+  } else if path {
+    "ERR_HTTP2_CONNECT_PATH"
+  } else {
+    "tunnel"
+  }
+}
+
+///|
 fn payload_allowed(verb : String, status : Int32) -> Bool {
   verb != "HEAD" && status != 204 && status != 205 && status != 304
 }

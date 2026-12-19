@@ -33,6 +33,7 @@ function created() {
 
 const cases = {
   agent: require("./agent.cjs"),
+  diagnostics: require('./diagnostics.cjs'),
   async drain() {
     for (const [asyncWrite, highWaterMark] of [[false, 65536], [true, 65536], [true, 131072]]) {
       const sent = [];

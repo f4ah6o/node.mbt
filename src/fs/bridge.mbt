@@ -23,6 +23,8 @@ pub fn install() -> Unit {
   install_tree()
   install_glob()
   install_writer()
+  install_stream()
+  install_handle()
   bind(
     flags,
     file_type,

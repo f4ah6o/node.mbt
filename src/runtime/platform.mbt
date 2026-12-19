@@ -54,14 +54,35 @@ fn terminal_colors(force : String, disabled : Bool, term : String, color_term : 
 }
 
 ///|
+/// QuickJS reports -1 for an unlimited heap. In that case report the
+/// smallest applicable OS ceiling, never the unbounded allocator sentinel.
+fn heap_ceiling(total : Double, engine : Double, address : Double, group : Double) -> Double {
+  let mut ceiling = total
+  for limit in [engine, address, group] {
+    if limit > 0 && (ceiling <= 0 || limit < ceiling) {
+      ceiling = limit
+    }
+  }
+  ceiling
+}
+
+///|
+test "heap capacity combines process and runtime limits" {
+  assert_eq(heap_ceiling(1000.0, -1.0, 0.0, 0.0), 1000.0)
+  assert_eq(heap_ceiling(1000.0, 500.0, 300.0, 400.0), 300.0)
+  assert_eq(heap_ceiling(1000.0, 250.0, 0.0, 400.0), 250.0)
+}
+
+///|
 extern "js" fn expose_platform(
   tmp : (String, String, String) -> String,
   mask : (String) -> Int,
   colors : (String, Bool, String, String) -> Int,
+  limit : (Double, Double, Double, Double) -> Double,
 ) -> Unit =
-  #| (tmp, mask, colors) => { globalThis.__nodeMbt.platform = {tmp, mask, colors}; }
+  #| (tmp, mask, colors, heapLimit) => { globalThis.__nodeMbt.platform = {tmp, mask, colors, heapLimit}; }
 
 ///|
 fn install_platform() -> Unit {
-  expose_platform(temporary_directory, parse_mask, terminal_colors)
+  expose_platform(temporary_directory, parse_mask, terminal_colors, heap_ceiling)
 }

@@ -41,8 +41,8 @@ def snapshot(root):
     return result
 
 
-def run(binary, script, timeout, upstream=False):
-    cmd = [str(binary), str(script)]
+def run(binary, script, timeout, upstream=False, argv=()):
+    cmd = [str(binary), str(script), *map(str, argv)]
     with tempfile.TemporaryDirectory(prefix='node-mbt-fs-') as directory:
         env = {'LANG': 'C.UTF-8', 'TZ': 'UTC', 'TMPDIR': directory}
         if upstream:

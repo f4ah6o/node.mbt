@@ -168,4 +168,57 @@ test "Utf8Stream close and flush order" {
   assert_eq(writer_step(1, 2, false, false, false, false, true), "write")
   assert_eq(writer_step(1, 2, false, true, false, false, true), "close")
   assert_eq(writer_step(1, 2, true, true, false, false, true), "wait")
+  assert_eq(writer_step(1, 2, false, true, false, true, true), "flush")
+  assert_true(writer_retry("EAGAIN", 2, 3))
+  assert_false(writer_retry("EAGAIN", 3, 3))
+  assert_true(writer_retry("EBUSY", 100, 0))
+  assert_false(writer_retry("EIO", 0, 0))
+  assert_false(writer_flush_error("EBADF"))
+  assert_false(writer_flush_error("EOPNOTSUPP"))
+  assert_true(writer_flush_error("EIO"))
+}
+
+///|
+test "stream writev resumes across buffers and bounds retries without progress" {
+  let task = StreamWrite::new([0, 2, 0, 3, 1])
+  assert_eq(task.advance(3, ""), "write")
+  assert_eq(task.index, 3)
+  assert_eq(task.offset, 1)
+  for _ in 0..<5 {
+    assert_eq(task.advance(0, "EAGAIN"), "write")
+  }
+  assert_eq(task.advance(2, ""), "write")
+  assert_eq(task.index, 4)
+  assert_eq(task.offset, 0)
+  assert_eq(task.advance(0, ""), "write")
+  assert_eq(task.advance(1, ""), "done")
+  let stuck = StreamWrite::new([1])
+  for _ in 0..<5 {
+    assert_eq(stuck.advance(0, ""), "write")
+  }
+  assert_eq(stuck.advance(0, ""), "noProgress")
+  assert_eq(stuck.advance(0, "EIO"), "error")
+}
+
+///|
+test "close waits for all pending requests and authorizes one release" {
+  let handle = Handle::new(9)
+  assert_eq(handle.web_status(), "")
+  handle.web_locked = true
+  assert_eq(handle.web_status(), "locked")
+  assert_eq(handle.begin(), 9)
+  assert_eq(handle.begin(), 9)
+  assert_true(handle.close())
+  assert_eq(handle.web_status(), "closing")
+  assert_eq(handle.number(), 9)
+  assert_eq(handle.begin(), -1)
+  assert_eq(handle.release(), -1)
+  assert_false(handle.finish())
+  assert_true(handle.finish())
+  assert_eq(handle.release(), 9)
+  assert_eq(handle.number(), -1)
+  assert_eq(handle.web_status(), "closed")
+  assert_false(handle.finish())
+  assert_false(handle.close())
+  assert_eq(handle.release(), -1)
 }

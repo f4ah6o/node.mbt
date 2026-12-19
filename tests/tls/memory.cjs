@@ -44,6 +44,10 @@ client.on('secureConnect', () => {
   console.log('transport', client.setKeepAlive(true) === client, client.setNoDelay(true) === client,
     client.setTimeout(1000) === client, client.timeout, client.setTimeout(0) === client)
   console.log('verified', client.authorized, client.getPeerCertificate().subject.CN, client.alpnProtocol)
+  const cert = client.getPeerX509Certificate()
+  const legacy = client.getPeerCertificate(true)
+  console.log('chain', cert.subject, cert.issuerCertificate?.subject, cert.raw.equals(legacy.raw),
+    legacy.issuerCertificate?.subject.CN, legacy.issuerCertificate === legacy.issuerCertificate?.issuerCertificate)
   client.write('split')
   client.write(Buffer.from([0, 255, 72]))
 })

@@ -72,21 +72,43 @@ fn Flow::consume(self : Flow, count : Int32, ready : Bool) -> Int32 {
 }
 
 ///|
+/// The server diagnostics event carries Node's local stream flags. The
+/// corresponding client event carries the received HEADERS frame flags.
+fn Flow::diagnostic_flags(self : Flow, head : Bool, trailers : Bool) -> Int32 {
+  let mut flags = 1 // ready
+  if self.closed {
+    flags = flags | 2
+  }
+  if self.headers {
+    flags = flags | 4
+  }
+  if head {
+    flags = flags | 8
+  }
+  if trailers {
+    flags = flags | 32
+  }
+  flags
+}
+
+///|
 extern "js" fn register(
   valid : (Int32, Double) -> Bool,
   pack : (FixedArray[Byte], Int32, Int32, Double) -> Unit,
   unpack : (Bytes, (Int32, Double) -> Unit) -> Unit,
   field_error : (String, String, String, Bool) -> String,
+  request_kind : (String, Bool, Bool, Bool, Bool) -> String,
   default_end : (String) -> Bool,
   body_allowed : (String, Int32) -> Bool,
   file_length : (Double, Double, Double) -> Double,
   flow : () -> Flow,
   step : (Flow, String) -> Bool,
   consume : (Flow, Int32, Bool) -> Int32,
+  diagnostic_flags : (Flow, Bool, Bool) -> Int32,
 ) -> Unit =
-  #| (valid, pack, unpack, fieldError, defaultEnd, bodyAllowed, fileLength, flow, step, consume) => {
+  #| (valid, pack, unpack, fieldError, requestKind, defaultEnd, bodyAllowed, fileLength, flow, step, consume, diagnosticFlags) => {
   #|   globalThis.__nodeMbt.http2Codec = {
-  #|     valid, pack, unpack, fieldError, defaultEnd, bodyAllowed, fileLength, flow, step, consume
+  #|     valid, pack, unpack, fieldError, requestKind, defaultEnd, bodyAllowed, fileLength, flow, step, consume, diagnosticFlags
   #|   };
   #| }
 
@@ -97,11 +119,19 @@ pub fn install() -> Unit {
     pack,
     unpack,
     field_error,
+    request_kind,
     default_end_stream,
     payload_allowed,
     file_length,
     Flow::new,
     Flow::step,
     Flow::consume,
+    Flow::diagnostic_flags,
+  )
+  register_origins(
+    Origins::new,
+    Origins::merge,
+    Origins::snapshot,
+    Origins::forget,
   )
 }

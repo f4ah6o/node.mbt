@@ -12,11 +12,25 @@ priv struct WritePiece {
 
 ///|
 priv struct WriterQueue {
-  queue : @queue.Queue[WritePiece]
+  mut queue : @queue.Queue[WritePiece]
   minimum : Int32
   limit : Int32
   batch : Int32
   mut length : Int32
+}
+
+///|
+/// flushSync can fail while another chunk belongs to the worker. Restore the
+/// failed part at the front, without modifying the in-flight chunk.
+fn WriterQueue::restore(
+  self : WriterQueue,
+  data : WritePart,
+  width : Int32,
+) -> Unit {
+  let queue = @queue.Queue([{ data, width, }])
+  self.queue.transfer(queue)
+  self.queue = queue
+  self.length += width
 }
 
 ///|
@@ -75,7 +89,9 @@ fn writer_step(
     return "wait"
   }
   if destroyed {
-    return "close"
+    // A flush attached to an in-flight write must settle before closing.
+    // Destruction still discards data which hasn't reached the OS.
+    return if flushing { "flush" } else { "close" }
   }
   if reopening {
     return "open"
@@ -90,6 +106,22 @@ fn writer_step(
     return "close"
   }
   "idle"
+}
+
+///|
+/// The retry limit is a uint32 option, with zero meaning unlimited.
+fn writer_retry(code : String, retries : Double, limit : Double) -> Bool {
+  (code == "EAGAIN" || code == "EBUSY") && (limit == 0 || retries < limit)
+}
+
+///|
+/// Pipes, terminals and descriptors closed by the owner cannot be synced.
+/// Other failures still need to reach flush callbacks.
+fn writer_flush_error(code : String) -> Bool {
+  match code {
+    "EBADF" | "EINVAL" | "ENOTSUP" | "EOPNOTSUPP" | "EROFS" => false
+    _ => true
+  }
 }
 
 ///|
@@ -127,13 +159,16 @@ fn written_prefix(text : String, count : Int32) -> Int32 {
 extern "js" fn bind_writer(
   create : (Int32, Int32, Int32) -> WriterQueue,
   offer : (WriterQueue, WritePart, Int32, Int32) -> Bool,
+  restore : (WriterQueue, WritePart, Int32) -> Unit,
   take : (WriterQueue) -> FixedArray[WritePart],
   length : (WriterQueue) -> Int32,
   next : (WriterQueue, Bool, Bool, Bool, Bool, Bool) -> String,
   prefix : (String, Int32) -> Int32,
+  retry : (String, Double, Double) -> Bool,
+  flush_error : (String) -> Bool,
 ) -> Unit =
-  #| (create, offer, take, length, next, prefix) => {
-  #|   globalThis.__nodeMbt.fsWriterCore = { create, offer, take, length, next, prefix };
+  #| (create, offer, restore, take, length, next, prefix, retry, flushError) => {
+  #|   globalThis.__nodeMbt.fsWriterCore = { create, offer, restore, take, length, next, prefix, retry, flushError };
   #| }
 
 ///|
@@ -141,11 +176,14 @@ fn install_writer() -> Unit {
   bind_writer(
     WriterQueue::new,
     WriterQueue::offer,
+    WriterQueue::restore,
     WriterQueue::take,
     q => q.length,
     (q, busy, destroyed, reopen, flush, ending) => {
       writer_step(q.length, q.minimum, busy, destroyed, reopen, flush, ending)
     },
     written_prefix,
+    writer_retry,
+    writer_flush_error,
   )
 }

@@ -23,6 +23,19 @@ OFFICIAL = (
     "test-stream-event-names.js",
     "test-stream-events-prepend.js",
     "test-stream-readable-dispose.js",
+    "test-stream-readable-async-iter-half-open-duplex.js",
+    "test-stream-readable-hwm-0-async.js",
+    "test-stream-readable-object-multi-push-async.js",
+    "test-stream-writable-final-async.js",
+    "test-stream-pipeline-async-iterator.js",
+    "test-stream3-pipeline-async-iterator.js",
+    "test-webstreams-abort-controller.js",
+    "test-webstreams-compose.js",
+    "test-webstreams-duplex-fromweb-writev-unhandled-rejection.js",
+    "test-webstreams-finished.js",
+    "test-webstreams-queue-wraparound.js",
+    "test-webstreams-pipeto-writer-released-race.js",
+    "test-webstreams-writer-closed-abort-pending.js",
     "test-timers-dispose.js",
     "test-readline-carriage-return-between-chunks.js",
     "test-readline-input-onerror.js",
@@ -32,6 +45,8 @@ OFFICIAL = (
     "test-readline-set-raw-mode.js",
     "test-readline-undefined-columns.js",
     "test-async-local-storage-bind.js",
+    "test-async-local-storage-contexts.js",
+    "test-async-local-storage-deep-stack.js",
     "test-async-local-storage-enter-with.js",
     "test-async-local-storage-exit-does-not-leak.js",
     "test-async-local-storage-isolation.js",
@@ -81,10 +96,28 @@ def run(cmd, cwd, *, official=False, stdin=""):
     }
 
 
+def fixture_run(executable, fixture, official, stdin):
+    # Use a fresh scratch directory for each process. Capture persistent
+    # effects in addition to the event ordering printed by the test.
+    with tempfile.TemporaryDirectory(prefix="node-mbt-stream-") as work:
+        result = run([executable, fixture], work, official=official, stdin=stdin)
+        files = {}
+        for path in sorted(Path(work).rglob("*")):
+            name = path.relative_to(work).as_posix()
+            if path.is_symlink():
+                files[name] = {"type": "symlink"}
+            elif path.is_file():
+                files[name] = {"type": "file", "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+            else:
+                files[name] = {"type": "directory" if path.is_dir() else "other"}
+        result["files"] = files
+        return result
+
+
 def comparison(result):
     # Keep the original bytes as text in the report. PIDs change on every run.
     stderr = re.sub(r"(?m)^\(node:\d+\)(?= \[)", "(node:<pid>)", result["stderr"])
-    return result["code"], result["stdout"], stderr
+    return result["code"], result["stdout"], stderr, result["files"]
 
 
 def helper_failed(stderr):
@@ -132,11 +165,12 @@ def main():
             parser.error(f"Missing test {fixture}")
         data = fixture.with_suffix(".stdin")
         stdin = data.read_bytes().decode() if data.is_file() else ""
-        with tempfile.TemporaryDirectory(prefix="node-mbt-stream-") as work:
-            expected = run([node, fixture], work, official=official, stdin=stdin)
-            actual = run([runtime, fixture], work, official=official, stdin=stdin)
+        expected = fixture_run(node, fixture, official, stdin)
+        actual = fixture_run(runtime, fixture, official, stdin)
         if expected["status"] != "PASS":
             status = "REFERENCE_FAIL"
+        elif official and "1..0 # Skipped:" in expected["stdout"]:
+            status = "REFERENCE_SKIP"
         elif official and actual["status"] == "FAIL" and helper_failed(actual["stderr"]):
             status = "HELPER_FAIL"
         elif actual["status"] != "PASS":
@@ -150,13 +184,17 @@ def main():
                                 "stdin": stdin,
                                 "sha256": hashlib.sha256(fixture.read_bytes()).hexdigest(),
                                 "reference": expected, "runtime": actual})
-        print(f"{status:14} {fixture.name}")
+        print(f"{status:14} {fixture.name}", flush=True)
         if status != "PASS":
             print("reference", expected)
             print("runtime  ", actual)
+    report["runtime_sha256_after"] = hashlib.sha256(runtime.read_bytes()).hexdigest()
+    changed = report["runtime_sha256"] != report["runtime_sha256_after"]
+    if changed:
+        print("RUNTIME_CHANGED: rerun against a single build", file=sys.stderr)
     if args.output:
         args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
-    return int(any(t["status"] != "PASS" for t in report["tests"]))
+    return int(changed or any(t["status"] != "PASS" for t in report["tests"]))
 
 
 if __name__ == "__main__":

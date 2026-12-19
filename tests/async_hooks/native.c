@@ -111,6 +111,25 @@ int main(void) {
             if (JS_IsJobPending(rt)) return 11;
         }
         if (evaluate(ctx, "const dead=new Promise(()=>{});dead.then(()=>asyncFrame());")) return 5;
+        // VM contexts use the same job queue. A job can outlive the
+        // external reference to the originating context.
+        JSContext *realm = JS_NewContext(rt);
+        JSValue secondary = JS_GetGlobalObject(realm);
+        if (nm_install_async_hooks(realm, secondary) < 0) return 12;
+        JS_FreeValue(realm, secondary);
+        if (evaluate(realm,
+            "if(asyncFrame().v!=='release')throw Error('missing parent frame');"
+            "{using resource={id:7};}"
+            "asyncFrame({v:'other realm'});"
+            "Promise.resolve().then(()=>asyncFrame().v);")) return 13;
+        JS_FreeContext(realm);
+        if (evaluate(ctx,
+            "if(asyncFrame().v!=='other realm'||closed.at(-1)!==7)throw Error('lost child frame');")) return 14;
+        if (trial % 2 == 0) {
+            while (JS_IsJobPending(rt)) {
+                if (JS_ExecutePendingJob(rt, NULL) < 0) return 15;
+            }
+        }
         JS_RunGC(rt);
         JS_FreeContext(ctx);
         JS_FreeRuntime(rt);

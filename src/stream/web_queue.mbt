@@ -16,6 +16,49 @@ fn WebQueue::put(self : WebQueue, value : Value, cost : Double) -> Unit {
 }
 
 ///|
+/// BYOB reads expose only complete elements. If a request cannot reach its
+/// minimum yet, consume all available bytes and let the producer fill the tail.
+/// Once the minimum is reachable leave any unaligned bytes for the next read.
+fn WebQueue::byte_count(
+  self : WebQueue,
+  capacity : Int32,
+  filled : Int32,
+  minimum : Int32,
+  unit : Int32,
+) -> Int32 {
+  let room = capacity - filled
+  let available = if self.weight >= room.to_double() {
+    room
+  } else {
+    self.weight.to_int()
+  }
+  let total = filled + available
+  if total < minimum {
+    available
+  } else {
+    available - total % unit
+  }
+}
+
+///|
+/// A producer can write a partial element directly into an outstanding view.
+/// Preserve those bytes before returning ownership of its buffer to the reader.
+fn WebQueue::return_tail(
+  self : WebQueue,
+  view : Value,
+  filled : Int32,
+  unit : Int32,
+) -> Int32 {
+  let tail = filled % unit
+  if tail > 0 {
+    self.chunks.push_front(slice(view, filled - tail, filled))
+    self.costs.push_front(tail.to_double())
+    self.weight += tail.to_double()
+  }
+  filled - tail
+}
+
+///|
 fn WebQueue::take(self : WebQueue, limit : Int32) -> Value {
   if self.chunks.is_empty() {
     return empty_read()
@@ -48,8 +91,11 @@ extern "js" fn web_methods(
   put : (Value, Double) -> Unit,
   take : (Int32) -> Value,
   clear : () -> Unit,
+  byte_count : (Int32, Int32, Int32, Int32) -> Int32,
+  return_tail : (Value, Int32, Int32) -> Int32,
 ) -> Value =
-  #| (desired, count, put, take, clear) => ({ desired, count, put, take, clear })
+  #| (desired, count, put, take, clear, byteCount, returnTail) =>
+  #|   ({ desired, count, put, take, clear, byteCount, returnTail })
 
 ///|
 fn web_queue(high : Double) -> Value {
@@ -65,6 +111,10 @@ fn web_queue(high : Double) -> Value {
     (chunk, size) => state.put(chunk, size),
     limit => state.take(limit),
     () => state.clear(),
+    (capacity, filled, minimum, unit) => {
+      state.byte_count(capacity, filled, minimum, unit)
+    },
+    (view, filled, unit) => state.return_tail(view, filled, unit),
   )
 }
 

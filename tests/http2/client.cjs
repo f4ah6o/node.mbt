@@ -4,6 +4,9 @@ const fs = require('node:fs');
 
 function run(authority, options) {
   const client = http2.connect(authority, options);
+  const extensions = [];
+  client.on('origin', names => extensions.push(['origin', names, names.every(name => client.originSet.includes(name))]));
+  client.on('altsvc', (alt, origin, id) => extensions.push(['altsvc', alt, origin, id]));
   const watchdog = setTimeout(() => { throw new Error('HTTP/2 client stalled'); }, 4000);
   client.on('close', () => { clearTimeout(watchdog); console.log('CLIENT_DONE'); });
   function request(method, path, body) {
@@ -40,7 +43,7 @@ function run(authority, options) {
       request('HEAD', '/head'), request('GET', '/missing?x=1'),
     ]);
     records.push(await request('GET', '/stop'));
-    console.log(JSON.stringify([client.alpnProtocol, !!client.encrypted, records]));
+    console.log(JSON.stringify([client.alpnProtocol, !!client.encrypted, extensions, records]));
     client.close();
   });
   return client;

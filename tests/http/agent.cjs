@@ -47,7 +47,48 @@ async function queue(keepAlive, asynchronous) {
   console.log(JSON.stringify([keepAlive, asynchronous, rows, count]));
 }
 
+async function abortCompleted() {
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+  const controller = new AbortController();
+  const events = [];
+  let connections = 0;
+  agent.createConnection = options => {
+    ++connections;
+    const socket = new Duplex({
+      signal: options.signal,
+      read() {},
+      write(data, encoding, cb) {
+        cb();
+        setImmediate(() => socket.push(Buffer.from(
+          'HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: keep-alive\r\n\r\nx')));
+      },
+    });
+    socket.setKeepAlive = socket.setTimeout = socket.ref = socket.unref = () => socket;
+    return socket;
+  };
+  function get(signal) {
+    return new Promise((resolve, reject) => {
+      const req = http.get({ agent, host: 'local.test', signal }, resolve);
+      req.on('error', reject);
+      req.on('error', err => events.push(['request-error', err.code]));
+    });
+  }
+  const response = await get(controller.signal);
+  response.on('error', err => events.push(['response-error', err.code]));
+  for await (const chunk of response) {
+    events.push([response.complete, response.req.writableFinished, chunk.toString()]);
+    controller.abort();
+    break;
+  }
+  const second = await get();
+  for await (const chunk of second) events.push([second.complete, chunk.toString()]);
+  await new Promise(resolve => setImmediate(resolve));
+  agent.destroy();
+  console.log(JSON.stringify({ connections, events }));
+}
+
 module.exports = async function run() {
+  await abortCompleted();
   for (const keepAlive of [false, true]) {
     for (const asynchronous of [false, true]) await queue(keepAlive, asynchronous);
   }
