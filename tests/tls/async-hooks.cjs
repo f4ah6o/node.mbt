@@ -77,7 +77,10 @@ async function main() {
   console.log('handles', JSON.stringify(resources.map(({ owner, valid, destroyed }) =>
     [owner.constructor.name, valid, destroyed])))
   console.log('events', JSON.stringify(events.sort()))
-  if (resources.length !== 2 || resources.some(item => item.destroyed !== 1)) {
+  // Keep strong references in resources until after this check. TLSWrap is
+  // a JS owner collected separately from the already-closed TLS session.
+  if (resources.length !== 2 || resources.some(item => item.destroyed !== 0) ||
+      !server.destroyed || !client.destroyed || server._handle || client._handle) {
     throw new Error('TLS handle lifetime mismatch')
   }
   complete = true

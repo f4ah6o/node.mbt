@@ -109,7 +109,7 @@ test: all
 .PHONY: browser
 browser: build/node-mbt.browser.js
 
-build/node-mbt.browser.js: build/runtime.js scripts/browser.py lib/browser.js lib/buffer.js lib/events.js lib/path.js lib/options.js lib/hooks.js lib/loader.js
+build/node-mbt.browser.js: build/runtime.js scripts/browser.py lib/browser.js lib/browser_fs.js lib/buffer.js lib/events.js lib/path.js lib/options.js lib/hooks.js lib/loader.js
 	python3 scripts/browser.py
 
 .PHONY: test-core test-js test-apps upstream-deps test-upstream

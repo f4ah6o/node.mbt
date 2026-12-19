@@ -11,7 +11,6 @@ priv struct ReadQueue {
 ///|
 priv struct WriteQueue {
   chunks : @deque.Deque[Value]
-  high : Int32
   mut length : Int32
   mut active : Int32
   mut writing : Bool
@@ -142,8 +141,8 @@ fn WriteQueue::put(self : WriteQueue, entry : Value) -> Unit {
 ///|
 /// Include pending *and* active bytes until the underlying write completes.
 /// Synchronous completion before write() returns must not cause a false drain.
-fn WriteQueue::accept(self : WriteQueue) -> Bool {
-  if self.length == 0 || self.length < self.high {
+fn WriteQueue::accept(self : WriteQueue, high : Int32) -> Bool {
+  if self.length == 0 || self.length < high {
     true
   } else {
     self.need_drain = true
@@ -231,7 +230,7 @@ extern "js" fn write_methods(
   need_drain : () -> Bool,
   contents : () -> FixedArray[Value],
   put : (Value) -> Unit,
-  accept : () -> Bool,
+  accept : (Int32) -> Bool,
   begin : (Bool) -> FixedArray[Value],
   complete : () -> Unit,
   drain : () -> Bool,
@@ -241,9 +240,8 @@ extern "js" fn write_methods(
   #|   ({ length, queued, writing, needDrain, contents, put, accept, begin, complete, drain, cancel })
 
 ///|
-fn write_queue(high : Int32) -> Value {
+fn write_queue() -> Value {
   let queue : WriteQueue = {
-    high,
     length: 0,
     chunks: @deque.Deque([]),
     active: 0,
@@ -257,7 +255,7 @@ fn write_queue(high : Int32) -> Value {
     () => queue.need_drain,
     () => snapshot(queue.chunks),
     entry => queue.put(entry),
-    () => queue.accept(),
+    high => queue.accept(high),
     vector => queue.begin(vector),
     () => queue.complete(),
     () => queue.drain(),
@@ -268,7 +266,7 @@ fn write_queue(high : Int32) -> Value {
 ///|
 extern "js" fn bind_streams(
   read_queue : (Bool, Int32) -> Value,
-  write_queue : (Int32) -> Value,
+  write_queue : () -> Value,
 ) -> Unit =
   #| (readQueue, writeQueue) => {
   #|   globalThis.__nodeMbt.streamCore = { readQueue, writeQueue };

@@ -24,6 +24,8 @@ CASES = {
     "keys": ["keys.cjs"],
     "web-keys": ["web-keys.cjs"],
     "names": ["names.cjs"],
+    "async-12": ["async-hooks.cjs", "TLSv1.2"],
+    "async-13": ["async-hooks.cjs", "TLSv1.3"],
     "memory": ["memory.cjs"],
     "memory-sni": ["memory.cjs", "sni"],
     "memory-key": ["memory.cjs", "key"],

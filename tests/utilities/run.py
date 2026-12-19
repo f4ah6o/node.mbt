@@ -26,6 +26,10 @@ CLI_FLAGS = {
     "test-source-map-api.js": ("--enable-source-maps",),
     "test-source-map-invalid-url.js": ("--enable-source-maps",),
     "test-whatwg-url-custom-properties.js": ("--expose-internals",),
+    "test-runner-source-maps-invalid-json.js": ("--enable-source-maps",),
+    "mock-nm.js": ("--experimental-test-module-mocks",),
+    "mock-nm-dual-pkg.js": ("--experimental-test-module-mocks",),
+    "test-mock-module.ts": ("--experimental-test-module-mocks",),
     "source-maps.mjs": ("--enable-source-maps",),
     "mock-modules.cjs": ("--experimental-test-module-mocks",),
     "test-runner-module-mocking.js": ("--experimental-test-module-mocks", "--experimental-require-module"),
@@ -50,6 +54,10 @@ CLI_FLAGS = {
                       "--test-name-pattern=^solo$", "--test-skip-pattern=^omitted$"),
 }
 IPC_OFFICIAL = (
+    "test-error-prepare-stack-trace",
+    "test-runner-mock-dual-package",
+    "test-runner-expect-error",
+    "test-runner-expect-error-but-pass",
     "test-runner-module-mocking",
     "test-util-getcallsites",
     "test-util-getcallsites-sourcemap",
@@ -139,6 +147,7 @@ OFFICIAL = (
     "test-runner-no-isolation-load-error",
     "test-runner-option-validation",
     "test-runner-option-precedence",
+    "test-runner-source-maps-invalid-json",
     "test-runner-subtest-after-hook",
     "test-runner-test-filepath",
     "test-runner-test-fullname",
@@ -357,6 +366,9 @@ def main():
         directory = args.official.resolve() / "test" / "parallel"
         tests.extend(("official", directory / (name if name.endswith(".mjs") else name + ".js"))
                      for name in OFFICIAL + (IPC_OFFICIAL if args.ipc else ()))
+        tests.extend(("official-fixtures", directory.parent / "fixtures" / name) for name in (
+            "test-runner/mock-nm.js", "test-runner/mock-nm-dual-pkg.js",
+            "typescript/ts/test-mock-module.ts", "typescript/ts/test-union-types.ts"))
     if args.vectors:
         fixtures = args.vectors.resolve() / "test" / "fixtures" / "wpt"
         tests.extend(("url-inputs", fixtures / "url" / "resources" / name) for name in VECTORS)
@@ -380,7 +392,7 @@ def main():
                 vector_driver = "pattern-vectors.cjs" if path.name == "urlpatterntestdata.json" else "url-vectors.cjs"
                 argv = ([HERE / vector_driver, path] if kind == "url-inputs" else
                         [*CLI_FLAGS.get(path.name, ()), path])
-                timeout = 90 if args.ipc and kind == "official" else 15
+                timeout = 90 if (args.ipc and kind == "official" or path.suffix == ".ts") else 15
                 ref = run(node, argv, cwd, timeout)
                 result = run(runtime, argv, cwd, timeout)
                 expected_exit = EXPECTED_EXIT.get(path.name, 0) if kind == "differential" else 0
@@ -404,7 +416,7 @@ def main():
             print(record["status"], "utilities/" + path.name)
     if args.out:
         summary = {kind: dict(Counter(row["status"] for row in results if row["kind"] == kind))
-                   for kind in ("differential", "official", "url-inputs")}
+                   for kind in ("differential", "official", "official-fixtures", "url-inputs")}
         data = dict(node=version, engine=engine, binary_sha256=hashlib.sha256(runtime.read_bytes()).hexdigest(),
                     summary=summary, results=results)
         args.out.parent.mkdir(parents=True, exist_ok=True)

@@ -65,7 +65,6 @@ test "object mode measures entries regardless of string length" {
 test "backpressure includes an active write, then drains once" {
   let q : WriteQueue = {
     chunks: @deque.Deque([]),
-    high: 4,
     length: 0,
     active: 0,
     writing: false,
@@ -73,9 +72,10 @@ test "backpressure includes an active write, then drains once" {
   }
   q.put(text_value("ab"))
   assert_eq(q.begin(false).length(), 1)
-  assert_true(q.accept())
+  assert_true(q.accept(4))
   q.put(text_value("cd"))
-  assert_false(q.accept())
+  assert_true(q.accept(8))
+  assert_false(q.accept(4))
   assert_true(q.begin(true).is_empty())
   q.complete()
   assert_eq(q.length, 2)
