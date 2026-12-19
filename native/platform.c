@@ -1,6 +1,7 @@
 // Query OS values when requested. The JS adapter supplies the Node shape
 // and the MoonBit core interprets environment and option precedence.
 #include "host.h"
+#include <dlfcn.h>
 #include <errno.h>
 #include <limits.h>
 #include <link.h>
@@ -136,7 +137,7 @@ HOST(interfaces) {
         const unsigned char *hw = (const unsigned char *)data[i].phys_addr;
         snprintf(mac, sizeof(mac), "%02x:%02x:%02x:%02x:%02x:%02x",
                  hw[0], hw[1], hw[2], hw[3], hw[4], hw[5]);
-        const uint8_t *bits = ipv6 ? data[i].netmask.netmask6.sin6_addr.s6_addr :
+        const uint8_t *bits = ipv6 ? data[i].netmask.netmask6.sin_addr.s_addr :
                               (const uint8_t *)&data[i].netmask.netmask4.sin_addr;
         int prefix = 0;
         for (int j = 0; j < (ipv6 ? 16 : 4); ++j) prefix += __builtin_popcount(bits[j]);
@@ -148,7 +149,7 @@ HOST(interfaces) {
         TEXT(item, "family", ipv6 ? "IPv6" : "IPv4");
         PUT(item, "internal", JS_NewBool(ctx, data[i].is_internal));
         NUM(item, "prefix", prefix);
-        if (ipv6) NUM(item, "scopeid", data[i].address.address6.sin6_scope_id);
+        if (ipv6) NUM(item, "scopeid", data[i].address.address6.sin_scope_id);
         JS_SetPropertyUint32(ctx, array, i, item);
     }
     uv_free_interface_addresses(data, count);
@@ -163,7 +164,11 @@ HOST(sys_number) {
     case 1: return JS_NewInt64(ctx, uv_get_free_memory());
     case 2: return JS_NewUint32(ctx, uv_available_parallelism());
     case 3: return JS_NewInt64(ctx, uv_get_constrained_memory());
-    case 4: return JS_NewInt64(ctx, uv_get_available_memory());
+    case 4: {
+        typedef uint64_t (*avail_fn)(void);
+        avail_fn fn = (avail_fn)dlsym(RTLD_DEFAULT, "uv_get_available_memory");
+        return JS_NewInt64(ctx, fn ? fn() : uv_get_free_memory());
+    }
     case 5: return JS_NewUint32(ctx, getuid());
     case 6: return JS_NewUint32(ctx, getgid());
     case 7: return JS_NewUint32(ctx, geteuid());

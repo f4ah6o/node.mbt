@@ -24,7 +24,9 @@ typedef struct {
     gz_header header;
     BrotliEncoderState *br_enc;
     BrotliDecoderState *br_dec;
+#ifdef BROTLI_SHARED_DICTIONARY_RAW
     BrotliEncoderPreparedDictionary *br_dict;
+#endif
     ZSTD_CCtx *zs_enc;
     ZSTD_DCtx *zs_dec;
     int64_t pledged;
@@ -62,7 +64,9 @@ static void release_codec(Codec *codec) {
     }
     if (codec->br_enc) BrotliEncoderDestroyInstance(codec->br_enc);
     if (codec->br_dec) BrotliDecoderDestroyInstance(codec->br_dec);
+#ifdef BROTLI_SHARED_DICTIONARY_RAW
     if (codec->br_dict) BrotliEncoderDestroyPreparedDictionary(codec->br_dict);
+#endif
     if (codec->zs_enc) ZSTD_freeCCtx(codec->zs_enc);
     if (codec->zs_dec) ZSTD_freeDCtx(codec->zs_dec);
     free(codec->dict);
@@ -171,6 +175,7 @@ static int set_parameter(Codec *c, int key, int value) {
 
 static int attach_dictionary(Codec *c) {
     if (!c->dict_size) return 1;
+#ifdef BROTLI_SHARED_DICTIONARY_RAW
     if (c->br_enc) {
         c->br_dict = BrotliEncoderPrepareDictionary(BROTLI_SHARED_DICTIONARY_RAW,
             c->dict_size, c->dict, BROTLI_MAX_QUALITY, NULL, NULL, NULL);
@@ -179,6 +184,9 @@ static int attach_dictionary(Codec *c) {
     if (c->br_dec)
         return BrotliDecoderAttachDictionary(c->br_dec, BROTLI_SHARED_DICTIONARY_RAW,
                                              c->dict_size, c->dict);
+#else
+    if (c->br_enc || c->br_dec) return 0;
+#endif
     if (c->zs_enc)
         return !ZSTD_isError(ZSTD_CCtx_loadDictionary(c->zs_enc, c->dict, c->dict_size));
     if (c->zs_dec)
