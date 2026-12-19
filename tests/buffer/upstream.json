@@ -37,11 +37,13 @@
     "parallel/test-buffer-readfloat.js": "f24f29a9dfd8cbe2b7a99fb8d7c4cef3a263a94e1d9915b7996adc8bf4f8f4d0",
     "parallel/test-buffer-readint.js": "7fbff2708f18c20c2c2d36079c1de183a4922d67093de93eb7364b42c272fcc7",
     "parallel/test-buffer-readuint.js": "a9685e68642a72179368a4fd5cb68710f7dbd07ac79fab840b44732b384cfcce",
+    "parallel/test-buffer-resizable.js": "cbaa832e342240e07141310497ac54ca56de160a5564bd4ced12a2d8736cb0fa",
     "parallel/test-buffer-safe-unsafe.js": "5828f89598933c00749aaec642d4e665cdfc62e0691c5132092e1556d0a41041",
     "parallel/test-buffer-set-inspect-max-bytes.js": "dd1ef5f27d006b762055a9b31bdbeafc196a3c418b513af4cfe9ede6587acf43",
     "parallel/test-buffer-sharedarraybuffer.js": "9874086ba50be8c0d8c39443dc493539e9bd1c5ed5309c4592d6949cc79f96c2",
     "parallel/test-buffer-slice.js": "1d7c81a13b38701952a8dd5b287b556fbb9d9195ace7e636809533ab6718a504",
     "parallel/test-buffer-slow.js": "c29fed8cd6a805f914ac17f6a46c25a96af06b09be1fd093df0887582f5b3d8d",
+    "parallel/test-buffer-stringlength.js": "2628f99dda805c2769639023bc4e9fd3b7bc78cb6d21245744db1fb2dd0e67ec",
     "parallel/test-buffer-swap.js": "001f9d52b583f6c1359999b1359bfb979f804c7237f114a11825a619bada7991",
     "parallel/test-buffer-tojson.js": "8f8bd78041033e87ed0196b0cf7d3c8574bebdbff012eabed6a6711f59bc39f0",
     "parallel/test-buffer-tostring-range.js": "84de95ad801e0b43b4a6da69e61bae784e13e0d224d9f8b5a87be82ab7b70988",
@@ -52,6 +54,7 @@
     "parallel/test-buffer-writefloat.js": "3ff692c3f94e677239f3895b0ed3cd52ac31aa5da38ea99072124d7aa7a1600f",
     "parallel/test-buffer-writeint.js": "19c093d8d0413530589a26330f69239931d05f8ccded10611fb0ea32da57552b",
     "parallel/test-buffer-writeuint.js": "5e41385df103a0781e133340833cc3676ed8029c653cb66bb9fbbed577042227",
+    "parallel/test-buffer-zero-fill-cli.js": "8e600a17b1514c185e8aae943c70ed895d0a88ca60b777dad4c45298bbc2dfbe",
     "parallel/test-buffer-zero-fill-reset.js": "83027c3412c6e28c47eb52deb6625031d83afa45c16b260903a39f64067beecd",
     "parallel/test-buffer-zero-fill.js": "08ead41efb33f15f08cad78988bb96d78f0ba537bb7603573aaf46b2b692cd5b",
     "parallel/test-string-decoder-end.js": "7c7a2001863059594d112a8450e3808e891f6c8e06d0f62e57920411545a8cb9",
@@ -73,6 +76,12 @@
   "flags": {
     "parallel/test-blob-createobjecturl.js": [
       "--no-warnings"
+    ],
+    "parallel/test-buffer-resizable.js": [
+      "--no-warnings"
+    ],
+    "parallel/test-buffer-zero-fill-cli.js": [
+      "--zero-fill-buffers"
     ]
   }
 }

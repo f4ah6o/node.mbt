@@ -59,7 +59,7 @@ def main():
     lock = APPS / "package-lock.json"
     packages = json.loads(lock.read_text())["packages"]
     used = {}
-    for name in ("jest-worker", "iconv-lite", "pino", "thread-stream", "eslint", "prettier"):
+    for name in ("jest-worker", "iconv-lite", "workerpool", "pino", "thread-stream", "eslint", "prettier"):
         file = modules / name / "package.json"
         if not file.is_file():
             parser.error(f"missing {name}. Run npm ci --ignore-scripts in tests/apps")
@@ -78,6 +78,7 @@ def main():
     sources = {f"{key}.mjs": f'let {key}="日本語";console.log({key});\n' for key in "abc"}
     for case in (
         Case("jest-worker", "parallel", ("jest-worker.cjs",), files=("jest-worker.cjs", "job.cjs")),
+        Case("workerpool", "transfer", ("workerpool.cjs",), files=("workerpool.cjs", "workerpool-job.cjs")),
         Case("pino", "file", ("pino.cjs",), files=("pino.cjs",)),
         Case("pino", "multistream", ("pino.cjs", "--multi"), files=("pino.cjs",)),
         Case("eslint", "parallel", (modules / "eslint/bin/eslint.js", "--concurrency", "2",

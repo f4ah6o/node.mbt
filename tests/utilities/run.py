@@ -18,7 +18,8 @@ CASES = ("util", "args", "assert", "query", "url", "search", "fileurl", "legacy"
          "transfer-signal", "weak-ref", "run-outcomes", "selection", "diagnostics", "filtering",
          "root-cleanup", "iterators", "tags", "tag-events", "log-events", "global-hooks", "queue-order",
          "array-order", "plan-order", "stack-owners", "report-factory", "report-compose", "source-maps",
-         "readonly", "mock-modules", "inspect-width", "generated", "engine-errors", "url-context")
+         "readonly", "mock-modules", "inspect-width", "generated", "engine-errors", "url-context",
+         "callables", "internal")
 EXPECTED_EXIT = {"invalid-focus.cjs": 1}
 CLI_FLAGS = {
     "weak-ref.cjs": ("--expose-gc",),
@@ -28,6 +29,9 @@ CLI_FLAGS = {
     "test-whatwg-url-custom-properties.js": ("--expose-internals",),
     "test-runner-source-maps-invalid-json.js": ("--enable-source-maps",),
     "mock-nm.js": ("--experimental-test-module-mocks",),
+    "internal.cjs": ("--expose-internals", "--no-warnings"),
+    "test-util-sleep.js": ("--expose-internals",),
+    "test-util-emit-experimental-warning.js": ("--expose-internals",),
     "mock-nm-dual-pkg.js": ("--experimental-test-module-mocks",),
     "test-mock-module.ts": ("--experimental-test-module-mocks",),
     "source-maps.mjs": ("--enable-source-maps",),
@@ -96,6 +100,9 @@ OFFICIAL = (
     "test-util-deprecate",
     "test-util-deprecate-invalid-code",
     "test-util-inspect-getters-accessing-this",
+    "test-util-inspect-long-running",
+    "test-util-sleep",
+    "test-util-emit-experimental-warning",
     "test-util-inspect-regexp",
     "test-util-inspect-url",
     "test-util-primordial-monkeypatching",

@@ -17,6 +17,7 @@ extern "js" fn expose(
   write : (String, FixedArray[Byte], String) -> Int32,
   read : (Bytes, String) -> String,
   utf8_into : (String, FixedArray[Byte]) -> Pair,
+  utf8_length : (Bytes) -> Int32,
   valid_utf8 : (Bytes) -> Bool,
   web_encoding : (String) -> String,
   web_read : (Bytes, String, Bool, Bool) -> Pair,
@@ -31,10 +32,10 @@ extern "js" fn expose(
   write_int : (FixedArray[Byte], Int32, Int32, Bool, Double) -> Int32,
   aligned_offset : (Int32, Int32, Int32) -> Int32,
 ) -> Unit =
-  #| (encoding, byteLength, write, read, utf8Into, validUtf8, webEncoding, webRead,
+  #| (encoding, byteLength, write, read, utf8Into, utf8Length, validUtf8, webEncoding, webRead,
   #|  webCodec, webIndex, singleRead, trailing, compare, find, swap, readInt, writeInt, alignedOffset) => {
   #|   globalThis.__nodeMbt.bytes = { encoding, byteLength, write, read,
-  #|     utf8Into, validUtf8, webEncoding, webRead, webCodec, webIndex, singleRead,
+  #|     utf8Into, utf8Length, validUtf8, webEncoding, webRead, webCodec, webIndex, singleRead,
   #|     trailing, compare, find, swap, readInt, writeInt, alignedOffset };
   #| }
 
@@ -49,6 +50,7 @@ pub fn install() -> Unit {
       let (read, written) = utf8_into(text, output)
       pair(read, written)
     },
+    utf8_length,
     data => utf8_read(data, false, true, render=false).1 == 0,
     web_encoding,
     (bytes, enc, stream, fatal) => {

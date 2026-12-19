@@ -471,6 +471,7 @@ static int bindings(JSContext *ctx, JSValueConst host) {
     JS_SetPropertyStr(ctx, host, "ppid", JS_NewInt32(ctx, getppid()));
     setstr(ctx, host, "uvVersion", uv_version_string());
     if (nm_install_fs(ctx, host) < 0) return -1;
+    if (nm_install_js_stream(ctx, host) < 0) return -1;
     if (nm_install_net(ctx, host) < 0) return -1;
     return 0;
 }

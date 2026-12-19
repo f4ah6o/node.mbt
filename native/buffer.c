@@ -148,6 +148,22 @@ static JSValue from_unicode(JSContext *ctx, const UChar *units, int32_t count) {
     return result;
 }
 
+// The caller replaces lone surrogates before handing the string to QuickJS.
+// JS_ToCStringLen preserves embedded NULs. Copy the result into an ordinary,
+// transferable ArrayBuffer that owns its data independently of the string.
+static JSValue encode_utf8(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 1 || !JS_IsString(argv[0]))
+        return JS_ThrowTypeError(ctx, "Expected a UTF-16 string");
+    size_t length;
+    const char *text = JS_ToCStringLen(ctx, &length, argv[0]);
+    if (!text) return JS_EXCEPTION;
+    JSValue result = argc > 1 && JS_ToBool(ctx, argv[1])
+        ? JS_NewFloat64(ctx, (double)length)
+        : JS_NewArrayBufferCopy(ctx, (const uint8_t *)text, length);
+    JS_FreeCString(ctx, text);
+    return result;
+}
+
 // StringDecoder keeps incomplete sequences in MoonBit/JS. Once a large
 // chunk is complete, use the same ICU replacement semantics in a single
 // native conversion and avoid one interpreted loop iteration per byte.
@@ -162,10 +178,18 @@ static JSValue utf8_chunk(JSContext *ctx, JSValueConst self, int argc, JSValueCo
         result = JS_ThrowRangeError(ctx, "Invalid UTF-8 byte range");
         goto done;
     }
-    UChar *units = js_malloc(ctx, length * sizeof(*units));
-    if (!units) goto done;
     UErrorCode err = U_ZERO_ERROR;
     int32_t written, replaced;
+    if (argc > 1 && JS_ToBool(ctx, argv[1])) {
+        u_strFromUTF8WithSub(NULL, 0, &written, (const char *)data + offset,
+                             (int32_t)length, 0xfffd, &replaced, &err);
+        result = U_SUCCESS(err) || err == U_BUFFER_OVERFLOW_ERROR
+            ? JS_NewInt32(ctx, written)
+            : JS_ThrowRangeError(ctx, "UTF-8 length calculation failed");
+        goto done;
+    }
+    UChar *units = js_malloc(ctx, length * sizeof(*units));
+    if (!units) goto done;
     u_strFromUTF8WithSub(units, (int32_t)length, &written, (const char *)data + offset,
                          (int32_t)length, 0xfffd, &replaced, &err);
     if (U_FAILURE(err)) result = JS_ThrowRangeError(ctx, "UTF-8 conversion failed");
@@ -299,6 +323,7 @@ int nm_install_buffer(JSContext *ctx, JSValueConst host) {
     if (nm_bind(ctx, host, "viewFlags", view_flags, 1) < 0 ||
         nm_bind(ctx, host, "protectBuffer", protect_pool, 1) < 0 ||
         nm_bind(ctx, host, "bufferAlignedOffset", aligned_offset, 2) < 0 ||
+        nm_bind(ctx, host, "encodeUtf8", encode_utf8, 2) < 0 ||
         nm_bind(ctx, host, "utf8Chunk", utf8_chunk, 1) < 0 ||
         nm_bind(ctx, host, "asciiOnly", ascii_only, 1) < 0 ||
         nm_bind(ctx, host, "decoderIndex", decoder_index, 1) < 0 ||

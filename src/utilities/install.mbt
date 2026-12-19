@@ -31,7 +31,7 @@ pub fn install() -> Unit {
     format_args, inspect_string, style_text, hex_color, deep_equal, scan_args,
   )
   install_codec()
-  bind_inspect(inspect_rows)
+  bind_inspect(inspect_rows, inspect_budget)
   bind_highlight(highlight_regexp)
   bind_expression(assertion_expression)
   bind_diff(emit_diff)

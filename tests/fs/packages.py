@@ -41,7 +41,7 @@ def main():
                      (modules, '@humanfs/node', '0.16.8'), (modules, '@humanfs/core', '0.19.2'),
                      (modules, '@humanwhocodes/retry', '0.4.3')])
         cases.extend([(extra/'glob.cjs', modules), (extra/'chokidar.mjs', modules),
-                      (extra/'humanfs.mjs', modules)])
+                      (extra/'humanfs.mjs', modules), (extra/'devwatch.mjs', modules)])
     if args.tooling or args.serve:
         pins.extend([(modules, 'tinyglobby', '0.2.17'), (modules, 'fdir', '6.5.0'),
                      (modules, 'picomatch', '4.0.7')])

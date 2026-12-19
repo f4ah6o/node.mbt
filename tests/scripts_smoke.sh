@@ -53,13 +53,25 @@ if test "${1:-}" = --discovery; then
   python3 tests/tls/apps.py --node "$node26" --runtime dist/node-mbt --out "$results/tls-apps.json" --app discovery
   exit $?
 fi
+if test "${1:-}" = --network-hooks; then
+  python3 tests/net/run.py --node "$node26" --runtime dist/node-mbt --out "$results/net.json" \
+    --only async-offline async-tcp async-udp || status=1
+  python3 tests/tls/run.py --node "$node26" --runtime dist/node-mbt --out "$results/tls.json" \
+    --only async-12 async-13 || status=1
+  exit "$status"
+fi
 if test "${1:-}" = --network; then
   python3 tests/net/run.py --node "$node26" --runtime dist/node-mbt --out "$results/net.json" || status=1
   python3 tests/tls/run.py --node "$node26" --runtime dist/node-mbt --out "$results/tls.json" || status=1
   exit "$status"
 fi
+browser_tests() {
+  local browser_options=()
+  if test -d tests/apps/node_modules; then browser_options=(--modules tests/apps/node_modules); fi
+  python3 tests/browser/run.py --node "$node26" --out "$results/browser.json" "${browser_options[@]}"
+}
 if test "${1:-}" = --browser; then
-  python3 tests/browser/run.py --node "$node26" --out "$results/browser.json"
+  browser_tests
   exit $?
 fi
 if test "${1:-}" = --process; then
@@ -179,7 +191,7 @@ fi
 modules=()
 if test -d tests/apps/node_modules; then modules=(--modules tests/apps/node_modules); fi
 if test -f build/node-mbt.browser.js; then
-  python3 tests/browser/run.py --node "$node26" --out "$results/browser.json" || status=1
+  browser_tests || status=1
 fi
 python3 tests/engine.py --out "$results/engine.json" || status=1
 python3 tests/compare.py --node "$node26" --out "$results/compare.json" || status=1

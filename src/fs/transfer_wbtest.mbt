@@ -377,3 +377,28 @@ test "zero-capacity probes and borrowed callback reads" {
   assert_eq(task.step(0, false, false), "probe")
   assert_eq(task.step(0, false, false), "done")
 }
+
+///|
+test "watchFile counts references across subscriptions and ignores stopped handles" {
+  let controls : Array[(Int32, Int32)] = []
+  let set = WatchSet::new(true, (id, action) => controls.push((id, action)))
+  set.attach("", 7)
+  let listeners = PollRefs::new(set)
+  listeners.subscribe(true)
+  listeners.hold(false)
+  assert_true(set.referenced)
+  listeners.hold(false)
+  listeners.hold(false)
+  assert_false(set.referenced)
+  listeners.hold(true)
+  listeners.hold(true)
+  listeners.hold(true)
+  listeners.subscribe(false)
+  assert_true(set.referenced)
+  listeners.hold(false)
+  assert_false(set.referenced)
+  assert_true(set.close())
+  listeners.hold(true)
+  listeners.subscribe(true)
+  assert_eq(controls, [(7, 0), (7, 1), (7, 0), (7, -1)])
+}

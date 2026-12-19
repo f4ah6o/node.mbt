@@ -14,7 +14,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-CASES = ("binary", "alignment", "numeric", "encoding", "decoder", "legacy", "errors", "blob", "clone")
+CASES = ("binary", "alignment", "numeric", "encoding", "large-text", "decoder", "legacy", "errors", "blob", "clone")
 # Small unmodified upstream tests. Keep these separate from the local cases.
 MANIFEST = json.loads(Path(__file__).with_name("upstream.json").read_text())
 OFFICIAL = {name.removeprefix("parallel/"): digest
@@ -49,7 +49,13 @@ def classify(reference, runtime):
     # Legacy Buffer() emits a deprecation warning tagged with the process ID.
     def warning_text(record):
         return re.sub(r"(?m)^\(node:\d+\) \[DEP0005\]", "(node:<pid>) [DEP0005]", record["stderr"])
-    if reference["stdout"] != runtime["stdout"] or warning_text(reference) != warning_text(runtime):
+    def test_text(record):
+        text = record["stdout"]
+        if re.search(r"(?m)^ℹ duration_ms [0-9.]+$", text):
+            text = re.sub(r"(?m)^(\s*✔ .+) \([0-9.]+ms\)$", r"\1 (<time>ms)", text)
+            text = re.sub(r"(?m)^ℹ duration_ms [0-9.]+$", "ℹ duration_ms <time>", text)
+        return text
+    if test_text(reference) != test_text(runtime) or warning_text(reference) != warning_text(runtime):
         return "DIFF"
     return "PASS"
 
@@ -105,7 +111,8 @@ def main():
             summary = {kind: dict(Counter(row["status"] for row in records if row["kind"] == kind))
                        for kind in ("differential", "official")}
             data = dict(node=version, engine=engine, binary_sha256=before, runtime_unchanged=unchanged,
-                        helpers=helpers, summary=summary, results=records)
+                        helpers=helpers, summary=summary, results=records,
+                        normalization="Only node:test pass and summary durations and the DEP0005 process ID.")
             args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return int(not unchanged or engine["exit"] != 0 or any(record["status"] != "PASS" for record in records))

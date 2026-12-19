@@ -5,7 +5,7 @@ const pair = require('./duplex.cjs');
 const watchdog = setTimeout(() => { throw new Error('early response stalled'); }, 4600);
 function once(source, event) { return new Promise(resolve => source.once(event, resolve)); }
 
-async function check(compatibility, deferred) {
+async function check(compatibility, deferred, size = 262144) {
   const [a, b] = pair();
   const server = http2.createServer();
   const sent = [], received = [];
@@ -25,7 +25,7 @@ async function check(compatibility, deferred) {
     });
   }
   server.emit('connection', a);
-  const client = http2.connect('http://127.0.0.1', { createConnection: () => b });
+  const client = http2.connect('http://127.0.0.1', { createConnection: () => b, maxSessionMemory: 1 });
   const req = client.request({ ':method': 'POST', ':path': '/upload' });
   const chunks = [];
   req.on('response', headers => received.push(['response', headers[':status']]));
@@ -37,7 +37,7 @@ async function check(compatibility, deferred) {
   const closed = once(req, 'close');
   // More than the initial receive window. The server deliberately returns
   // its final response without consuming any of the request body.
-  req.end(Buffer.alloc(262144, 1), err => received.push(['callback', err?.code]));
+  req.end(Buffer.alloc(size, 1), err => received.push(['callback', err?.code]));
   await closed;
   const next = client.request({ ':path': '/next' });
   const body = [];
@@ -45,13 +45,16 @@ async function check(compatibility, deferred) {
   await once(next, 'close');
   if (Buffer.concat(body).toString() !== 'ready') throw new Error('connection did not survive');
   await new Promise(resolve => client.close(resolve));
-  console.log(JSON.stringify([compatibility, deferred, sent, received, next.id]));
+  console.log(JSON.stringify([compatibility, deferred, size, sent, received, next.id]));
 }
 
 async function main() {
   for (const compatibility of [false, true]) {
     for (const deferred of [false, true]) await check(compatibility, deferred);
   }
+  // An upload larger than the client session budget must still accept
+  // the response on its own stream.
+  await check(false, false, 1265432);
   clearTimeout(watchdog);
   console.log('closed');
 }

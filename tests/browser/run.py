@@ -75,11 +75,45 @@ emitter.emit('byte',b[1])
 process.nextTick(()=>console.log(out.join('-'),b.toString(),b.toString('hex')))
 """)
     yield "events-buffer-tick", sample, [], 0
+    (cwd / 'data/sub').mkdir(parents=True)
+    (cwd / 'data/sub/values.json').write_text('{"value":42}')
+    (cwd / 'data/文.txt').write_text('virtual 🌱')
+    shutil.copyfile(HERE / "fixtures/files.cjs", cwd / "files.cjs")
+    yield "async/files", cwd / "files.cjs", [], 0
     package = cwd / "node_modules/semver"
     shutil.copytree(semver, package)
     for case in APP["cases"](package, cwd / "node_modules"):
         if case.group == "semver":
             yield "semver/" + case.name, Path(case.args[0]), list(case.args[1:]), case.exit_code
+
+
+def package_cases(cwd, modules, report):
+    lock = HERE.parent / "apps/package-lock.json"
+    installed = json.loads(lock.read_text())["packages"]
+    report.update(package_lock_sha256=APP["sha256"](lock), packages={})
+    for name in ("commander", "yaml", "react", "react-dom", "scheduler", "@vue/runtime-dom",
+                 "@vue/runtime-core", "@vue/shared", "@vue/reactivity", "linkedom"):
+        src = modules / name
+        package = json.loads((src / "package.json").read_text())
+        spec = installed["node_modules/" + name]
+        if (package["name"], package["version"]) != (name, spec["version"]):
+            raise RuntimeError("Locked package mismatch: " + name)
+        report["packages"][name] = dict(version=package["version"], integrity=spec["integrity"])
+        if name == "linkedom":
+            # Only the reference CLI needs a DOM provider.
+            continue
+        dst = cwd / "node_modules" / name
+        shutil.copytree(src, dst, ignore=shutil.ignore_patterns("node_modules"))
+        report["packages"][name]["tree_sha256"] = APP["tree_digest"](dst)
+    for name in ("commander", "yaml", "react", "vue"):
+        shutil.copyfile(HERE / "fixtures" / (name + ".cjs"), cwd / (name + ".cjs"))
+    (cwd / "sample.yaml").write_text(APP["DOC"])
+    yield "commander/parse", cwd / "commander.cjs", ["-n", "3", "みかん"], 0
+    yield "commander/help", cwd / "commander.cjs", ["--help"], 0
+    yield "commander/invalid", cwd / "commander.cjs", ["--numberx"], 1
+    yield "yaml/parse-and-dump", cwd / "yaml.cjs", ["3"], 0
+    yield "ui/react", cwd / "react.cjs", ["21"], 0
+    yield "ui/vue", cwd / "vue.cjs", ["17"], 0
 
 
 def execute(options, work, report):
@@ -94,13 +128,23 @@ def execute(options, work, report):
     cwd = work / "case"
     cwd.mkdir()
     plan, reference = [], {}
-    for name, entry, args, status in scenarios(cwd, options.semver):
-        plan.append(dict(name=name, entry=str(entry), args=args))
-        command = [str(node), str(entry), *args]
-        p = subprocess.run(command, cwd=cwd, env={**APP["ENV"], "TMPDIR": str(work)},
+    cases = list(scenarios(cwd, options.semver))
+    if options.modules:
+        cases.extend(package_cases(cwd, options.modules, report))
+    for name, entry, args, status in cases:
+        ui = name.startswith("ui/")
+        env = {"NODE_ENV":"production"} if ui else {}
+        plan.append(dict(name=name, entry=str(entry), args=args, env=env, wait=ui or name.startswith("async/")))
+        preload = ["--require", str(HERE / "fixtures/dom.cjs")] if ui else []
+        if ui:
+            env_node = dict(NODE_PATH=str(options.modules.resolve()))
+        else:
+            env_node = {}
+        command = [str(node), *preload, str(entry), *args]
+        p = subprocess.run(command, cwd=cwd, env={**APP["ENV"], "TMPDIR": str(work), **env, **env_node},
                            capture_output=True, text=True, timeout=12)
         reference[name] = dict(argv=command, cwd=str(cwd), exit=p.returncode, expected_exit=status,
-                               stdout=p.stdout, stderr=p.stderr)
+                               env={**env, **env_node}, stdout=p.stdout, stderr=p.stderr)
     files = {str(p): p.read_bytes() for p in cwd.rglob("*") if p.is_file()}
     resources = {
         "/": ("text/html", PAGE), "/node-mbt.js": ("application/javascript", bundle.read_bytes()),
@@ -145,11 +189,18 @@ def execute(options, work, report):
             status = "NOT_RUN"
         elif not report["node_absent"] or not item["restored"]:
             status = "GLOBAL_LEAK"
+        elif name.startswith("ui/") and item.get("clicks") != 1:
+            status = "DOM_EVENT_FAILED"
         elif any(ref[k] != candidate[k] for k in ("exit", "stdout", "stderr")):
             status = "DIFF"
         else:
             status = "PASS"
         case = dict(name=name, status=status, reference=ref, browser=candidate)
+        if name.startswith("ui/"):
+            case["clicks"] = item.get("clicks")
+            price = int(ref["argv"][-1])
+            if status == "PASS" and json.loads(ref["stdout"]) != ["合計 " + str(price * n) for n in [2,3]] + [True,0]:
+                case["status"] = "DOM_UPDATE_FAILED"
         if name == "path" and status == "PASS":
             case["observations"] = len(json.loads(ref["stdout"]))
         report["tests"].append(case)
@@ -162,6 +213,7 @@ def main():
     parser.add_argument("--browser", type=Path, default=shutil.which("google-chrome") or shutil.which("chromium"))
     parser.add_argument("--node", type=Path, default=os.getenv("NODE26", shutil.which("node")))
     parser.add_argument("--semver", type=Path)
+    parser.add_argument("--modules", type=Path, help="Include locked unmodified CLI and DOM packages")
     parser.add_argument("--out", type=Path, required=True)
     options = parser.parse_args()
     options.node = options.node.resolve()

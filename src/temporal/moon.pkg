@@ -1,0 +1,6 @@
+import {
+  "moonbitlang/core/bigint",
+  "moonbitlang/core/math",
+}
+
+supported_targets = "+js"

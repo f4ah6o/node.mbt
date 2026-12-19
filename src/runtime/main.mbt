@@ -11,6 +11,7 @@ fn main {
   install_cli()
   install_crypto()
   install_scheduler()
+  install_stream_bridge()
   install_rejection_policy(dispatch_rejection, rejection_mode_valid)
   @utilities.install()
   @fs.install()

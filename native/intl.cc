@@ -18,6 +18,8 @@ extern "C" {
 #include <unicode/reldatefmt.h>
 #include <unicode/smpdtfmt.h>
 #include <unicode/timezone.h>
+#include <unicode/basictz.h>
+#include <unicode/tztrans.h>
 #include <unicode/ucurr.h>
 #include <unicode/uloc.h>
 #include <unicode/uversion.h>
@@ -211,8 +213,22 @@ JSValue date_pattern(Call call, const Locale &loc) {
         auto simple = dynamic_cast<SimpleDateFormat *>(format.get());
         if (!simple) throw U_UNSUPPORTED_ERROR;
         simple->toPattern(pattern);
+        if (JS_ToBool(call.ctx, call.arg(5)) > 0) {
+            // Date/time styles first select a skeleton. Temporal then
+            // formats the components available on that particular type.
+            auto skeleton = patterns->getSkeleton(pattern, status);
+            if (JS_ToBool(call.ctx, call.arg(6)) > 0) {
+                for (const char ch : std::string("zZvVOXx"))
+                    skeleton.findAndReplace(UnicodeString(ch), UnicodeString());
+            }
+            pattern = patterns->getBestPattern(skeleton, status);
+        }
     } else {
-        pattern = patterns->getBestPattern(call.unicode(2), UDATPG_MATCH_HOUR_FIELD_LENGTH, status);
+        // Temporal values adapt the requested fields to their type and use
+        // the locale-preferred hour width when matching the new skeleton.
+        const auto match = JS_ToBool(call.ctx, call.arg(5)) > 0
+            ? UDATPG_MATCH_NO_OPTIONS : UDATPG_MATCH_HOUR_FIELD_LENGTH;
+        pattern = patterns->getBestPattern(call.unicode(2), match, status);
     }
     auto cycle = patterns->getDefaultHourCycle(status);
     std::unique_ptr<Calendar> calendar(Calendar::createInstance(loc, status));
@@ -340,10 +356,63 @@ JSValue timezone(Call call) {
     return call.string(canonical);
 }
 
+// Keep the requested IANA alias in the public Temporal identifier. ICU's
+// canonical alias remains useful for Intl and zone-equivalence comparisons.
+JSValue temporal_zone(Call call) {
+    auto ctx = call.ctx;
+    UErrorCode status = U_ZERO_ERROR;
+    const auto operation = call.text(1);
+    UnicodeString id = call.unicode(2);
+    if (operation == "id") {
+        if (id.isEmpty() || id == "Etc/Unknown") throw U_ILLEGAL_ARGUMENT_ERROR;
+        UnicodeString canonical;
+        UBool system = false;
+        TimeZone::getCanonicalID(id, canonical, system, status);
+        if (U_SUCCESS(status) && system) return call.string(id);
+        status = U_ZERO_ERROR;
+        auto lower = UnicodeString(id).toLower(Locale::getRoot());
+        std::unique_ptr<StringEnumeration> names(TimeZone::createEnumeration(status));
+        check(status);
+        if (!names) throw U_MEMORY_ALLOCATION_ERROR;
+        while (auto entry = names->snext(status)) {
+            if (UnicodeString(*entry).toLower(Locale::getRoot()) == lower)
+                return call.string(*entry);
+        }
+        check(status);
+        throw U_ILLEGAL_ARGUMENT_ERROR;
+    }
+    const double time = call.decimal(3);
+    if (!std::isfinite(time)) throw U_ILLEGAL_ARGUMENT_ERROR;
+    std::unique_ptr<TimeZone> zone(TimeZone::createTimeZone(id));
+    if (!zone) throw U_MEMORY_ALLOCATION_ERROR;
+    if (*zone == TimeZone::getUnknown()) throw U_ILLEGAL_ARGUMENT_ERROR;
+    int32_t base = 0, daylight = 0;
+    if (operation == "offset") {
+        zone->getOffset(time, false, base, daylight, status);
+    } else {
+        auto* rules = dynamic_cast<BasicTimeZone*>(zone.get());
+        if (!rules) throw U_UNSUPPORTED_ERROR;
+        if (operation == "next" || operation == "previous") {
+            TimeZoneTransition change;
+            const bool inclusive = JS_ToBool(ctx, call.arg(4)) > 0;
+            const bool found = operation == "next"
+                ? rules->getNextTransition(time, inclusive, change)
+                : rules->getPreviousTransition(time, inclusive, change);
+            return found ? JS_NewFloat64(ctx, change.getTime()) : JS_NULL;
+        }
+        if (operation != "former" && operation != "latter") throw U_ILLEGAL_ARGUMENT_ERROR;
+        const auto side = operation == "former" ? UCAL_TZ_LOCAL_FORMER : UCAL_TZ_LOCAL_LATTER;
+        rules->getOffsetFromLocal(time, side, side, base, daylight, status);
+    }
+    check(status);
+    return JS_NewInt32(ctx, base + daylight);
+}
+
 JSValue dispatch(Call call) {
     auto ctx = call.ctx;
     const std::string op = call.text(0);
     if (op == "zone") return timezone(call);
+    if (op == "temporal") return temporal_zone(call);
     if (op == "default") {
         UErrorCode status = U_ZERO_ERROR;
         auto name = Locale::getDefault().toLanguageTag<std::string>(status);

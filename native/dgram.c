@@ -185,6 +185,17 @@ static JSValue udp_send(JSContext *ctx, JSValueConst self, int argc, JSValueCons
         if (base) JS_Throw(ctx, nm_error(ctx, UV_EMSGSIZE, "send", NULL));
         return JS_EXCEPTION;
     }
+    /* libuv can usually send a local datagram before returning. The buffer
+       stays rooted for the call; only queued sends need a private copy. A
+       numeric zero is a completed empty datagram, not an outstanding send. */
+    uv_buf_t bytes = uv_buf_init((char *)base + offset, (unsigned int)length);
+    int immediate = uv_udp_try_send(&s->udp, &bytes, 1, sa);
+    if (immediate != UV_EAGAIN && immediate != UV_ENOSYS) {
+        JS_FreeValue(ctx, ab);
+        if (immediate < 0) return JS_Throw(ctx, nm_error(ctx, immediate, "send", NULL));
+        if ((size_t)immediate != length) return JS_Throw(ctx, nm_error(ctx, UV_EIO, "send", NULL));
+        return JS_NewInt32(ctx, immediate);
+    }
     Packet *packet = calloc(1, sizeof(*packet));
     if (!packet || !(packet->buf.base = malloc(length ? length : 1))) {
         JS_FreeValue(ctx, ab);

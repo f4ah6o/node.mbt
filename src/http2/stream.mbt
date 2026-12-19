@@ -9,6 +9,7 @@ priv struct Flow {
   mut did_read : Bool
   mut closed : Bool
   mut credit : Int32
+  mut writing : Double
 }
 
 ///|
@@ -21,7 +22,20 @@ fn Flow::new() -> Flow {
     did_read: false,
     closed: false,
     credit: 0,
+    writing: 0.0,
   }
+}
+
+///|
+/// Writable submits only one _write or _writev batch at a time. It tracks
+/// string lengths as code units while the active upload counts encoded bytes.
+fn Flow::track_write(self : Flow, bytes : Double) -> Unit {
+  self.writing = bytes
+}
+
+///|
+fn Flow::buffer_size(self : Flow, writable_length : Double) -> Double {
+  self.writing + writable_length
 }
 
 ///|
@@ -138,13 +152,15 @@ extern "js" fn register(
   file_length : (Double, Double, Double) -> Double,
   flow : () -> Flow,
   step : (Flow, String) -> Bool,
+  track_write : (Flow, Double) -> Unit,
+  buffer_size : (Flow, Double) -> Double,
   consume : (Flow, Int32, Bool) -> Int32,
   diagnostic_flags : (Flow, Bool, Bool) -> Int32,
   shutdown : (Bool, Bool, Bool, Bool, Bool) -> String,
 ) -> Unit =
-  #| (valid, pack, unpack, fieldError, fieldMode, requestKind, defaultEnd, bodyAllowed, fileLength, flow, step, consume, diagnosticFlags, shutdown) => {
+  #| (valid, pack, unpack, fieldError, fieldMode, requestKind, defaultEnd, bodyAllowed, fileLength, flow, step, trackWrite, bufferSize, consume, diagnosticFlags, shutdown) => {
   #|   globalThis.__nodeMbt.http2Codec = {
-  #|     valid, pack, unpack, fieldError, fieldMode, requestKind, defaultEnd, bodyAllowed, fileLength, flow, step, consume, diagnosticFlags, shutdown
+  #|     valid, pack, unpack, fieldError, fieldMode, requestKind, defaultEnd, bodyAllowed, fileLength, flow, step, trackWrite, bufferSize, consume, diagnosticFlags, shutdown
   #|   };
   #| }
 
@@ -162,6 +178,8 @@ pub fn install() -> Unit {
     file_length,
     Flow::new,
     Flow::step,
+    Flow::track_write,
+    Flow::buffer_size,
     Flow::consume,
     Flow::diagnostic_flags,
     shutdown_action,
@@ -177,6 +195,9 @@ pub fn install() -> Unit {
     InboundBudget::new,
     InboundBudget::open_stream,
     InboundQueue::update,
+    InboundQueue::retain_headers,
+    InboundQueue::release,
+    InboundBudget::available,
   )
   register_origins(
     Origins::new,

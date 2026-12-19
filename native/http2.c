@@ -22,8 +22,9 @@ typedef struct {
     JSValue events, fields;
     uint32_t nevents, nfields, max_header_pairs, local_header_limit, padding_strategy;
     uint64_t bytes_in, bytes_out, frames_in, frames_out;
+    uint64_t available, queued;
     size_t header_bytes;
-    int busy;
+    int busy, server;
 } Session;
 
 static JSClassID session_id;
@@ -106,6 +107,13 @@ static int begin_headers(nghttp2_session *session, const nghttp2_frame *frame, v
     return JS_IsException(s->fields) ? NGHTTP2_ERR_CALLBACK_FAILURE : 0;
 }
 
+// MoonBit accounts for application data and fields across calls. Within one
+// receive operation frames can be interleaved, and none of their events can
+// be delivered to a JS listener until nghttp2 returns.
+static void reserve(Session *s, size_t amount) {
+    s->available = amount < s->available ? s->available - amount : 0;
+}
+
 static int header(nghttp2_session *session, const nghttp2_frame *frame,
                   const uint8_t *name, size_t namelen,
                   const uint8_t *value, size_t valuelen, uint8_t flags, void *ptr) {
@@ -113,12 +121,18 @@ static int header(nghttp2_session *session, const nghttp2_frame *frame,
     JSContext *ctx = s->ctx;
     // Account for the per-field overhead defined in RFC 9113 section 6.5.2.
     const size_t limit = nghttp2_session_get_local_settings(session, NGHTTP2_SETTINGS_MAX_HEADER_LIST_SIZE);
+    int32_t id = frame->hd.type == NGHTTP2_PUSH_PROMISE ?
+        frame->push_promise.promised_stream_id : frame->hd.stream_id;
+    // A response must still be deliverable while this client's request
+    // body is held by the peer's flow-control window. Peer-created streams
+    // (including pushed responses) retain the outbound memory charge.
+    uint64_t queued = !s->server && (id & 1) ? 0 : s->queued;
     s->header_bytes += namelen + valuelen + 32;
     if (s->nfields / 3 >= s->max_header_pairs ||
         s->header_bytes > limit || s->header_bytes > s->local_header_limit ||
+        queued > s->available || s->header_bytes > s->available - queued ||
         s->header_bytes > 1024 * 1024) {
-        nghttp2_submit_rst_stream(session, NGHTTP2_FLAG_NONE, frame->hd.stream_id,
-                                 NGHTTP2_ENHANCE_YOUR_CALM);
+        nghttp2_submit_rst_stream(session, NGHTTP2_FLAG_NONE, id, NGHTTP2_ENHANCE_YOUR_CALM);
         return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
     }
     if (put(ctx, s->fields, s->nfields++, JS_NewStringLen(ctx, (const char *)name, namelen)) < 0 ||
@@ -137,6 +151,7 @@ static int received(nghttp2_session *session, const nghttp2_frame *frame, void *
     switch (frame->hd.type) {
     case NGHTTP2_HEADERS:
     case NGHTTP2_PUSH_PROMISE: {
+        reserve(s, s->header_bytes);
         JSValue fields = s->fields;
         s->fields = JS_UNDEFINED;
         if (frame->hd.type == NGHTTP2_PUSH_PROMISE)
@@ -209,13 +224,17 @@ static int sent(nghttp2_session *session, const nghttp2_frame *frame, void *ptr)
 static int chunk(nghttp2_session *session, uint8_t flags, int32_t id,
                  const uint8_t *bytes, size_t length, void *ptr) {
     Session *s = ptr;
+    if (length) reserve(s, length + 128);
     return event(s, "data", id, flags, JS_NewArrayBufferCopy(s->ctx, bytes, length));
 }
 
 static int closed(nghttp2_session *session, int32_t id, uint32_t code, void *ptr) {
     Session *s = ptr;
     Upload *u = upload_for(s, id);
-    if (u) u->retired = 1;
+    if (u) {
+        s->queued -= u->length - u->offset;
+        u->retired = 1;
+    }
     return event(s, "close", id, code, JS_UNDEFINED);
 }
 
@@ -232,6 +251,7 @@ static ssize_t provide(nghttp2_session *session, int32_t id, uint8_t *dest,
     if (n > capacity) n = capacity;
     if (n) memcpy(dest, u->bytes + u->offset, n);
     u->offset += n;
+    s->queued -= n;
     if (u->offset == u->length) {
         free(u->bytes);
         u->bytes = NULL;
@@ -269,6 +289,7 @@ static JSValue open_session(JSContext *ctx, JSValueConst this_val,
     Session *s = calloc(1, sizeof(*s));
     if (!s) return JS_ThrowOutOfMemory(ctx);
     s->ctx = ctx;
+    s->server = argc && JS_ToBool(ctx, argv[0]);
     s->max_header_pairs = limits[0] ? limits[0] : 128;
     s->padding_strategy = limits[6];
     // Keep the default receiver-side budget even when SETTINGS does not
@@ -304,7 +325,7 @@ static JSValue open_session(JSContext *ctx, JSValueConst this_val,
         nghttp2_option_set_max_send_header_block_length(options, limits[5]);
     nghttp2_option_set_builtin_recv_extension_type(options, NGHTTP2_ALTSVC);
     nghttp2_option_set_builtin_recv_extension_type(options, NGHTTP2_ORIGIN);
-    int rc = argc && JS_ToBool(ctx, argv[0]) ?
+    int rc = s->server ?
         nghttp2_session_server_new2(&s->session, callbacks, s, options) :
         nghttp2_session_client_new2(&s->session, callbacks, s, options);
     nghttp2_session_callbacks_del(callbacks);
@@ -494,6 +515,8 @@ static int operate(Session *s, const char *op, int32_t id, JSValueConst value, u
     int rc = span(s->ctx, value, &bytes, &length);
     if (rc < 0) return rc;
     if (!strcmp(op, "recv")) {
+        reserve(s, nghttp2_session_get_hd_deflate_dynamic_table_size(h));
+        reserve(s, nghttp2_session_get_hd_inflate_dynamic_table_size(h));
         while (length) {
             ssize_t n = nghttp2_session_mem_recv(h, bytes, length);
             if (n < 0) return (int)n;
@@ -527,6 +550,7 @@ static int operate(Session *s, const char *op, int32_t id, JSValueConst value, u
         }
         u->length = length;
         u->offset = 0;
+        s->queued += length;
         u->pending = 1;
         u->final = (int)flags;
         if (u->deferred) {
@@ -539,18 +563,21 @@ static int operate(Session *s, const char *op, int32_t id, JSValueConst value, u
 }
 
 static JSValue step(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    if (argc < 5) return JS_ThrowTypeError(ctx, "Missing HTTP/2 operation parameters");
+    if (argc < 6) return JS_ThrowTypeError(ctx, "Missing HTTP/2 operation parameters");
     Session *s = JS_GetOpaque2(ctx, argv[0], session_id);
     if (!s) return JS_EXCEPTION;
     if (s->busy) return JS_ThrowInternalError(ctx, "HTTP/2 session is busy");
     s->busy = 1;
     JSValue output = JS_EXCEPTION, frames = JS_UNDEFINED;
     int32_t id;
+    int64_t capacity;
     uint32_t flags;
     int rc = NGHTTP2_ERR_CALLBACK_FAILURE;
     const char *op = JS_ToCString(ctx, argv[1]);
-    if (!op || JS_ToInt32(ctx, &id, argv[2]) < 0 || JS_ToUint32(ctx, &flags, argv[4]) < 0)
+    if (!op || JS_ToInt32(ctx, &id, argv[2]) < 0 || JS_ToUint32(ctx, &flags, argv[4]) < 0 ||
+        JS_ToInt64(ctx, &capacity, argv[5]) < 0)
         goto done;
+    s->available = capacity > 0 ? (uint64_t)capacity : 0;
     s->nevents = 0;
     s->events = JS_NewArray(ctx);
     if (JS_IsException(s->events)) goto done;
@@ -673,7 +700,7 @@ int nm_install_http2(JSContext *ctx, JSValueConst host) {
         return -1;
     if (private_constants(ctx, host) < 0 ||
         nm_bind(ctx, host, "h2Open", open_session, 8) < 0 ||
-        nm_bind(ctx, host, "h2Step", step, 5) < 0 ||
+        nm_bind(ctx, host, "h2Step", step, 6) < 0 ||
         nm_bind(ctx, host, "h2State", inspect_state, 2) < 0 ||
         nm_bind(ctx, host, "h2Close", close_session, 1) < 0) return -1;
     return JS_SetPropertyStr(ctx, host, "nghttp2Version",

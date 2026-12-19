@@ -20,7 +20,7 @@ PIN = "v26.15.0"
 TIMEOUT = 7
 LOCAL = ("settings", "memory", "compat", "multiplex", "state", "file", "negotiation", "cancel", "headers",
          "diagnostics", "extensions", "pending", "window", "limits", "session", "head", "lifecycle", "response",
-         "information", "shutdown", "context", "performance", "request", "early-upload", "padding", "inbound")
+         "information", "shutdown", "context", "performance", "request", "early-upload", "padding", "inbound", "outbound")
 APPS = ("hono", "fastify")
 
 
@@ -119,7 +119,7 @@ def classify(reference, candidate, *, client_warning=None):
                       "session": "closed", "head": "closed", "lifecycle": "closed", "application": "APPLICATION_DONE",
                       "response": "closed", "information": "closed", "shutdown": "closed", "context": "closed",
                       "performance": "closed", "request": "closed", "early-upload": "closed", "padding": "closed",
-                      "inbound": "closed", "client": "CLIENT_DONE",
+                      "inbound": "closed", "outbound": "closed", "client": "CLIENT_DONE",
                       "server": "CLOSED"}.get(key)
             if marker and not res["stdout"].endswith(marker + "\n"):
                 return "FAIL"

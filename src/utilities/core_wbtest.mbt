@@ -398,3 +398,12 @@ test "URL positions count separators and preserve absent components" {
   let path = url_positions("foo:", "", "", "", "", "", "//path", "", "")
   assert_true(path == [4, 4, 4, 4, 6, -1, -1, 1])
 }
+
+///|
+test "inspection budget counts output independently per indentation level" {
+  let over = inspect_budget()
+  assert_false(over(2, 0x08000000))
+  assert_false(over(4, 90))
+  assert_true(over(2, 1))
+  assert_true(over(4, 0x7fffffff))
+}

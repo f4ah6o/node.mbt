@@ -45,6 +45,7 @@ CASES = {
     "lookup-requests": ["lookup-requests.cjs"],
     "lookup-performance": ["lookup-performance.cjs"],
     "dns-api": ["dns-api.cjs"],
+    "dns-channel": ["dns-channel.cjs"],
     "dns-options": ["dns-options.cjs"],
     "dns-records": ["dns.cjs"],
     "dns-records-v6": ["dns.cjs", "ipv6"],

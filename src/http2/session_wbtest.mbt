@@ -24,6 +24,37 @@ test "settings preserve 32 bits in network order" {
 }
 
 ///|
+test "the encoded batch and writable queue have separate lifetimes" {
+  let first = Flow::new()
+  let other = Flow::new()
+  first.track_write(3.0)
+  assert_eq(first.buffer_size(1.0), 4.0)
+  assert_eq(first.buffer_size(7.0), 10.0)
+  assert_eq(other.buffer_size(7.0), 7.0)
+  first.track_write(7.0)
+  assert_eq(first.buffer_size(6.0), 13.0)
+  first.track_write(0.0)
+  assert_eq(first.buffer_size(0.0), 0.0)
+}
+
+///|
+test "header admission counts retained fields separately from DATA pressure" {
+  let budget = InboundBudget::new(1.0)
+  let first = budget.open_stream()
+  let second = budget.open_stream()
+  first.retain_headers(10000.0)
+  second.retain_headers(1000.0)
+  first.retain_headers(5000.0)
+  assert_eq(budget.available(), 984000.0)
+  assert_false(first.update(990000.0, 990000.0))
+  assert_eq(budget.available(), 0.0)
+  assert_false(first.release())
+  assert_eq(budget.available(), 999000.0)
+  assert_false(second.release())
+  assert_eq(budget.available(), 1000000.0)
+}
+
+///|
 test "application queues share a session budget and only release complete chunks" {
   let budget = InboundBudget::new(1.0)
   let first = budget.open_stream()

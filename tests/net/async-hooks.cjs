@@ -12,8 +12,9 @@ const seen = []
 const hook = hooks.createHook({
   init(id, type, trigger, owner) {
     resources.set(id, { type, trigger })
-    if (!['TCPWRAP', 'TCPSERVERWRAP', 'TCPCONNECTWRAP', 'UDPWRAP'].includes(type)) return
-    tracked.push({ id, type, trigger, owner, valid: owner.getAsyncId?.() === id, destroyed: 0 })
+    if (!['TCPWRAP', 'TCPSERVERWRAP', 'TCPCONNECTWRAP', 'UDPWRAP', 'UDPSENDWRAP'].includes(type)) return
+    const valid = owner.getAsyncId?.() === id && owner.getProviderType?.() === hooks.asyncWrapProviders[type]
+    tracked.push({ id, type, trigger, owner, valid, destroyed: 0 })
   },
   destroy(id) {
     const item = tracked.find(entry => entry.id === id)
@@ -95,6 +96,27 @@ async function udp() {
   storage.run('request', () => sender.send('ok', recipient.address().port, loopback))
   const [message] = await once(recipient, 'message')
   if (message.toString() !== 'ok') throw new Error('datagram missing')
+  async function transmit(label, data, ...destination) {
+    const incoming = once(recipient, 'message')
+    let returned = false
+    const outgoing = new Promise((resolve, reject) => storage.run(label, () => {
+      sender.send(data, ...destination, (err, count) => {
+        if (err) return reject(err)
+        if (!returned) return reject(new Error('send callback must be asynchronous'))
+        record(label)
+        resolve(count)
+      })
+      seen.push([label + ' queue', sender.getSendQueueSize(), sender.getSendQueueCount()])
+    }))
+    returned = true
+    const [count, [bytes]] = await Promise.all([outgoing, incoming])
+    if (count !== data.length || !bytes.equals(data)) throw new Error('send completion mismatch')
+  }
+  await transmit('send', Buffer.from('udp'), recipient.address().port, loopback)
+  sender.connect(recipient.address().port, loopback)
+  await once(sender, 'connect')
+  await transmit('connected send', Buffer.from([0, 255, 97, 10]))
+  await transmit('empty send', Buffer.alloc(0))
   for (const socket of sockets) {
     socket.once('close', () => record(socket === recipient ? 'recipient close' : 'sender close'))
     storage.run('caller', () => socket.close())

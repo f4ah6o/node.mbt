@@ -77,6 +77,8 @@ struct FsRequest {
     uint32_t id;
     char *path, *dest;
     uv_buf_t data;
+    uv_buf_t *vectors;
+    unsigned n_vectors;
     FsDir *directory;
     uv_dirent_t *entries;
     int fd, a, b;
@@ -318,13 +320,58 @@ static void fs_release(FsRequest *r) {
         }
     }
     free(r->entries);
+    free(r->vectors);
     free(r->data.base);
     free(r->custom);
     free(r);
 }
 
+/* Keep libuv's native vector boundaries for partial reads and append writes.
+ * The worker only sees this request's storage, never a pointer to JS memory.
+ * A contiguous payload also lets the completion return just the filled prefix. */
+static int fs_vector(FsRequest *r, JSValueConst views) {
+    JSContext *ctx = r->ctx;
+    JSValue size = JS_GetPropertyStr(ctx, views, "length");
+    if (JS_IsException(size)) return -1;
+    uint32_t count;
+    int rc = JS_ToUint32(ctx, &count, size);
+    JS_FreeValue(ctx, size);
+    if (rc) return -1;
+    r->vectors = calloc(count ? count : 1, sizeof(*r->vectors));
+    if (!r->vectors) {
+        JS_ThrowOutOfMemory(ctx);
+        return -1;
+    }
+    r->n_vectors = count;
+    size_t at = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        JSValue view = JS_GetPropertyUint32(ctx, views, i);
+        if (JS_IsException(view)) return -1;
+        size_t start, len, capacity;
+        JSValue ab = JS_GetTypedArrayBuffer(ctx, view, &start, &len, NULL);
+        JS_FreeValue(ctx, view);
+        if (JS_IsException(ab)) return -1;
+        const uint8_t *source = JS_GetArrayBuffer(ctx, &capacity, ab);
+        if (!source || start > capacity || len > capacity - start || len > r->data.len - at) {
+            JS_FreeValue(ctx, ab);
+            if (source) JS_ThrowRangeError(ctx, "Invalid fs vector range");
+            return -1;
+        }
+        char *slice = r->data.base + at;
+        r->vectors[i] = uv_buf_init(slice, (unsigned)len);
+        if (r->op == UV_FS_WRITE && len) memcpy(slice, source + start, len);
+        at += len;
+        JS_FreeValue(ctx, ab);
+    }
+    if (at != r->data.len) {
+        JS_ThrowRangeError(ctx, "Inconsistent fs vector length");
+        return -1;
+    }
+    return 0;
+}
+
 static int fs_decode(FsRequest *r, const char *name, int argc, JSValueConst *args) {
-    /* p,d paths; f descriptor; a,b integers; o offset; l read length;
+    /* p,d paths; f descriptor; a,b integers; o offset; l payload length; V views;
      * w write bytes; t,u timestamps; ? optional result representation;
      * M managed open; N no symlink components; G descriptor generation. */
     static const struct {
@@ -381,6 +428,8 @@ static int fs_decode(FsRequest *r, const char *name, int argc, JSValueConst *arg
         JS_ThrowTypeError(ctx, "Unknown fs operation: %s", name);
         return -1;
     }
+    /* Vector calls supply the total byte length and the individual views. */
+    if (argc == 4 && (r->op == UV_FS_READ || r->op == UV_FS_WRITE)) fmt = "floV";
     for (int i = 0; fmt[i]; ++i) {
         if (i >= argc) {
             if (strchr("?MGN", fmt[i])) break;
@@ -397,6 +446,7 @@ static int fs_decode(FsRequest *r, const char *name, int argc, JSValueConst *arg
         case 't': if (JS_ToFloat64(ctx, &r->atime, v)) return -1; break;
         case 'u': if (JS_ToFloat64(ctx, &r->mtime, v)) return -1; break;
         case 'o': if (JS_ToInt64Ext(ctx, &r->position, v)) return -1; break;
+        case 'V': if (fs_vector(r, v)) return -1; break;
         case 'w': if (fs_bytes(ctx, v, &r->data)) return -1; break;
         case '?': r->raw = JS_ToBool(ctx, v); break;
         case 'M': r->managed = JS_ToBool(ctx, v); break;
@@ -505,8 +555,14 @@ static int fs_submit(FsRequest *r, uv_loop_t *loop, uv_fs_cb cb) {
     case UV_FS_CLOSE:
         if (fs_track_close(r->ctx, r->fd, r->lease) < 0) return UV_EBADF;
         return uv_fs_close(loop, q, r->fd, cb);
-    case UV_FS_READ:      return uv_fs_read(loop, q, r->fd, &r->data, 1, r->position, cb);
-    case UV_FS_WRITE:     return uv_fs_write(loop, q, r->fd, &r->data, 1, r->position, cb);
+    case UV_FS_READ:
+    case UV_FS_WRITE: {
+        uv_buf_t *buffers = r->vectors ? r->vectors : &r->data;
+        unsigned count = r->vectors ? r->n_vectors : 1;
+        if (!count) return UV_EINVAL;
+        if (r->op == UV_FS_READ) return uv_fs_read(loop, q, r->fd, buffers, count, r->position, cb);
+        return uv_fs_write(loop, q, r->fd, buffers, count, r->position, cb);
+    }
     case UV_FS_STAT:      return uv_fs_stat(loop, q, p, cb);
     case UV_FS_LSTAT:     return uv_fs_lstat(loop, q, p, cb);
     case UV_FS_FSTAT:     return uv_fs_fstat(loop, q, r->fd, cb);

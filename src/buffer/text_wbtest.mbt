@@ -24,6 +24,19 @@ test "UTF-8 validation consumes an incomplete final sequence only when flushing"
 }
 
 ///|
+test "UTF-8 counting matches replacement and streaming behavior" {
+  assert_eq(utf8_length(b"A\x00\xc3\xa9\xf0\x9f\x99\x82"), 5)
+  assert_eq(utf8_length(b"\xed\xa0\x80"), 3)
+  assert_eq(utf8_length(b"\xf0\x9f\x99"), 1)
+  assert_eq(utf8_scan(b"A\xf0\x9f\x99", true, false, false), ("", 3, 1))
+  for byte in 0..<256 {
+    let b = byte.to_byte()
+    let sample = Bytes::makei(5, i => if i == 3 { b } else { b'\x80' })
+    assert_eq(utf8_length(sample), utf8_read(sample, false, false).0.length())
+  }
+}
+
+///|
 test "web labels and stateless single-byte indexes" {
   assert_eq(web_encoding("WiNdOwS-31J"), "shift_jis")
   assert_eq(web_encoding("hz-gb-2312"), "")

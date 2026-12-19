@@ -119,6 +119,53 @@ fn WatchSet::close(self : WatchSet) -> Bool {
 }
 
 ///|
+/// watchFile shares one poll handle among all listeners of a resolved path.
+/// Keep the maximum and current count separate: adding another listener
+/// does not by itself change the underlying handle's ref state.
+priv struct PollRefs {
+  handles : WatchSet
+  mut total : Int32
+  mut held : Int32
+}
+
+///|
+fn PollRefs::new(handles : WatchSet) -> PollRefs {
+  { handles, total: 1, held: if handles.referenced { 1 } else { 0 }, }
+}
+
+///|
+fn PollRefs::hold(self : PollRefs, enable : Bool) -> Unit {
+  if self.handles.closed {
+    return
+  }
+  if enable && self.held < self.total {
+    if self.held == 0 {
+      self.handles.set_ref(true)
+    }
+    self.held += 1
+  } else if !enable && self.held > 0 {
+    self.held -= 1
+    if self.held == 0 {
+      self.handles.set_ref(false)
+    }
+  }
+}
+
+///|
+fn PollRefs::subscribe(self : PollRefs, add : Bool) -> Unit {
+  if self.handles.closed {
+    return
+  }
+  if add {
+    self.total += 1
+    self.held += 1
+  } else if self.total > 0 {
+    self.total -= 1
+    self.hold(false)
+  }
+}
+
+///|
 #external
 priv type Change
 
@@ -164,12 +211,15 @@ extern "js" fn bind_watch(
   armed : (WatchSet, String) -> Bool,
   set_ref : (WatchSet, Bool) -> Unit,
   close : (WatchSet) -> Bool,
+  poll : (WatchSet) -> PollRefs,
+  hold : (PollRefs, Bool) -> Unit,
+  subscribe : (PollRefs, Bool) -> Unit,
   backlog : (Int32, Bool) -> Backlog[Change],
   enqueue : (Backlog[Change], Change) -> String,
   take : (Backlog[Change], Change) -> Change,
 ) -> Unit =
-  #| (create, attach, detach, owns, observe, known, armed, ref, close, backlog, enqueue, take) => {
-  #|   globalThis.__nodeMbt.fsWatchCore = { create, attach, detach, owns, observe, known, armed, ref, close, backlog, enqueue, take };
+  #| (create, attach, detach, owns, observe, known, armed, ref, close, poll, hold, subscribe, backlog, enqueue, take) => {
+  #|   globalThis.__nodeMbt.fsWatchCore = { create, attach, detach, owns, observe, known, armed, ref, close, poll, hold, subscribe, backlog, enqueue, take };
   #| }
 
 ///|
@@ -184,6 +234,9 @@ fn install_watch() -> Unit {
     (w, key) => w.handles.contains(key),
     WatchSet::set_ref,
     WatchSet::close,
+    PollRefs::new,
+    PollRefs::hold,
+    PollRefs::subscribe,
     Backlog::new,
     Backlog::enqueue,
     Backlog::take,

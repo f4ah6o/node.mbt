@@ -87,8 +87,47 @@ async function abortCompleted() {
   console.log(JSON.stringify({ connections, events }));
 }
 
+async function reuseLimit() {
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+  let connections = 0;
+  agent.createConnection = options => {
+    connections++;
+    const socket = new Duplex({
+      highWaterMark: options.highWaterMark,
+      read() {},
+      write(data, encoding, done) { setImmediate(done); },
+    });
+    socket.ref = socket.unref = socket.setKeepAlive = socket.setTimeout = () => socket;
+    return socket;
+  };
+  const records = [];
+  for (const highWaterMark of [256, 32768, 128, undefined, 512]) {
+    const req = http.request({
+      host: 'localhost', agent, method: 'POST', highWaterMark, headers: { 'content-length': 1024 },
+    });
+    const mark = name => records.push([name, req.reusedSocket,
+      req.writableHighWaterMark, req.socket?.writableHighWaterMark, req.writableNeedDrain]);
+    mark('created');
+    req.on('socket', () => {
+      mark('socket');
+      const ok = req.write(Buffer.alloc(1024));
+      mark(ok);
+      if (ok) req.end();
+      else req.once('drain', () => { mark('drain'); req.end(); });
+    });
+    req.on('finish', () => req.socket.push(Buffer.from(
+      'HTTP/1.1 204 No Content\r\nConnection: keep-alive\r\n\r\n')));
+    req.on('response', res => res.resume());
+    await new Promise((resolve, reject) => { req.on('close', resolve); req.on('error', reject); });
+    await new Promise(setImmediate);
+  }
+  agent.destroy();
+  console.log(JSON.stringify({ connections, records }));
+}
+
 module.exports = async function run() {
   await abortCompleted();
+  await reuseLimit();
   for (const keepAlive of [false, true]) {
     for (const asynchronous of [false, true]) await queue(keepAlive, asynchronous);
   }

@@ -13,6 +13,7 @@ int nm_bind(JSContext *ctx, JSValueConst host, const char *name, JSCFunction *fu
 int nm_install_fs(JSContext *ctx, JSValueConst host);
 void nm_shutdown_fs(JSContext *ctx);
 int nm_install_buffer(JSContext *ctx, JSValueConst host);
+int nm_install_js_stream(JSContext *ctx, JSValueConst host);
 int nm_install_net(JSContext *ctx, JSValueConst host);
 void nm_shutdown_net(JSContext *ctx);
 typedef struct ModuleStore ModuleStore;

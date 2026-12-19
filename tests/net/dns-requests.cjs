@@ -1,5 +1,5 @@
 'use strict'
-const { createHook, executionAsyncResource, AsyncLocalStorage } = require('node:async_hooks')
+const { asyncWrapProviders, createHook, executionAsyncResource, AsyncLocalStorage } = require('node:async_hooks')
 const { PerformanceObserver } = require('node:perf_hooks')
 
 module.exports = async function exercise(callbacks, promises) {
@@ -10,7 +10,9 @@ module.exports = async function exercise(callbacks, promises) {
   const resources = new Map()
   const hook = createHook({
     init(id, type, trigger, owner) {
-      if (type === 'QUERYWRAP') resources.set(id, { owner, calls: [] })
+      if (type === 'QUERYWRAP') resources.set(id, {
+        owner, calls: [], valid: owner.getAsyncId?.() === id && owner.getProviderType?.() === asyncWrapProviders[type],
+      })
     },
     before(id) { resources.get(id)?.calls.push('before') },
     after(id) { resources.get(id)?.calls.push('after') },
@@ -40,7 +42,7 @@ module.exports = async function exercise(callbacks, promises) {
     describe([...resources.values()].at(-1).owner)
     console.log('promise', JSON.stringify(await query))
     for (let i = 0; i < 2; i++) await new Promise(resolve => setImmediate(resolve))
-    for (const { calls } of resources.values()) console.log('resource', calls.join(','))
+    for (const { calls, valid } of resources.values()) console.log('resource', valid, calls.join(','))
     if (resources.size !== 5) throw new Error('unexpected number of DNS requests')
     if (timings.length !== 4) throw new Error('expected timing entries only for successful queries')
     for (const entry of timings) {

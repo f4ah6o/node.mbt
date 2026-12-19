@@ -73,9 +73,28 @@ fn inspect_rows(
 }
 
 ///|
+/// Node tracks rendered text independently at each indentation level. Once a
+/// level passes the expansion limit, remaining siblings are inspected at
+/// minimum depth. Check the remaining allowance before adding large strings.
+fn inspect_budget() -> (Int32, Int32) -> Bool {
+  let totals : Map[Int32, Int32] = Map([])
+  fn(indent, size) {
+    let previous = totals.get(indent).unwrap_or(0)
+    if size > 0x08000000 - previous {
+      return true
+    }
+    totals[indent] = previous + size
+    false
+  }
+}
+
+///|
 extern "js" fn bind_inspect(
   rows : (FixedArray[String], FixedArray[Int32], Int32, Double, Double, Bool) -> FixedArray[
     String,
   ],
+  budget : () -> (Int32, Int32) -> Bool,
 ) -> Unit =
-  #| rows => { globalThis.__nodeMbt.utilsCore.inspectRows = rows }
+  #| (inspectRows, inspectBudget) => {
+  #|   Object.assign(globalThis.__nodeMbt.utilsCore, {inspectRows, inspectBudget});
+  #| }

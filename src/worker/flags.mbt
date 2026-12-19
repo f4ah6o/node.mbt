@@ -11,6 +11,7 @@ fn worker_flags(
 ) -> Int32 {
   let mut i = 0
   let mut format = ""
+  let mut rejection = None
   while i < flags.length() {
     let flag = flags[i]
     if flag == "--" || flag == "-" || !flag.has_prefix("-") {
@@ -62,6 +63,7 @@ fn worker_flags(
       | "--import"
       | "--conditions"
       | "--disable-warning"
+      | "--unhandled-rejections"
       | "--dns-result-order"
       | "--network-family-autoselection-attempt-timeout"
       | "--localstorage-file"
@@ -80,6 +82,8 @@ fn worker_flags(
         }
         if key == "--input-type" {
           format = value
+        } else if key == "--unhandled-rejections" {
+          rejection = Some(value)
         } else if inline is None {
           apply(key)
           apply(value)
@@ -98,7 +102,8 @@ fn worker_flags(
         }
       "--eval" | "-e" | "-pe" | "-ep" | "--print" | "-p" => {
         let optional = key == "--print" || key == "-p"
-        if inline is None && i < flags.length() &&
+        if inline is None &&
+          i < flags.length() &&
           (inherited || !flags[i].has_prefix("-")) {
           i += 1
         } else if !optional && (inline is None || inline is Some("")) {
@@ -117,6 +122,9 @@ fn worker_flags(
       invalid(
         "--input-type must be \"module\",\"commonjs\", \"module-typescript\" or \"commonjs-typescript\"",
       )
+  }
+  if rejection is Some(mode) {
+    apply("--unhandled-rejections=" + mode)
   }
   i
 }

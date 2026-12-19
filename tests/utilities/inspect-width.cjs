@@ -38,3 +38,11 @@ for (const item of [
     { compact: 1, maxArrayLength: 8 }, { breakLength: Infinity }
   ]) console.log(JSON.stringify(inspect(item, { depth: 5, ...options })));
 }
+const chain = { tag: 'root' };
+let tail = chain;
+for (let i = 0; i < 52; i++) tail = tail.next = { i };
+tail.origin = chain;
+console.log(inspect(chain, { depth: Infinity }));
+console.log(inspect(new Map([['nested', chain]]), { depth: Infinity, sorted: true }));
+const multiLine = { [inspect.custom]() { return 'x'.repeat(4100) + '\nsecond line'; } };
+console.log(inspect({ nested: multiLine }, { depth: Infinity }));

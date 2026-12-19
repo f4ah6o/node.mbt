@@ -25,40 +25,52 @@ test "resource ownership moves intact and cleanup walks in reverse" {
 
 ///|
 test "explicit reads span chunks, unshift a prefix and grow the pull budget" {
-  let q : ReadQueue = {
-    chunks: @deque.Deque([]),
-    object_mode: false,
-    high: 4,
-    length: 0,
-  }
+  let q = ReadQueue::new(fresh_state(), 4)
   assert_true(q.put(text_value("cd"), false))
   assert_false(q.put(text_value("ef"), false))
   assert_false(q.put(text_value("ab"), true))
   assert_false(q.pull(-1, true))
   assert_true(q.pull(5, true))
-  assert_eq(q.high, 8)
+  assert_eq(q.high(), 8)
   assert_eq(read_text(q.take(5, false, true)), "abcde")
-  assert_eq(q.length, 1)
+  assert_eq(q.length(), 1)
   assert_eq(read_text(q.take(3, false, true)), "null")
-  assert_eq(q.length, 1)
+  assert_eq(q.length(), 1)
   assert_eq(read_text(q.take(3, true, true)), "f")
-  assert_eq(q.length, 0)
+  assert_eq(q.length(), 0)
 }
 
 ///|
 test "object mode measures entries regardless of string length" {
-  let q : ReadQueue = {
-    chunks: @deque.Deque([]),
-    object_mode: true,
-    high: 2,
-    length: 0,
-  }
+  let owner = fresh_state()
+  owner.set("objectMode", true)
+  let q = ReadQueue::new(owner, 2)
   assert_true(q.put(text_value(""), false))
   assert_false(q.put(text_value("longer"), false))
-  assert_eq(q.length, 2)
+  assert_eq(q.length(), 2)
   assert_eq(read_text(q.take(2, false, false)), "")
-  assert_eq(q.length, 1)
+  assert_eq(q.length(), 1)
   assert_eq(read_text(q.take(-1, false, true)), "longer")
+}
+
+///|
+test "read cursor reuses consumed slots and periodically trims a long queue" {
+  let owner = fresh_state()
+  let q = ReadQueue::new(owner, 4096)
+  for i = 0; i < 1030; i = i + 1 {
+    ignore(q.put(text_value("x"), false))
+  }
+  ignore(q.take(-1, false, true))
+  assert_eq(owner.count("bufferIndex"), 1)
+  ignore(q.put(text_value("y"), true))
+  assert_eq(owner.count("bufferIndex"), 0)
+  assert_eq(read_text(q.take(-1, false, true)), "y")
+  for i = 0; i < 1024; i = i + 1 {
+    ignore(q.take(-1, false, true))
+  }
+  assert_eq(owner.count("bufferIndex"), 0)
+  assert_eq(owner.slots(), 5)
+  assert_eq(q.length(), 5)
 }
 
 ///|

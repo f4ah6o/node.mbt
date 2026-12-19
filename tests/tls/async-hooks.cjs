@@ -11,7 +11,8 @@ const events = []
 const hook = hooks.createHook({
   init(id, type, trigger, owner) {
     if (type === 'TLSWRAP') {
-      resources.push({ id, owner, valid: owner.getAsyncId?.() === id, destroyed: 0 })
+      const valid = owner.getAsyncId?.() === id && owner.getProviderType?.() === hooks.asyncWrapProviders[type]
+      resources.push({ id, owner, valid, destroyed: 0 })
     }
   },
   destroy(id) {

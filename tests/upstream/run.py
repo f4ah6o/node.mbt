@@ -75,7 +75,7 @@ def sha(file):
 
 def source_path(name, spec):
     directory = spec.get("directory", "parallel")
-    if directory not in {"parallel", "module-hooks", "es-module"} or Path(name).name != name:
+    if directory not in {"parallel", "module-hooks", "es-module", "async-hooks"} or Path(name).name != name:
         raise ValueError(f"Unreviewed source location: {directory}/{name}")
     return f"{directory}/{name}"
 
@@ -253,7 +253,7 @@ def exercise(source, spec, opts):
         return dict(row, status="NOT_RUN", reason=EXCLUDED[name])
     flags = [arg for line in source.read_text().splitlines() if line.startswith("// Flags:")
              for arg in line.split()[2:]]
-    if set(flags) - {"--expose-gc", "--expose_gc", "--expose-internals", "--no-warnings",
+    if set(flags) - {"--expose-gc", "--expose_gc", "--expose-internals", "--no-warnings", "--zero-fill-buffers",
                      "--experimental-test-module-mocks", "--experimental-require-module", "--enable-source-maps",
                      "--network-family-autoselection-attempt-timeout=123", "--no-network-family-autoselection",
                      "--no-node-snapshot", "--pending-deprecation", "--experimental-stream-iter",

@@ -70,19 +70,21 @@ fn utf8_into(text : String, output : FixedArray[Byte]) -> (Int32, Int32) {
 ///|
 /// A failed continuation consumes only the longest valid prefix. Streaming
 /// callers retain an incomplete suffix. A negative count marks a fatal error.
-fn utf8_read(
+fn utf8_scan(
   bytes : Bytes,
   streaming : Bool,
   fatal : Bool,
-  render~ : Bool = true,
-) -> (String, Int32) {
+  render : Bool,
+) -> (String, Int32, Int32) {
   let out = StringBuilder()
   let n = bytes.length()
   let mut i = 0
+  let mut units = 0
   while i < n {
     let first = bytes[i].to_int()
     i += 1
     if first <= 127 {
+      units += 1
       if render {
         out.write_char(first.to_byte().to_char())
       }
@@ -115,18 +117,40 @@ fn utf8_read(
       count += 1
     }
     if count == width {
+      units += if width == 4 { 2 } else { 1 }
       if render {
         out.write_char(cp.to_char().unwrap_or('\u{fffd}'))
       }
     } else if count < width && i == n && streaming {
-      return (out.to_string(), count)
+      return (out.to_string(), count, units)
     } else if fatal {
-      return ("", -1)
-    } else if render {
-      out.write_char('\u{fffd}')
+      return ("", -1, 0)
+    } else {
+      units += 1
+      if render {
+        out.write_char('\u{fffd}')
+      }
     }
   }
-  (out.to_string(), 0)
+  (out.to_string(), 0, units)
+}
+
+///|
+fn utf8_read(
+  bytes : Bytes,
+  streaming : Bool,
+  fatal : Bool,
+  render~ : Bool = true,
+) -> (String, Int32) {
+  let (text, pending, _) = utf8_scan(bytes, streaming, fatal, render)
+  (text, pending)
+}
+
+///|
+/// Count UTF-16 code units without creating the decoded string. A Buffer
+/// can be large enough for the resulting string to exceed the engine limit.
+fn utf8_length(bytes : Bytes) -> Int32 {
+  utf8_scan(bytes, false, false, false).2
 }
 
 ///|

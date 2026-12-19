@@ -124,8 +124,7 @@ test "worker network flags preserve explicit options and inherited defaults" {
   let flags = [
     "--dns-result-order=ipv4first", "--network-family-autoselection-attempt-timeout",
     "200", "--no-network-family-autoselection", "--network-family-autoselection",
-    "--enable-network-family-autoselection", "--dns-result-order", "verbatim",
-    "--network-family-autoselection-attempt-timeout=120",
+    "--enable-network-family-autoselection", "--dns-result-order", "verbatim", "--network-family-autoselection-attempt-timeout=120",
   ]
   for inherited in [false, true] {
     let args = []
@@ -145,10 +144,19 @@ test "worker network flags preserve explicit options and inherited defaults" {
 ///|
 test "worker invalid input types are rejected before any thread is created" {
   let bad = []
-  for flags in [
-    ["--input-type=bad"], ["--input-type="], ["--disable-warning", "--no-warnings"],
-  ] {
-    let _ = worker_flags(FixedArray::from_array(flags), false, _ => (), value => bad.push(value), _ => ())
+  for
+    flags in [
+      ["--input-type=bad"],
+      ["--input-type="],
+      ["--disable-warning", "--no-warnings"],
+    ] {
+    let _ = worker_flags(
+      FixedArray::from_array(flags),
+      false,
+      _ => (),
+      value => bad.push(value),
+      _ => (),
+    )
   }
   assert_eq(bad, [
     "--input-type must be \"module\",\"commonjs\", \"module-typescript\" or \"commonjs-typescript\"",

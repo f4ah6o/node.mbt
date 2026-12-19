@@ -2,10 +2,79 @@
 /// Stream chunks may be Buffers, decoded strings, or arbitrary JS values.
 /// Keep the original object for a full-chunk read, including in object mode.
 priv struct ReadQueue {
-  chunks : @deque.Deque[Value]
-  object_mode : Bool
-  mut high : Int32
-  mut length : Int32
+  state : State
+}
+
+///|
+extern "js" fn State::init_buffer(self : State, high : Int32) -> Unit =
+  #| (state, high) => {
+  #|   state.highWaterMark = high;
+  #|   state.buffer = [];
+  #|   state.bufferIndex = 0;
+  #|   state.length = 0;
+  #| }
+
+///|
+extern "js" fn State::set_count(
+  self : State,
+  key : String,
+  value : Int32,
+) -> Unit =
+  #| (state, key, value) => { state[key] = value; }
+
+///|
+extern "js" fn State::slots(self : State) -> Int32 =
+  #| state => state.buffer.length
+
+///|
+extern "js" fn State::first(self : State) -> Value =
+  #| state => state.buffer[state.bufferIndex]
+
+///|
+extern "js" fn State::store(self : State, index : Int32, chunk : Value) -> Unit =
+  #| (state, index, chunk) => { state.buffer[index] = chunk; }
+
+///|
+extern "js" fn State::prepend(self : State, chunk : Value) -> Unit =
+  #| (state, chunk) => { state.buffer.unshift(chunk); }
+
+///|
+extern "js" fn State::discard_prefix(self : State, count : Int32) -> Unit =
+  #| (state, count) => {
+  #|   if (count === state.buffer.length) state.buffer.length = 0;
+  #|   else state.buffer.splice(0, count);
+  #|   state.bufferIndex = 0;
+  #| }
+
+///|
+fn ReadQueue::new(state : State, high : Int32) -> ReadQueue {
+  state.init_buffer(high)
+  { state, }
+}
+
+///|
+fn ReadQueue::high(self : ReadQueue) -> Int32 {
+  self.state.count("highWaterMark")
+}
+
+///|
+fn ReadQueue::length(self : ReadQueue) -> Int32 {
+  self.state.count("length")
+}
+
+///|
+/// readableBuffer is an observable live array. Reuse consumed slots on
+/// unshift and release their references immediately on read. Compact only
+/// after a long run of reads so a long queue does not incur quadratic work.
+fn ReadQueue::advance(self : ReadQueue) -> Unit {
+  let state = self.state
+  let index = state.count("bufferIndex")
+  if index + 1 == state.slots() || index >= 1024 {
+    state.discard_prefix(index + 1)
+  } else {
+    state.store(index, empty_read())
+    state.set_count("bufferIndex", index + 1)
+  }
 }
 
 ///|
@@ -44,16 +113,23 @@ fn snapshot(chunks : @deque.Deque[Value]) -> FixedArray[Value] {
 
 ///|
 fn ReadQueue::put(self : ReadQueue, chunk : Value, front : Bool) -> Bool {
-  let count = if self.object_mode { 1 } else { size(chunk) }
+  let state = self.state
+  let count = if state.flag("objectMode") { 1 } else { size(chunk) }
   if count > 0 {
     if front {
-      self.chunks.push_front(chunk)
+      let index = state.count("bufferIndex")
+      if index > 0 {
+        state.set_count("bufferIndex", index - 1)
+        state.store(index - 1, chunk)
+      } else {
+        state.prepend(chunk)
+      }
     } else {
-      self.chunks.push_back(chunk)
+      state.store(state.slots(), chunk)
     }
-    self.length += count
+    state.set_count("length", self.length() + count)
   }
-  self.length == 0 || self.length < self.high
+  self.length() == 0 || self.length() < self.high()
 }
 
 ///|
@@ -65,27 +141,28 @@ fn ReadQueue::amount(
   ended : Bool,
   chunkwise : Bool,
 ) -> Int32 {
-  if want > self.high {
+  if want > self.high() {
     let mut next = 1
     while next < want && next < 0x40000000 {
       next *= 2
     }
-    self.high = next
+    self.state.set_count("highWaterMark", next)
   }
-  if want == 0 || self.length == 0 {
+  let length = self.length()
+  if want == 0 || length == 0 {
     0
-  } else if self.object_mode {
+  } else if self.state.flag("objectMode") {
     1
   } else if want < 0 {
     if chunkwise {
-      size(self.chunks[0])
+      size(self.state.first())
     } else {
-      self.length
+      length
     }
-  } else if want <= self.length {
+  } else if want <= length {
     want
   } else if ended {
-    self.length
+    length
   } else {
     0
   }
@@ -94,7 +171,7 @@ fn ReadQueue::amount(
 ///|
 fn ReadQueue::pull(self : ReadQueue, want : Int32, chunkwise : Bool) -> Bool {
   let available = self.amount(want, false, chunkwise)
-  self.length == 0 || self.length - available < self.high
+  self.length() == 0 || self.length() - available < self.high()
 }
 
 ///|
@@ -108,20 +185,24 @@ fn ReadQueue::take(
   if count <= 0 {
     return empty_read()
   }
-  self.length -= count
-  if self.object_mode || count == size(self.chunks[0]) {
-    return self.chunks.remove(0)
+  let state = self.state
+  state.set_count("length", self.length() - count)
+  let first = state.first()
+  if state.flag("objectMode") || count == size(first) {
+    self.advance()
+    return first
   }
   let mut remaining = count
   let parts = []
   while remaining > 0 {
-    let chunk = self.chunks.remove(0)
+    let chunk = state.first()
     let length = size(chunk)
     if remaining < length {
       parts.push(slice(chunk, 0, remaining))
-      self.chunks.push_front(slice(chunk, remaining, length))
+      state.store(state.count("bufferIndex"), slice(chunk, remaining, length))
       break
     }
+    self.advance()
     parts.push(chunk)
     remaining -= length
   }
@@ -195,27 +276,16 @@ fn WriteQueue::cancel(self : WriteQueue) -> Value {
 
 ///|
 extern "js" fn read_methods(
-  length : () -> Int32,
-  high : () -> Int32,
-  contents : () -> FixedArray[Value],
   put : (Value, Bool) -> Bool,
   take : (Int32, Bool, Bool) -> Value,
   pull : (Int32, Bool) -> Bool,
 ) -> Value =
-  #| (length, high, contents, put, take, pull) => ({ length, high, contents, put, take, pull })
+  #| (put, take, pull) => ({ put, take, pull })
 
 ///|
-fn read_queue(object_mode : Bool, high : Int32) -> Value {
-  let queue : ReadQueue = {
-    object_mode,
-    high,
-    length: 0,
-    chunks: @deque.Deque([]),
-  }
+fn read_queue(state : State, high : Int32) -> Value {
+  let queue = ReadQueue::new(state, high)
   read_methods(
-    () => queue.length,
-    () => queue.high,
-    () => snapshot(queue.chunks),
     (value, front) => queue.put(value, front),
     (want, ended, flow) => queue.take(want, ended, flow),
     (want, flow) => queue.pull(want, flow),
@@ -265,7 +335,7 @@ fn write_queue() -> Value {
 
 ///|
 extern "js" fn bind_streams(
-  read_queue : (Bool, Int32) -> Value,
+  read_queue : (State, Int32) -> Value,
   write_queue : () -> Value,
 ) -> Unit =
   #| (readQueue, writeQueue) => {

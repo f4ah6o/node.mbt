@@ -8,14 +8,36 @@ priv struct Task {
 }
 
 ///|
+priv struct Tick {
+  mut run : (() -> Unit)?
+}
+
+///|
 priv struct Scheduler {
-  ticks : @queue.Queue[() -> Unit]
+  ticks : @queue.Queue[Tick]
   check : @queue.Queue[Int32]
   ready : @queue.Queue[Int32]
   timers : @priority_queue.PriorityQueue[(Double, Int32)]
   tasks : Map[Int32, Task]
   mut sequence : Int32
   mut refs : Int32
+}
+
+///|
+fn Scheduler::enqueue(self : Scheduler, run : () -> Unit) -> Unit {
+  self.ticks.push({ run: Some(run) })
+}
+
+///|
+fn Scheduler::drain(self : Scheduler) -> Unit {
+  while self.ticks.pop() is Some(tick) {
+    // Queue.pop may keep the old slot until a later push. Drop the
+    // closure before it runs, even when the callback itself throws.
+    if tick.run is Some(callback) {
+      tick.run = None
+      callback()
+    }
+  }
 }
 
 ///|
@@ -143,12 +165,8 @@ extern "js" fn publish_scheduler(
 fn install_scheduler() -> Unit {
   let s = Scheduler::new()
   publish_scheduler(
-    cb => s.ticks.push(cb),
-    () => {
-      while s.ticks.pop() is Some(cb) {
-        cb()
-      }
-    },
+    cb => s.enqueue(cb),
+    () => s.drain(),
     () => !s.ticks.is_empty(),
     (cb, time, referenced) => s.schedule(cb, time, referenced),
     (id, ref_) => s.set_ref(id, ref_),
@@ -162,6 +180,23 @@ fn install_scheduler() -> Unit {
     () => s.refs,
     () => s.count_immediates(),
   )
+}
+
+///|
+test "a consumed tick releases its callback before reentrant scheduling" {
+  let s = Scheduler::new()
+  let events : Array[Int] = []
+  let slot : Tick = { run: None }
+  slot.run = Some(() => {
+    assert_true(slot.run is None) catch { _ => abort("tick retained") }
+    events.push(1)
+    s.enqueue(() => events.push(3))
+  })
+  s.ticks.push(slot)
+  s.enqueue(() => events.push(2))
+  s.drain()
+  assert_eq(events, [1, 2, 3])
+  assert_true(s.ticks.is_empty())
 }
 
 ///|

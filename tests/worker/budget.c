@@ -8,6 +8,16 @@ int nm_cached_import(JSContext *ctx, const char *name, JSValueConst attributes) 
     abort();
 }
 
+JSValue nm_trace_dynamic_import(JSContext *ctx, JSValueConst promise,
+                                JSValueConst specifier, JSValueConst parent) {
+    return JS_ThrowInternalError(ctx, "Unexpected dynamic import while measuring GC thresholds");
+}
+
+// No performance observer is registered on this isolated runtime.
+// A GC pass must leave optional observation hooks untouched.
+uint64_t nm_gc_now(void) { abort(); }
+void nm_gc_complete(void *observer, uint64_t start) { abort(); }
+
 static int exhausted;
 
 static void oom(void) {

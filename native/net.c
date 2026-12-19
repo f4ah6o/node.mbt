@@ -448,6 +448,10 @@ static JSValue tcp_configure(JSContext *ctx, JSValueConst self, int argc, JSValu
         else uv_unref((uv_handle_t *)&s->tcp);
     } else if (!strcmp(op, "noDelay")) rc = uv_tcp_nodelay(&s->tcp, enabled);
     else if (!strcmp(op, "keepAlive")) rc = configure_keepalive(s, enabled, delay, interval, count);
+    else if (!strcmp(op, "writeQueueSize")) {
+        JS_FreeCString(ctx, op);
+        return JS_NewInt64(ctx, (int64_t)uv_stream_get_write_queue_size((uv_stream_t *)&s->tcp));
+    }
     else if (!strcmp(op, "tos")) {
         int value = delay;
         JS_FreeCString(ctx, op);
@@ -501,9 +505,25 @@ static JSValue tcp_write(JSContext *ctx, JSValueConst self, int argc, JSValueCon
         if (base) JS_ThrowRangeError(ctx, "Invalid TCP byte range");
         return JS_EXCEPTION;
     }
-    /* A guest can mutate or detach a view while a write is pending. */
+    /* Hold the view while trying a synchronous send. libuv leaves queued
+       writes in order by returning EAGAIN if the stream is already busy. */
+    uv_buf_t bytes = uv_buf_init((char *)base + offset, (unsigned int)length);
+    int written = length ? uv_try_write((uv_stream_t *)&s->tcp, &bytes, 1) : 0;
+    if (written == UV_EAGAIN || written == UV_ENOSYS) written = 0;
+    if (written < 0 || (size_t)written > length) {
+        JS_FreeValue(ctx, ab);
+        return fail_uv(ctx, written < 0 ? written : UV_EIO, "write");
+    }
+    if ((size_t)written == length) {
+        JS_FreeValue(ctx, ab);
+        return JS_TRUE;
+    }
+    /* The guest may mutate or detach the view after we return. Copy just
+       the unsent suffix so the prefix is never transmitted a second time. */
+    offset += (size_t)written;
+    length -= (size_t)written;
     Transfer *t = calloc(1, sizeof(*t));
-    if (!t || !(t->buf.base = malloc(length ? length : 1))) {
+    if (!t || !(t->buf.base = malloc(length))) {
         free(t);
         JS_FreeValue(ctx, ab);
         return JS_ThrowOutOfMemory(ctx);
