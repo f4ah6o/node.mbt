@@ -1,0 +1,441 @@
+/* Thin libuv bindings. Async requests own their paths and byte snapshots, so
+ * workers never access values retained by QuickJS or a detached ArrayBuffer.
+ * Both entry points use the same request decoder and result conversion. */
+#include "host.h"
+#include <fcntl.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+typedef struct FsRequest FsRequest;
+
+struct FsRequest {
+    uv_fs_t req;
+    JSContext *ctx;
+    JSValue callback;
+    const char *name;
+    uv_fs_type op;
+    char *path, *dest;
+    uv_buf_t data;
+    int fd, a, b;
+    int64_t position;
+    double atime, mtime;
+    int raw;  /* byte names, or bigint for stat */
+    FsRequest *prev, *next;
+};
+
+/* A context never moves between threads. The list allows shutdown to release
+ * callbacks and cancel work still waiting in libuv's pool. */
+static _Thread_local FsRequest *pending;
+
+static int fs_bytes(JSContext *ctx, JSValueConst value, uv_buf_t *out) {
+    size_t start, len, size;
+    JSValue ab = JS_GetTypedArrayBuffer(ctx, value, &start, &len, NULL);
+    if (JS_IsException(ab)) return -1;
+    uint8_t *bytes = JS_GetArrayBuffer(ctx, &size, ab);
+    if (!bytes || start > size || len > size - start || len > INT_MAX) {
+        JS_FreeValue(ctx, ab);
+        if (bytes) JS_ThrowRangeError(ctx, "Invalid fs byte range");
+        return -1;
+    }
+    char *copy = malloc(len + 1);
+    if (copy) {
+        memcpy(copy, bytes + start, len);
+        copy[len] = 0;
+        *out = uv_buf_init(copy, (unsigned)len);
+    }
+    JS_FreeValue(ctx, ab);
+    if (copy) return 0;
+    JS_ThrowOutOfMemory(ctx);
+    return -1;
+}
+
+static char *fs_path(JSContext *ctx, JSValueConst value) {
+    size_t len;
+    char *path;
+    if (JS_IsString(value)) {
+        const char *str = JS_ToCStringLen(ctx, &len, value);
+        if (!str) return NULL;
+        path = malloc(len + 1);
+        if (path) memcpy(path, str, len + 1);
+        JS_FreeCString(ctx, str);
+        if (!path) {
+            JS_ThrowOutOfMemory(ctx);
+            return NULL;
+        }
+    } else {
+        uv_buf_t bytes;
+        if (fs_bytes(ctx, value, &bytes)) return NULL;
+        path = bytes.base;
+        len = bytes.len;
+    }
+    if (memchr(path, 0, len)) {
+        free(path);
+        JS_ThrowTypeError(ctx, "File path contains a null byte");
+        return NULL;
+    }
+    return path;
+}
+
+static void fs_release(FsRequest *r) {
+    if (r->ctx) JS_FreeValue(r->ctx, r->callback);
+    free(r->path);
+    free(r->dest);
+    free(r->data.base);
+    free(r);
+}
+
+static int fs_decode(FsRequest *r, const char *name, int argc, JSValueConst *args) {
+    /* p,d paths; f descriptor; a,b integers; o offset; l read length;
+     * w write bytes; t,u timestamps; ? optional result representation. */
+    static const struct {
+        const char *name;
+        uv_fs_type op;
+        const char *layout;
+    } operations[] = {
+        {"stat",      UV_FS_STAT,      "p?"},
+        {"lstat",     UV_FS_LSTAT,     "p?"},
+        {"fstat",     UV_FS_FSTAT,     "f?"},
+        {"statfs",    UV_FS_STATFS,    "p?"},
+        {"realpath",  UV_FS_REALPATH,  "p?"},
+        {"readlink",  UV_FS_READLINK,  "p?"},
+        {"scandir",   UV_FS_SCANDIR,   "p?"},
+        {"open",      UV_FS_OPEN,      "pab"},
+        {"close",     UV_FS_CLOSE,     "f"},
+        {"read",      UV_FS_READ,      "flo"},
+        {"write",     UV_FS_WRITE,     "fwo"},
+        {"access",    UV_FS_ACCESS,    "pa"},
+        {"fsync",     UV_FS_FSYNC,     "f"},
+        {"fdatasync", UV_FS_FDATASYNC, "f"},
+        {"ftruncate", UV_FS_FTRUNCATE, "fo"},
+        {"mkdir",     UV_FS_MKDIR,     "pa"},
+        {"mkdtemp",   UV_FS_MKDTEMP,   "p?"},
+        {"mkstemp",   UV_FS_MKSTEMP,   "p?"},
+        {"rmdir",     UV_FS_RMDIR,     "p"},
+        {"unlink",    UV_FS_UNLINK,    "p"},
+        {"rename",    UV_FS_RENAME,    "pd"},
+        {"link",      UV_FS_LINK,      "pd"},
+        {"symlink",   UV_FS_SYMLINK,   "pda"},
+        {"copyfile",  UV_FS_COPYFILE,  "pda"},
+        {"chmod",     UV_FS_CHMOD,     "pa"},
+        {"fchmod",    UV_FS_FCHMOD,    "fa"},
+        {"chown",     UV_FS_CHOWN,     "pab"},
+        {"fchown",    UV_FS_FCHOWN,    "fab"},
+        {"lchown",    UV_FS_LCHOWN,    "pab"},
+        {"utime",     UV_FS_UTIME,     "ptu"},
+        {"futime",    UV_FS_FUTIME,    "ftu"},
+        {"lutime",    UV_FS_LUTIME,    "ptu"},
+    };
+    JSContext *ctx = r->ctx;
+    const char *fmt = NULL;
+    for (size_t i = 0; i < sizeof(operations)/sizeof(operations[0]); ++i) {
+        if (strcmp(operations[i].name, name)) continue;
+        r->op = operations[i].op;
+        r->name = operations[i].name;
+        fmt = operations[i].layout;
+        break;
+    }
+    if (!fmt) {
+        JS_ThrowTypeError(ctx, "Unknown fs operation: %s", name);
+        return -1;
+    }
+    for (int i = 0; fmt[i]; ++i) {
+        if (i >= argc) {
+            if (fmt[i] == '?') break;
+            JS_ThrowTypeError(ctx, "Missing fs argument for %s", name);
+            return -1;
+        }
+        JSValueConst v = args[i];
+        switch (fmt[i]) {
+        case 'p': if (!(r->path = fs_path(ctx, v))) return -1; break;
+        case 'd': if (!(r->dest = fs_path(ctx, v))) return -1; break;
+        case 'f': if (JS_ToInt32(ctx, &r->fd, v)) return -1; break;
+        case 'a': if (JS_ToInt32(ctx, &r->a, v)) return -1; break;
+        case 'b': if (JS_ToInt32(ctx, &r->b, v)) return -1; break;
+        case 't': if (JS_ToFloat64(ctx, &r->atime, v)) return -1; break;
+        case 'u': if (JS_ToFloat64(ctx, &r->mtime, v)) return -1; break;
+        case 'o': if (JS_ToInt64Ext(ctx, &r->position, v)) return -1; break;
+        case 'w': if (fs_bytes(ctx, v, &r->data)) return -1; break;
+        case '?': r->raw = JS_ToBool(ctx, v); break;
+        case 'l': {
+            int32_t n;
+            if (JS_ToInt32(ctx, &n, v)) return -1;
+            if (n < 0) {
+                JS_ThrowRangeError(ctx, "Invalid fs.read length");
+                return -1;
+            }
+            char *buf = malloc(n ? (size_t)n : 1);
+            if (!buf) {
+                JS_ThrowOutOfMemory(ctx);
+                return -1;
+            }
+            r->data = uv_buf_init(buf, (unsigned)n);
+            break;
+        }
+        }
+    }
+    return 0;
+}
+
+static int fs_submit(FsRequest *r, uv_loop_t *loop, uv_fs_cb cb) {
+    uv_fs_t *q = &r->req;
+    const char *p = r->path;
+    q->data = r;
+    switch (r->op) {
+    case UV_FS_OPEN:      return uv_fs_open(loop, q, p, r->a, r->b, cb);
+    case UV_FS_CLOSE:     return uv_fs_close(loop, q, r->fd, cb);
+    case UV_FS_READ:      return uv_fs_read(loop, q, r->fd, &r->data, 1, r->position, cb);
+    case UV_FS_WRITE:     return uv_fs_write(loop, q, r->fd, &r->data, 1, r->position, cb);
+    case UV_FS_STAT:      return uv_fs_stat(loop, q, p, cb);
+    case UV_FS_LSTAT:     return uv_fs_lstat(loop, q, p, cb);
+    case UV_FS_FSTAT:     return uv_fs_fstat(loop, q, r->fd, cb);
+    case UV_FS_STATFS:    return uv_fs_statfs(loop, q, p, cb);
+    case UV_FS_REALPATH:  return uv_fs_realpath(loop, q, p, cb);
+    case UV_FS_READLINK:  return uv_fs_readlink(loop, q, p, cb);
+    case UV_FS_SCANDIR:   return uv_fs_scandir(loop, q, p, 0, cb);
+    case UV_FS_ACCESS:    return uv_fs_access(loop, q, p, r->a, cb);
+    case UV_FS_FSYNC:     return uv_fs_fsync(loop, q, r->fd, cb);
+    case UV_FS_FDATASYNC: return uv_fs_fdatasync(loop, q, r->fd, cb);
+    case UV_FS_FTRUNCATE: return uv_fs_ftruncate(loop, q, r->fd, r->position, cb);
+    case UV_FS_MKDIR:     return uv_fs_mkdir(loop, q, p, r->a, cb);
+    case UV_FS_MKDTEMP:   return uv_fs_mkdtemp(loop, q, p, cb);
+    case UV_FS_MKSTEMP:   return uv_fs_mkstemp(loop, q, p, cb);
+    case UV_FS_RMDIR:     return uv_fs_rmdir(loop, q, p, cb);
+    case UV_FS_UNLINK:    return uv_fs_unlink(loop, q, p, cb);
+    case UV_FS_RENAME:    return uv_fs_rename(loop, q, p, r->dest, cb);
+    case UV_FS_LINK:      return uv_fs_link(loop, q, p, r->dest, cb);
+    case UV_FS_SYMLINK:   return uv_fs_symlink(loop, q, p, r->dest, r->a, cb);
+    case UV_FS_COPYFILE:  return uv_fs_copyfile(loop, q, p, r->dest, r->a, cb);
+    case UV_FS_CHMOD:     return uv_fs_chmod(loop, q, p, r->a, cb);
+    case UV_FS_FCHMOD:    return uv_fs_fchmod(loop, q, r->fd, r->a, cb);
+    case UV_FS_CHOWN:     return uv_fs_chown(loop, q, p, r->a, r->b, cb);
+    case UV_FS_FCHOWN:    return uv_fs_fchown(loop, q, r->fd, r->a, r->b, cb);
+    case UV_FS_LCHOWN:    return uv_fs_lchown(loop, q, p, r->a, r->b, cb);
+    case UV_FS_UTIME:     return uv_fs_utime(loop, q, p, r->atime, r->mtime, cb);
+    case UV_FS_FUTIME:    return uv_fs_futime(loop, q, r->fd, r->atime, r->mtime, cb);
+    case UV_FS_LUTIME:    return uv_fs_lutime(loop, q, p, r->atime, r->mtime, cb);
+    default:              return UV_EINVAL;
+    }
+}
+
+static JSValue fs_number(JSContext *ctx, uint64_t value, int bigint) {
+    return bigint ? JS_NewBigUint64(ctx, value) : JS_NewFloat64(ctx, (double)value);
+}
+
+static JSValue fs_stat(JSContext *ctx, uv_stat_t *s, int bigint) {
+    JSValue obj = JS_NewObjectProto(ctx, JS_NULL);
+    if (JS_IsException(obj)) return obj;
+#define FIELD(key) JS_SetPropertyStr(ctx, obj, #key, fs_number(ctx, s->st_##key, bigint))
+    FIELD(dev); FIELD(mode); FIELD(nlink); FIELD(uid); FIELD(gid);
+    FIELD(rdev); FIELD(blksize); FIELD(ino); FIELD(size); FIELD(blocks);
+#undef FIELD
+    const uv_timespec_t times[] = {s->st_atim, s->st_mtim, s->st_ctim, s->st_birthtim};
+    const char *names[] = {"atime", "mtime", "ctime", "birthtime"};
+    for (int i = 0; i < 4; i++) {
+        JSValue parts = JS_NewArray(ctx);
+        JS_SetPropertyUint32(ctx, parts, 0, JS_NewInt64(ctx, times[i].tv_sec));
+        JS_SetPropertyUint32(ctx, parts, 1, JS_NewInt64(ctx, times[i].tv_nsec));
+        JS_SetPropertyStr(ctx, obj, names[i], parts);
+    }
+    return obj;
+}
+
+static JSValue fs_statfs(JSContext *ctx, uv_statfs_t *s, int bigint) {
+    JSValue obj = JS_NewObjectProto(ctx, JS_NULL);
+    if (JS_IsException(obj)) return obj;
+#define FIELD(key) JS_SetPropertyStr(ctx, obj, #key, fs_number(ctx, s->f_##key, bigint))
+    FIELD(type); FIELD(bsize); FIELD(blocks); FIELD(bfree); FIELD(bavail); FIELD(files); FIELD(ffree);
+#undef FIELD
+    return obj;
+}
+
+static JSValue fs_uint8(JSContext *ctx, const char *buf, size_t n) {
+    JSValue bytes = JS_NewArrayBufferCopy(ctx, (const uint8_t *)buf, n);
+    if (JS_IsException(bytes)) return bytes;
+    /* QuickJS's direct C constructor expects offset and length slots even
+     * when a JavaScript caller could omit both arguments. */
+    JSValue args[] = { bytes, JS_UNDEFINED, JS_UNDEFINED };
+    JSValue view = JS_NewTypedArray(ctx, 3, args, JS_TYPED_ARRAY_UINT8);
+    JS_FreeValue(ctx, bytes);
+    return view;
+}
+
+static JSValue fs_name(JSContext *ctx, const char *name, int raw) {
+    return raw ? fs_uint8(ctx, name, strlen(name)) : JS_NewString(ctx, name);
+}
+
+static JSValue fs_entries(FsRequest *r) {
+    JSContext *ctx = r->ctx;
+    JSValue array = JS_NewArray(ctx);
+    if (JS_IsException(array)) return array;
+    uv_dirent_t ent;
+    uint32_t n = 0;
+    int rc;
+    while ((rc = uv_fs_scandir_next(&r->req, &ent)) == 0) {
+        JSValue name = fs_name(ctx, ent.name, r->raw);
+        if (JS_IsException(name) ||
+            JS_SetPropertyUint32(ctx, array, n++, name) < 0 ||
+            JS_SetPropertyUint32(ctx, array, n++, JS_NewInt32(ctx, ent.type)) < 0) {
+            JS_FreeValue(ctx, array);
+            return JS_EXCEPTION;
+        }
+    }
+    if (rc == UV_EOF) return array;
+    JS_FreeValue(ctx, array);
+    return JS_Throw(ctx, nm_error(ctx, rc, "scandir", r->path));
+}
+
+static JSValue fs_value(FsRequest *r, int status) {
+    JSContext *ctx = r->ctx;
+    uv_fs_t *q = &r->req;
+    if (status < 0) {
+        JSValue err = nm_error(ctx, status, r->name, r->path);
+        if (r->dest) JS_SetPropertyStr(ctx, err, "dest", JS_NewString(ctx, r->dest));
+        return JS_Throw(ctx, err);
+    }
+    switch (r->op) {
+    case UV_FS_STAT:
+    case UV_FS_LSTAT:
+    case UV_FS_FSTAT:    return fs_stat(ctx, &q->statbuf, r->raw);
+    case UV_FS_STATFS:   return fs_statfs(ctx, q->ptr, r->raw);
+    case UV_FS_MKDTEMP:  return fs_name(ctx, q->path, r->raw);
+    case UV_FS_MKSTEMP: {
+        JSValue file = JS_NewObjectProto(ctx, JS_NULL);
+        JS_SetPropertyStr(ctx, file, "fd", JS_NewInt32(ctx, status));
+        JS_SetPropertyStr(ctx, file, "path", fs_name(ctx, q->path, r->raw));
+        return file;
+    }
+    case UV_FS_REALPATH:
+    case UV_FS_READLINK: return fs_name(ctx, q->ptr, r->raw);
+    case UV_FS_SCANDIR:  return fs_entries(r);
+    case UV_FS_OPEN:
+    case UV_FS_WRITE:    return JS_NewInt32(ctx, status);
+    case UV_FS_READ:     return fs_uint8(ctx, r->data.base, (size_t)status);
+    default:             return JS_UNDEFINED;
+    }
+}
+
+static void fs_done(uv_fs_t *req) {
+    FsRequest *r = req->data;
+    JSContext *ctx = r->ctx;
+    if (r->prev) r->prev->next = r->next;
+    else pending = r->next;
+    if (r->next) r->next->prev = r->prev;
+    if (ctx) {
+        JSValue args[] = { JS_NULL, fs_value(r, (int)req->result) };
+        if (JS_IsException(args[1])) {
+            args[0] = JS_GetException(ctx);
+            args[1] = JS_UNDEFINED;
+        }
+        nm_enqueue(ctx, r->callback, 2, args);
+        JS_FreeValue(ctx, args[0]);
+        JS_FreeValue(ctx, args[1]);
+    } else if ((r->op == UV_FS_OPEN || r->op == UV_FS_MKSTEMP) && req->result >= 0) {
+        close((int)req->result);
+    }
+    uv_fs_req_cleanup(req);
+    fs_release(r);
+}
+
+static JSValue fs_call(JSContext *ctx, int argc, JSValueConst *argv, int async) {
+    const int skip = async ? 2 : 1;
+    if (argc < skip || (async && !JS_IsFunction(ctx, argv[1]))) {
+        return JS_ThrowTypeError(ctx, "Missing fs operation or callback");
+    }
+    const char *name = JS_ToCString(ctx, argv[0]);
+    if (!name) return JS_EXCEPTION;
+    if (!async && !strcmp(name, "retryDelay") && argc == 2) {
+        uint32_t ms;
+        JS_FreeCString(ctx, name);
+        if (JS_ToUint32(ctx, &ms, argv[1])) return JS_EXCEPTION;
+        uv_sleep(ms);
+        return JS_UNDEFINED;
+    }
+    FsRequest *r = calloc(1, sizeof(*r));
+    if (!r) {
+        JS_FreeCString(ctx, name);
+        return JS_ThrowOutOfMemory(ctx);
+    }
+    r->ctx = ctx;
+    r->callback = async ? JS_DupValue(ctx, argv[1]) : JS_UNDEFINED;
+    int rc = fs_decode(r, name, argc - skip, argv + skip);
+    JS_FreeCString(ctx, name);
+    if (rc < 0) {
+        fs_release(r);
+        return JS_EXCEPTION;
+    }
+
+    if (async) {
+        r->next = pending;
+        if (pending) pending->prev = r;
+        pending = r;
+        rc = fs_submit(r, nm_loop(ctx), fs_done);
+        if (rc < 0) {
+            /* A failed submission has no libuv callback. Schedule the error
+             * through the same host queue, exactly once. */
+            r->req.result = rc;
+            fs_done(&r->req);
+        }
+        return JS_UNDEFINED;
+    }
+
+    rc = fs_submit(r, NULL, NULL);
+    JSValue result = fs_value(r, rc);
+    uv_fs_req_cleanup(&r->req);
+    fs_release(r);
+    return result;
+}
+
+static JSValue fs_sync(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    (void)self;
+    return fs_call(ctx, argc, argv, 0);
+}
+
+static JSValue fs_async(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    (void)self;
+    return fs_call(ctx, argc, argv, 1);
+}
+
+void nm_shutdown_fs(JSContext *ctx) {
+    for (FsRequest *r = pending; r; r = r->next) {
+        if (r->ctx != ctx) continue;
+        JS_FreeValue(ctx, r->callback);
+        r->ctx = NULL;
+        if (r->op != UV_FS_CLOSE) uv_cancel((uv_req_t *)&r->req);
+    }
+}
+
+int nm_install_fs(JSContext *ctx, JSValueConst host) {
+    JSValue c = JS_NewObjectProto(ctx, JS_NULL);
+    if (JS_IsException(c)) return -1;
+#define ADD(x) JS_SetPropertyStr(ctx, c, #x, JS_NewInt32(ctx, x))
+    ADD(UV_FS_SYMLINK_DIR); ADD(UV_FS_SYMLINK_JUNCTION);
+    ADD(UV_DIRENT_UNKNOWN); ADD(UV_DIRENT_FILE); ADD(UV_DIRENT_DIR);
+    ADD(UV_DIRENT_LINK); ADD(UV_DIRENT_FIFO); ADD(UV_DIRENT_SOCKET);
+    ADD(UV_DIRENT_CHAR); ADD(UV_DIRENT_BLOCK);
+    ADD(S_IFMT); ADD(S_IFREG); ADD(S_IFDIR); ADD(S_IFCHR); ADD(S_IFBLK);
+    ADD(S_IFIFO); ADD(S_IFLNK); ADD(S_IFSOCK);
+    ADD(O_RDONLY); ADD(O_WRONLY); ADD(O_RDWR); ADD(O_CREAT); ADD(O_EXCL);
+    ADD(O_NOCTTY); ADD(O_TRUNC); ADD(O_APPEND); ADD(O_DIRECTORY); ADD(O_NOFOLLOW);
+    ADD(O_SYNC); ADD(O_DSYNC); ADD(O_NONBLOCK);
+#ifdef O_NOATIME
+    ADD(O_NOATIME);
+#endif
+#ifdef O_DIRECT
+    ADD(O_DIRECT);
+#endif
+    ADD(S_IRWXU); ADD(S_IRUSR); ADD(S_IWUSR); ADD(S_IXUSR);
+    ADD(S_IRWXG); ADD(S_IRGRP); ADD(S_IWGRP); ADD(S_IXGRP);
+    ADD(S_IRWXO); ADD(S_IROTH); ADD(S_IWOTH); ADD(S_IXOTH);
+    ADD(F_OK); ADD(R_OK); ADD(W_OK); ADD(X_OK);
+    ADD(UV_FS_COPYFILE_EXCL); ADD(UV_FS_COPYFILE_FICLONE); ADD(UV_FS_COPYFILE_FICLONE_FORCE);
+    ADD(UV_FS_O_FILEMAP); ADD(UV_FS_O_TEMPORARY); ADD(UV_FS_O_SHORT_LIVED);
+    ADD(UV_FS_O_SEQUENTIAL); ADD(UV_FS_O_RANDOM);
+#undef ADD
+    if (JS_SetPropertyStr(ctx, host, "fsConstants", c) < 0) return -1;
+    if (nm_bind(ctx, host, "fsSync", fs_sync, 1) < 0) return -1;
+    return nm_bind(ctx, host, "fsAsync", fs_async, 2);
+}

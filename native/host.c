@@ -293,6 +293,7 @@ static int bindings(JSContext *ctx, JSValueConst host) {
     JS_SetPropertyStr(ctx, host, "pid", JS_NewInt32(ctx, getpid()));
     JS_SetPropertyStr(ctx, host, "ppid", JS_NewInt32(ctx, getppid()));
     setstr(ctx, host, "uvVersion", uv_version_string());
+    if (nm_install_fs(ctx, host) < 0) return -1;
     return 0;
 }
 
@@ -300,6 +301,7 @@ static void dispose(void *opaque) {
     Engine *e = opaque;
     if (e->closing) return;
     e->closing = 1;
+    if (e->ctx) nm_shutdown_fs(e->ctx);
     if (e->initialized) {
         uv_close((uv_handle_t *)&e->timeout, NULL);
         uv_run(&e->loop, UV_RUN_DEFAULT);

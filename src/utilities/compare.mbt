@@ -1,0 +1,266 @@
+///|
+/// Keep JS identity, cycles, symbol keys, and object prototypes intact across
+/// the bridge. Values are only held for the duration of a comparison.
+#external
+priv type JSValue
+
+///|
+extern "js" fn same(a : JSValue, b : JSValue) -> Bool =
+  #| (a, b) => Object.is(a, b)
+
+///|
+extern "js" fn loose(a : JSValue, b : JSValue) -> Bool =
+  #| (a, b) => a == b
+
+///|
+extern "js" fn is_object(a : JSValue) -> Bool =
+  #| a => a !== null && typeof a === 'object'
+
+///|
+extern "js" fn same_prototype(a : JSValue, b : JSValue) -> Bool =
+  #| (a, b) => Object.getPrototypeOf(a) === Object.getPrototypeOf(b)
+
+///|
+extern "js" fn tag(a : JSValue) -> String =
+  #| a => Object.prototype.toString.call(a).slice(8, -1)
+
+///|
+extern "js" fn unbox(a : JSValue) -> JSValue =
+  #| a => a.valueOf()
+
+///|
+extern "js" fn regex_equal(a : JSValue, b : JSValue) -> Bool =
+  #| (a, b) => a.source === b.source && a.flags === b.flags && a.lastIndex === b.lastIndex
+
+///|
+extern "js" fn own_keys(
+  a : JSValue,
+  symbols : Bool,
+  skip_indices : Bool,
+) -> FixedArray[JSValue] =
+  #| (a, symbols, skipIndices) => {
+  #|   const keys = symbols ? Reflect.ownKeys(a) : Object.keys(a);
+  #|   return keys.filter(k =>
+  #|     !(skipIndices && typeof k === 'string' && (k >>> 0) < 4294967295 && String(k >>> 0) === k)
+  #|     && Object.prototype.propertyIsEnumerable.call(a, k));
+  #| }
+
+///|
+extern "js" fn enumerable(a : JSValue, key : JSValue) -> Bool =
+  #| (a, key) => Object.prototype.propertyIsEnumerable.call(a, key)
+
+///|
+extern "js" fn value_for(a : JSValue, key : JSValue) -> JSValue =
+  #| (a, key) => a[key]
+
+///|
+extern "js" fn field(a : JSValue, key : String) -> JSValue =
+  #| (a, key) => a[key]
+
+///|
+extern "js" fn has_field(a : JSValue, key : String) -> Bool =
+  #| (a, key) => Object.prototype.hasOwnProperty.call(a, key)
+
+///|
+extern "js" fn as_list(a : JSValue) -> FixedArray[JSValue] =
+  #| a => a
+
+///|
+extern "js" fn has_index(a : JSValue, i : Int) -> Bool =
+  #| (a, i) => Object.prototype.hasOwnProperty.call(a, i)
+
+///|
+extern "js" fn map_entries(a : JSValue) -> FixedArray[FixedArray[JSValue]] =
+  #| a => Array.from(a.entries())
+
+///|
+extern "js" fn is_buffer_view(a : JSValue) -> Bool =
+  #| a => ArrayBuffer.isView(a)
+
+///|
+extern "js" fn buffer_bytes(a : JSValue) -> FixedArray[Byte] =
+  #| a => ArrayBuffer.isView(a) ? new Uint8Array(a.buffer, a.byteOffset, a.byteLength) : new Uint8Array(a)
+
+///|
+priv struct Comparison {
+  strict : Bool
+  partial : Bool
+  prototypes : Bool
+  active : Array[(JSValue, JSValue)]
+}
+
+///|
+fn deep_equal(
+  actual : JSValue,
+  expected : JSValue,
+  strict : Bool,
+  partial : Bool,
+  prototypes : Bool,
+) -> Bool {
+  let comparison : Comparison = { strict, partial, prototypes, active: [] }
+  comparison.compare(actual, expected)
+}
+
+///|
+fn Comparison::compare(
+  self : Comparison,
+  actual : JSValue,
+  expected : JSValue,
+) -> Bool {
+  if same(actual, expected) {
+    return true
+  }
+  if !is_object(actual) || !is_object(expected) {
+    return !self.strict && !is_object(actual) && !is_object(expected) && loose(actual, expected)
+  }
+  if self.prototypes && !same_prototype(actual, expected) {
+    return false
+  }
+  let kind = tag(actual)
+  if kind != tag(expected) {
+    return false
+  }
+  // Shared references need not have the same identity after traversal, but a
+  // back edge must refer to the paired ancestor, not just any visited object.
+  for (left, right) in self.active {
+    if same(actual, left) || same(expected, right) {
+      return same(actual, left) && same(expected, right)
+    }
+  }
+  self.active.push((actual, expected))
+  defer ignore(self.active.pop())
+  let mut skip_indices = false
+  match kind {
+    "Promise" | "WeakMap" | "WeakSet" => return false
+    "Date" | "Number" | "String" | "Boolean" | "BigInt" | "Symbol" => {
+      if !same(unbox(actual), unbox(expected)) {
+        return false
+      }
+    }
+    "RegExp" => if !regex_equal(actual, expected) { return false }
+    "Error" => {
+      for name in ["name", "message", "cause", "errors"] {
+        if (name == "cause" || name == "errors") &&
+          has_field(actual, name) != has_field(expected, name) &&
+          (!self.partial || has_field(expected, name)) {
+          return false
+        }
+        if (!self.partial || name == "name" || has_field(expected, name)) &&
+          !self.compare(field(actual, name), field(expected, name)) {
+          return false
+        }
+      }
+    }
+    "Map" | "Set" => {
+      if !self.compare_collection(actual, expected, kind == "Map") {
+        return false
+      }
+    }
+    "Array" => {
+      if !self.compare_array(actual, expected) {
+        return false
+      }
+      skip_indices = true
+    }
+    _ if kind == "ArrayBuffer" || kind == "SharedArrayBuffer" || is_buffer_view(actual) => {
+      if !compare_bytes(buffer_bytes(actual), buffer_bytes(expected), self.partial) {
+        return false
+      }
+      skip_indices = true
+    }
+    _ => ()
+  }
+  let right_keys = own_keys(expected, self.strict, skip_indices)
+  if !self.partial && own_keys(actual, self.strict, skip_indices).length() != right_keys.length() {
+    return false
+  }
+  for key in right_keys {
+    if !enumerable(actual, key) || !self.compare(value_for(actual, key), value_for(expected, key)) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn Comparison::compare_array(
+  self : Comparison,
+  actual : JSValue,
+  expected : JSValue,
+) -> Bool {
+  let left = as_list(actual)
+  let right = as_list(expected)
+  if left.length() < right.length() || (!self.partial && left.length() != right.length()) {
+    return false
+  }
+  let mut index = 0
+  for i = 0; i < right.length(); i = i + 1 {
+    let exists = has_index(expected, i)
+    while index < left.length() {
+      if has_index(actual, index) == exists && (!exists || self.compare(left[index], right[i])) {
+        break
+      }
+      if !self.partial {
+        return false
+      }
+      index += 1
+    }
+    if index == left.length() {
+      return false
+    }
+    index += 1
+  }
+  true
+}
+
+///|
+fn Comparison::compare_collection(
+  self : Comparison,
+  actual : JSValue,
+  expected : JSValue,
+  keyed : Bool,
+) -> Bool {
+  let left = map_entries(actual)
+  let right = map_entries(expected)
+  if left.length() < right.length() || (!self.partial && left.length() != right.length()) {
+    return false
+  }
+  let used = FixedArray::make(left.length(), false)
+  for pair in right {
+    let mut found = false
+    for i = 0; i < left.length(); i = i + 1 {
+      if !used[i] && self.compare(left[i][0], pair[0]) &&
+        (!keyed || self.compare(left[i][1], pair[1])) {
+        used[i] = true
+        found = true
+        break
+      }
+    }
+    if !found {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn compare_bytes(
+  actual : FixedArray[Byte],
+  expected : FixedArray[Byte],
+  partial : Bool,
+) -> Bool {
+  if actual.length() < expected.length() || (!partial && actual.length() != expected.length()) {
+    return false
+  }
+  let mut index = 0
+  for b in expected {
+    while partial && index < actual.length() && actual[index] != b {
+      index += 1
+    }
+    if index == actual.length() || actual[index] != b {
+      return false
+    }
+    index += 1
+  }
+  true
+}

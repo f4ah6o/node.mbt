@@ -7,9 +7,9 @@ QJS := .deps/quickjs/src/native
 CPPFLAGS += -isystem $(QJS) -isystem .deps/libuv-v1.48.0/include -isystem $(MOON_HOME)/include -D_GNU_SOURCE
 CFLAGS ?= -O2 -g -fno-strict-aliasing -fwrapv
 QJS_OBJ := $(addprefix build/qjs-,quickjs.o cutils.o dtoa.o libregexp.o libunicode.o)
-HOST_OBJ := build/host.o build/embedded.o
-JS_LIB := lib/events.js lib/path.js lib/process.js lib/loader.js
-JS_SRC := $(shell find src/runtime src/stream src/path -name '*.mbt' -o -name moon.pkg)
+HOST_OBJ := build/host.o build/fs.o build/embedded.o
+JS_LIB := lib/buffer.js lib/events.js lib/path.js lib/process.js lib/utilities.js lib/fs.js lib/loader.js
+JS_SRC := $(shell find src/runtime src/stream src/path src/buffer src/fs src/utilities -name '*.mbt' -o -name moon.pkg)
 
 .PHONY: all test deps
 all: dist/node-mbt

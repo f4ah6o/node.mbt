@@ -10,4 +10,6 @@ void nm_enqueue(JSContext *ctx, JSValueConst fn, int argc, JSValueConst *argv);
 JSValue nm_error(JSContext *ctx, int uv_negative, const char *syscall, const char *path);
 int nm_bind(JSContext *ctx, JSValueConst host, const char *name, JSCFunction *func, int arity);
 
+int nm_install_fs(JSContext *ctx, JSValueConst host);
+void nm_shutdown_fs(JSContext *ctx);
 #endif

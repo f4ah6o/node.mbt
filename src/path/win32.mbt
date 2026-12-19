@@ -62,6 +62,7 @@ fn get_root(path : String, windows : Bool) -> Root {
 
 ///|
 fn reserved(device : StringView) -> Bool {
+  guard device.length() == 3 || device.length() == 4 else { return false }
   let name = device.to_owned().to_upper()
   match name {
     "NUL" | "AUX" | "PRN" | "CON" => true
@@ -162,3 +163,63 @@ fn namespaced(path : String, resolved : String) -> String {
 /// expansions such as capital dotted I.
 extern "js" fn fold(value : String) -> String =
   #| value => value.toLowerCase()
+
+///|
+/// Node retains trailing separators of root shares when the source is a
+/// complete prefix. Compare UTF-16 offsets only while folding doesn't expand
+/// the text. Otherwise the caller compares components in their original form.
+fn win_relative(from : String, to : String) -> String? {
+  let source = fold(from)
+  let target = fold(to)
+  if source == target {
+    return Some("")
+  }
+  if source.length() != from.length() || target.length() != to.length() {
+    return None
+  }
+  let a = source.trim(chars="\\")
+  let b = target.trim(chars="\\")
+  let dest = to.trim_start(chars="\\")
+  let mut split = -1
+  let mut i = 0
+  while i < a.length() && i < b.length() && a[i] == b[i] {
+    if a[i] == 92 {
+      split = i
+    }
+    i += 1
+  }
+  if i < a.length() && i < b.length() {
+    if split < 0 {
+      return Some(to)
+    }
+  } else {
+    if i < b.length() {
+      if b[i] == 92 {
+        return Some(dest[i + 1:].to_owned())
+      }
+      if i == 2 {
+        return Some(dest[i:].to_owned())
+      }
+    }
+    if i < a.length() {
+      if a[i] == 92 {
+        split = i
+      } else if i == 2 {
+        split = 3
+      }
+    }
+    if split < 0 {
+      split = 0
+    }
+  }
+  let result : Array[String] = []
+  for j = split + 1; j <= a.length(); j = j + 1 {
+    if j == a.length() || a[j] == 92 {
+      result.push("..")
+    }
+  }
+  if result.is_empty() && split < b.length() && b[split] == 92 {
+    split += 1
+  }
+  Some(result.join("\\") + dest[split:b.length()].to_owned())
+}

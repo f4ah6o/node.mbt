@@ -146,6 +146,9 @@ fn resolve(
 
 ///|
 fn relative(from : String, to : String, windows : Bool) -> String {
+  if windows && win_relative(from, to) is Some(rel) {
+    return rel
+  }
   let separator = sep(windows)
   let left = from.split(separator).filter(s => !s.is_empty()).to_array()
   let right = to.split(separator).filter(s => !s.is_empty()).to_array()

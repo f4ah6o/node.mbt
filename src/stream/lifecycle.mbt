@@ -105,9 +105,7 @@ fn begin_finish(state : State) -> String {
     state.set("finalCalled", true)
     return "final"
   }
-  if !state.flag("prefinished") ||
-    state.flag("finishScheduled") ||
-    state.count("pendingcb") > 0 {
+  if !state.flag("prefinished") || state.flag("finishScheduled") {
     return "wait"
   }
   state.set("finishScheduled", true)

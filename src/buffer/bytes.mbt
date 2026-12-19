@@ -1,0 +1,100 @@
+///|
+fn compare(a : Bytes, b : Bytes) -> Int32 {
+  for i in 0..<a.length().min(b.length()) {
+    if a[i] < b[i] {
+      return -1
+    }
+    if a[i] > b[i] {
+      return 1
+    }
+  }
+  a.length().compare(b.length())
+}
+
+///|
+fn find(
+  bytes : Bytes,
+  needle : Bytes,
+  offset : Int32,
+  backwards : Bool,
+  wide : Bool,
+) -> Int32 {
+  let len = bytes.length()
+  let offset = if offset < 0 { offset + len } else { offset }
+  if needle.is_empty() {
+    return offset.clamp(min=0, max=len)
+  }
+  if (backwards && offset < 0) || (!backwards && offset >= len) {
+    return -1
+  }
+  let start = offset.clamp(min=0, max=len)
+  if wide {
+    let size = needle.length() & -2
+    if size == 0 || size > len {
+      return -1
+    }
+    let last = (len - size) & -2
+    let mut i = if backwards { start.min(last) & -2 } else { start & -2 }
+    while i >= 0 && i <= last {
+      if bytes.range_equal(start=i, needle, other_start=0, len=size) {
+        return i
+      }
+      i += if backwards { -2 } else { 2 }
+    }
+    return -1
+  }
+  if backwards {
+    let stop = start + needle.length().min(len - start)
+    bytes[:stop].rev_find(needle).unwrap_or(-1)
+  } else {
+    match bytes[start:].find(needle) {
+      Some(n) => start + n
+      None => -1
+    }
+  }
+}
+
+///|
+fn swap(bytes : FixedArray[Byte], width : Int32) -> Unit {
+  for i = 0; i < bytes.length(); i = i + width {
+    for j in 0..<(width / 2) {
+      bytes.swap(i + j, i + width - 1 - j)
+    }
+  }
+}
+
+///|
+/// Node's variable-width integer APIs allow up to six bytes, so doubles
+/// represent the complete signed and unsigned ranges exactly.
+fn read_int(
+  bytes : Bytes,
+  start : Int32,
+  size : Int32,
+  le : Bool,
+  signed : Bool,
+) -> Double {
+  let most = if le { start + size - 1 } else { start }
+  let mut value = if signed && bytes[most] >= 128 { -1.0 } else { 0.0 }
+  for i in 0..<size {
+    let offset = if le { most - i } else { most + i }
+    value = value * 256.0 + bytes[offset].to_double()
+  }
+  value
+}
+
+///|
+fn write_int(
+  bytes : FixedArray[Byte],
+  start : Int32,
+  size : Int32,
+  le : Bool,
+  value : Double,
+) -> Int32 {
+  let mut value = value.trunc()
+  for i in 0..<size {
+    let offset = if le { start + i } else { start + size - 1 - i }
+    bytes[offset] = (value % 256.0).to_int().to_byte()
+    value = (value / 256.0).floor()
+  }
+  start + size
+}
