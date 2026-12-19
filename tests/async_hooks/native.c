@@ -71,6 +71,23 @@ int main(void) {
         if (nm_install_async_hooks(ctx, global) < 0) return 1;
         JS_FreeValue(ctx, global);
         if (evaluate(ctx,
+            "let closed=[]; resourceFactory(value => () => closed.push(value.id));")) return 7;
+        if (evaluate(ctx,
+            "for(let i=0;i<5;i++){using a={id:i}, b={id:-i};a.self=a;if(i===1) continue;}"
+            "for(using obj of [{id:5}])break;"
+            "function early(){using v={id:6};return v.id;}"
+            "if(early()!==6||closed.join()!=='0,0,-1,1,-2,2,-3,3,-4,4,5,6')throw Error('using');"
+            "for(const text of ['using a={}, b=;', 'using a={}; return [',"
+            "'for(using x={}, y=;){}', 'for(using x of []) { if(']){"
+            "try{new Function(text);throw Error('invalid using accepted')}catch(e){"
+            "if(!(e instanceof SyntaxError))throw e;}}")) return 7;
+        if (evaluate(ctx,
+            "const phases=[0,0,0,0,0];let observed;"
+            "function observe(phase,resource,parent){phases[phase]++;"
+            " if(phase===2){const f={v:asyncFrame().v,resource,parent};f.self=f;return f;}}"
+            "asyncObserver(observe,true);asyncFrame({v:'task'});"
+            "microtask(()=>{observed=asyncFrame().v});")) return 8;
+        if (evaluate(ctx,
             "let release;const p=new Promise(r=>release=r);const got=[];"
             "for(const n of ['a','b','c']){const s={v:n};s.identity=s;asyncFrame(s);"
             " (async()=>{await p;got.push(asyncFrame().v);await 0;got.push(asyncFrame().v);})();"
@@ -81,7 +98,17 @@ int main(void) {
                 if (j > 50 || JS_ExecutePendingJob(rt, NULL) < 0) return 3;
             }
             if (evaluate(ctx,
-                "if(got.join('')!=='aabbccabc'||asyncFrame().v!=='release')throw Error('wrong: '+got)")) return 4;
+                "if(got.join('')!=='aabbccabc'||asyncFrame().v!=='release')throw Error('wrong: '+got);"
+                "if(phases[3]!==9||phases[4]!==9||observed!=='task')throw Error('hooks: '+phases);"
+                "asyncObserver(()=>{throw Error('observer failure')},true);"
+                "const errorTest=new Promise(()=>{});asyncObserver(observe,false);")) return 4;
+            if (JS_ExecutePendingJob(rt, NULL) != -1) return 9;
+            JSValue exception = JS_GetException(ctx);
+            const char *text = JS_ToCString(ctx, exception);
+            if (!text || strcmp(text, "Error: observer failure")) return 10;
+            JS_FreeCString(ctx, text);
+            JS_FreeValue(ctx, exception);
+            if (JS_IsJobPending(rt)) return 11;
         }
         if (evaluate(ctx, "const dead=new Promise(()=>{});dead.then(()=>asyncFrame());")) return 5;
         JS_RunGC(rt);

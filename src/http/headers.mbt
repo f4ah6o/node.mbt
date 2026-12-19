@@ -280,7 +280,7 @@ fn Head::start(
     self.url = url.to_owned()
     self.version = version_of(version)
   } else {
-    self.version = version_of(first)
+    self.version = if first == "HTTP/0.9" { "0.9" } else { version_of(first) }
     let (code, reason) = rest.split_once(" ").unwrap_or((rest, ""))
     guard code.length() == 3 && size_number(code, 10UL) is Some(status) else {
       raise Failure("HPE_INVALID_STATUS")

@@ -18,7 +18,8 @@ HERE = Path(__file__).resolve().parent
 ENV = {"PATH": "", "LANG": "C.UTF-8", "TZ": "UTC", "NODE_DISABLE_COMPILE_CACHE": "1"}
 PIN = "v26.15.0"
 TIMEOUT = 7
-LOCAL = ("settings", "memory", "compat", "multiplex")
+LOCAL = ("settings", "memory", "compat", "multiplex", "state", "file")
+APPS = ("hono", "fastify")
 
 
 def result(command, code, out, err, **extra):
@@ -39,7 +40,8 @@ def exchange(server, client, transport, cwd):
     if transport == "tls":
         make_credentials = runpy.run_path(str(HERE.parent / "tls" / "fixtures.py"))["make_credentials"]
         make_credentials(cwd)
-    command = [server, "server.cjs", transport]
+    application = transport in APPS
+    command = [server, "app.cjs" if application else "server.cjs", transport]
     p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, env=ENV)
     first = b""
     details = {}
@@ -50,7 +52,8 @@ def exchange(server, client, transport, cwd):
         first = p.stdout.readline()
         port = re.fullmatch(rb"LISTEN (\d+)\n", first)
         if port and 1 <= int(port[1]) <= 65535:
-            pair["client"] = run([client, "client.cjs", port[1].decode(), transport], cwd)
+            fixture = "app-client.cjs" if application else "client.cjs"
+            pair["client"] = run([client, fixture, port[1].decode(), transport], cwd)
             if pair["client"]["exit"] != 0 and p.poll() is None:
                 p.kill()
                 details["stopped_after_client_error"] = True
@@ -69,13 +72,19 @@ def exchange(server, client, transport, cwd):
     return pair
 
 
-def exercise(server, client, name):
+def exercise(server, client, name, modules):
     with tempfile.TemporaryDirectory(prefix="node-mbt-http2-") as temp:
         cwd = Path(temp)
         for source in HERE.glob("*.cjs"):
             shutil.copyfile(source, cwd / source.name)
         if name in LOCAL:
             return {name: run([server, name + ".cjs"], cwd)}
+        app = name.removesuffix("-memory")
+        if app in APPS:
+            (cwd / "node_modules").symlink_to(modules, target_is_directory=True)
+            shutil.copyfile(HERE.parent / "apps" / "fixtures" / "hono-app.mjs", cwd / "hono-app.mjs")
+            if name.endswith("-memory"):
+                return {"application": run([server, "app.cjs", app, "memory"], cwd)}
         return exchange(server, client, name, cwd)
 
 
@@ -90,7 +99,8 @@ def classify(reference, candidate):
                 return "CRASH"
             if res["exit"] != 0 or res["stderr"] or not res["stdout"]:
                 return "FAIL"
-            marker = {"memory": "closed", "multiplex": "closed", "compat": "SERVER_DONE", "client": "CLIENT_DONE",
+            marker = {"memory": "closed", "multiplex": "closed", "state": "closed", "file": "closed",
+                      "compat": "SERVER_DONE", "application": "APPLICATION_DONE", "client": "CLIENT_DONE",
                       "server": "CLOSED"}.get(key)
             if marker and not res["stdout"].endswith(marker + "\n"):
                 return "FAIL"
@@ -108,6 +118,7 @@ def main():
     ap.add_argument("--runtime", type=Path, default=HERE.parents[1] / "dist/node-mbt")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--mode", choices=("all", "protocol", "tcp", "tls"), default="all")
+    ap.add_argument("--modules", type=Path, help="Also run Hono and Fastify from tests/apps/node_modules")
     args = ap.parse_args()
     node = args.node.resolve()
     runtime = args.runtime.resolve()
@@ -121,20 +132,33 @@ def main():
                                "status, stream IDs and decoded bodies. The fixture checks every byte "
                                "of the binary echo before reporting its size.",
               "cases": []}
+    if args.modules:
+        args.modules = args.modules.resolve()
+        pinned = json.loads((HERE.parent / "apps" / "package.json").read_text())["dependencies"]
+        report["packages"] = {}
+        for dependency in ("hono", "@hono/node-server", "fastify"):
+            manifest = args.modules / dependency / "package.json"
+            if not manifest.is_file() or json.loads(manifest.read_text())["version"] != pinned[dependency]:
+                ap.error(f"expected {dependency}@{pinned[dependency]} under --modules")
+            report["packages"][dependency] = pinned[dependency]
     cases = []
     if args.mode in ("all", "protocol"):
         cases.extend((name, name, runtime, runtime) for name in LOCAL)
+        if args.modules:
+            cases.extend((name + "-memory", name + "-memory", runtime, runtime) for name in APPS)
     for transport in ("tcp", "tls"):
         if args.mode in ("all", transport):
             cases.extend([(transport + "-server", transport, runtime, node),
                           (transport + "-client", transport, node, runtime),
                           (transport + "-both", transport, runtime, runtime)])
+    if args.modules and args.mode in ("all", "tcp"):
+        cases.extend((name + "-tcp", name, runtime, node) for name in APPS)
     references = {}
     for case, name, server, client in cases:
         if name not in references:
-            references[name] = exercise(node, node, name)
+            references[name] = exercise(node, node, name, args.modules)
         reference = references[name]
-        actual = exercise(server, client, name)
+        actual = exercise(server, client, name, args.modules)
         status = classify(reference, actual)
         report["cases"].append({"case": case, "status": status, "reference": reference, "actual": actual})
         report["summary"] = dict(Counter(row["status"] for row in report["cases"]))

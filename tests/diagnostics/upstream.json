@@ -1,0 +1,23 @@
+{
+  "version": "v26.15.0",
+  "commit": "d818f1a89471e73fe9d139b743784b7a9d24224c",
+  "files": {
+    "common/index.js": "86ed9ed1eb8bf4f40c49c59f0b7afd79545c7b931ae3793631a6fe9f0c071196",
+    "parallel/test-diagnostics-channel-has-subscribers.js": "f45355d6191bbbcef10fa8693727c0db02bf5e8505f87e05b1ada609fa9c67f6",
+    "parallel/test-diagnostics-channel-object-channel-pub-sub.js": "5fde2ccd25def931fdc701c1ffd43635bf551f517b03277874d69c994c0255ff",
+    "parallel/test-diagnostics-channel-pub-sub.js": "2e370322949406c61b658d615d7670072bca48a15360f8e4f09842832ac1c698",
+    "parallel/test-diagnostics-channel-symbol-named.js": "2fd5e8312995283ac34b5a9c4e3360d14637a2ac86dc6d24e87d1e6d4833af60",
+    "parallel/test-diagnostics-channel-sync-unsubscribe.js": "82d5d60ffd0439ae6064039a79d7ad27309a1e6286b0bdc9cafe54bb4d912158",
+    "parallel/test-diagnostics-channel-bounded-channel.js": "193727cc3e020b2556137346be958be1bd28c31c8adfc89654262e5353f5ed8c",
+    "parallel/test-diagnostics-channel-bounded-channel-run.js": "c2937a058774e2fe10d685790439453f92d2589a9b837991433a35cbb7530d41",
+    "parallel/test-diagnostics-channel-bounded-channel-scope.js": "4622e9e298ac08a2cdda03bf064c0343d468c504ce5cd1bc176e5f96cc5ac632",
+    "parallel/test-diagnostics-channel-tracing-channel-args-types.js": "0ef9e7beefec489a6f26039433e0033e0282ea03f47239238cd4e0230f4ce6bf",
+    "parallel/test-diagnostics-channel-tracing-channel-sync.js": "f6386797eb0f1792d6b4ca5b9dfed8374619ec178542c458e1fac8f263716391",
+    "parallel/test-diagnostics-channel-tracing-channel-sync-error.js": "c9e8b641f961707356ef00c2943b3d948eaa741be5dbb7805cb7dd60ad98c10c",
+    "parallel/test-diagnostics-channel-tracing-channel-promise.js": "e3695a1a51a7ef40ba41c25430877a2682e2059cf566d6641d05ba2795262a69",
+    "parallel/test-diagnostics-channel-tracing-channel-promise-run-stores.js": "29a2d0c6131ef63cd8b706e2e9cba6b38e9cdd869b69a615e95d64c1c4b92d00",
+    "parallel/test-diagnostics-channel-tracing-channel-callback.js": "8dd2f7203d3e6da2942691ea6c4f984c3cafa6d6e5a57cb8dd5850694d691111",
+    "parallel/test-diagnostics-channel-tracing-channel-callback-error.js": "a8782e29365cff05e1683173340ac58687311261bb554451192f434e7e57a81e",
+    "parallel/test-diagnostics-channel-tracing-channel-context.js": "6ba7bf23c78e5157d311f881816a7b8eee5be472c254db0441a7b04f21ccc512"
+  }
+}

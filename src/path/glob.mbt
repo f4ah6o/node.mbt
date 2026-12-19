@@ -350,7 +350,7 @@ fn glob_range(body : StringView) -> Array[String]? {
     1
   }
   let count = (end - start).abs() / step + 1
-  guard count <= 4096 else { return None }
+  guard count <= 4096 else { return Some([]) }
   let padded = (first.length() > 1 && first.has_prefix("0")) ||
     (last.length() > 1 && last.has_prefix("0")) ||
     first.has_prefix("-0") ||
@@ -374,40 +374,77 @@ fn glob_range(body : StringView) -> Array[String]? {
 }
 
 ///|
-fn matches_glob(path : String, pattern : String, windows : Bool) -> Bool {
-  let segments = glob_parts(path, windows)
-  let pending = [pattern]
-  let mut expanded = 0
-  while pending.pop() is Some(candidate) {
-    let mut left = -1
-    let mut split = false
-    for i = 0; i < candidate.length(); i = i + 1 {
-      if candidate[i] == 123 {
-        left = i
-      } else if candidate[i] == 125 && left >= 0 {
-        let body = candidate[left + 1:i]
-        let alternatives = if body.contains(",") {
-          Some(body.split(",").map(s => s.to_owned()).to_array())
-        } else {
-          glob_range(body)
+priv struct Brace {
+  start : Int32
+  mut last : Int32
+  options : Array[String]
+}
+
+///|
+/// Choose the outermost group at the earliest position. Commas in a nested
+/// group do not split its parent. Literal braces may surround a valid group.
+fn first_brace(pattern : String) -> (Int32, Int32, Array[String])? {
+  let stack : Array[Brace] = []
+  let mut result = None
+  for i = 0; i < pattern.length(); i = i + 1 {
+    if pattern[i] == 123 {
+      stack.push({ start: i, last: i + 1, options: [], })
+    } else if pattern[i] == 44 && !stack.is_empty() {
+      let group = stack[stack.length() - 1]
+      if group.options.length() < 4096 {
+        group.options.push(pattern[group.last:i].to_owned())
+      }
+      group.last = i + 1
+    } else if pattern[i] == 125 && stack.pop() is Some(group) {
+      if group.options.is_empty() {
+        if pattern[group.last:i].contains("..") &&
+          glob_range(pattern[group.last:i]) is Some(items) {
+          result = Some((group.start, i, items))
         }
-        if alternatives is Some(options) {
-          let before = candidate[:left].to_owned()
-          let after = candidate[i + 1:].to_owned()
-          for option in options {
-            expanded += 1
-            if expanded > 4096 {
-              return false
-            }
-            pending.push(before + option + after)
-          }
-          split = true
-          break
-        }
-        left = -1
+      } else {
+        group.options.push(pattern[group.last:i].to_owned())
+        result = Some((group.start, i, group.options))
+      }
+      if stack.is_empty() && result is Some(_) {
+        break
       }
     }
-    if !split && glob_path(segments, candidate) {
+  }
+  result
+}
+
+///|
+/// Both fs.glob and path.matchesGlob interpret braces before matching segments.
+/// A stack keeps the traversal iterative and visits alternatives in input order.
+fn expand_glob(pattern : String) -> FixedArray[String] {
+  if !pattern.contains("{") || !pattern.contains("}") {
+    return [pattern]
+  }
+  let pending = [pattern]
+  let result = []
+  while pending.pop() is Some(candidate) {
+    if first_brace(candidate) is Some((left, right, options)) {
+      if options.is_empty() ||
+        options.length() + pending.length() + result.length() > 4096 {
+        return []
+      }
+      let before = candidate[:left].to_owned()
+      let after = candidate[right + 1:].to_owned()
+      for i = options.length() - 1; i >= 0; i = i - 1 {
+        pending.push(before + options[i] + after)
+      }
+    } else {
+      result.push(candidate)
+    }
+  }
+  FixedArray::from_array(result)
+}
+
+///|
+fn matches_glob(path : String, pattern : String, windows : Bool) -> Bool {
+  let segments = glob_parts(path, windows)
+  for candidate in expand_glob(pattern) {
+    if glob_path(segments, candidate) {
       return true
     }
   }

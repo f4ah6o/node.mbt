@@ -40,3 +40,27 @@ test "client close allows a final authenticated response" {
   assert_true(advance(client, "peerClose"))
   assert_true(advance(client, "ended"))
 }
+
+///|
+test "wire protocol list boundaries" {
+  assert_true(valid_protocols(b""))
+  assert_true(valid_protocols(b"\x02h2\x08http/1.1"))
+  assert_false(valid_protocols(b"\x00"))
+  assert_false(valid_protocols(b"\x02h2\x04abc"))
+}
+
+///|
+test "name selection keeps pending data inaccessible" {
+  let s = create(true, true)
+  assert_true(advance(s, "start"))
+  assert_true(advance(s, "choose"))
+  assert_eq(negotiate(s, true), "")
+  assert_false(advance(s, "receive"))
+  assert_true(advance(s, "selected"))
+  assert_false(advance(s, "selected"))
+  assert_eq(negotiate(s, true), "secureConnection")
+  assert_true(match_context("*.service.test", "worker.service.test"))
+  assert_true(match_context("A.test", "a.test"))
+  assert_false(match_context("*.service.test", "a.b.service.test"))
+  assert_false(match_context("*.service.test", "service.test"))
+}

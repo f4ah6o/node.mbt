@@ -1,0 +1,28 @@
+{
+  "node-v26.15.0.tar.xz": {
+    "url": "https://nodejs.org/dist/v26.15.0/node-v26.15.0.tar.xz",
+    "commit": "d818f1a89471e73fe9d139b743784b7a9d24224c",
+    "sha256": "b41e7fba2d7ecb25d3a6155bb6a4308023ac1df783e05ae078d3e24340235f4b"
+  },
+  "nodecute.tar.gz": {
+    "url": "https://codeload.github.com/f4ah6o/nodecute/tar.gz/31bfd4ae1d1eb532ad4ada7bce733aae856c8c45",
+    "sha256": "f4e98cd840bcf18bc7958b9529c29deb0175d41d0ef2c070173b96c1f62c7dba"
+  },
+  "emoon.tar.gz": {
+    "url": "https://codeload.github.com/f4ah6o/emoon/tar.gz/7713afdff85bb39076430be6cf4a1bfcd55644d1",
+    "sha256": "dba5c859339871b87df22002dbb4bf36f12961aae3edc0fbbeb68c684ace19b4"
+  },
+  "gpui-main.tar.gz": {
+    "url": "https://codeload.github.com/gpui-mbt/gpui.mbt/tar.gz/45b8e0c2acb4ee54b3dc458833dfa470b9e13132",
+    "sha256": "96191fcfd6512b8c92ec7523769348efd8c16b25e741c4a6ad5282cc1c39306e"
+  },
+  "dsh.tar.gz": {
+    "url": "https://codeload.github.com/deepseek-ai/deepseek-harness/tar.gz/5cbf6b8d614020bb10f4c1343b0f26c61a40767f",
+    "sha256": "9a795c9c629a19a2edb11e7e435e05c0960179ccb69c5bfad15bee0317bc1cd3",
+    "lock_sha256": "6b4957cad7f79eb81e18c46489795d718a91900b1300be880c4feb4d44d7917c"
+  },
+  "pnpm.tgz": {
+    "url": "https://registry.npmjs.org/pnpm/-/pnpm-11.28.5.tgz",
+    "sha256": "1ef4e447a68713656064f3f174c0f44719960a043a3fe2299169d08cf1dbf8ee"
+  }
+}

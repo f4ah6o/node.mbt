@@ -179,3 +179,23 @@ test "idle parsers discard in-flight messages and accept a new direction" {
   pool.release(res)
   assert_eq(pool.idle.length(), 1)
 }
+
+///|
+test "queued agent handoff and idle timeout hints" {
+  assert_eq(
+    release_action(true, true, false, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0),
+    "handoff",
+  )
+  assert_eq(
+    release_action(true, false, false, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0),
+    "close",
+  )
+  assert_eq(
+    release_action(true, false, true, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0),
+    "idle",
+  )
+  assert_eq(idle_timeout(5000, "timeout=2, max=20", 1000), 1000)
+  assert_eq(idle_timeout(5000, "timeout=1", 1000), -1)
+  assert_eq(idle_timeout(5000, "timeout=200", 1000), 5000)
+  assert_eq(idle_timeout(5000, "timeout=unknown", 1000), 5000)
+}

@@ -14,6 +14,7 @@ typedef struct ModuleRecord {
 
 struct ModuleStore {
     ModuleRecord *head;
+    JSContext *main;
 };
 
 void nm_free_modules(JSContext *ctx, ModuleStore *store) {
@@ -28,6 +29,15 @@ void nm_free_modules(JSContext *ctx, ModuleStore *store) {
 }
 
 static char *normalize(JSContext *ctx, const char *base, const char *id, void *opaque) {
+    if (ctx != ((ModuleStore *)opaque)->main) {
+        JSValue error = JS_NewError(ctx);
+        JS_SetPropertyStr(ctx, error, "code", JS_NewString(ctx, "ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING"));
+        JS_DefinePropertyValueStr(ctx, error, "message",
+            JS_NewString(ctx, "A dynamic import callback was not specified."),
+            JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+        JS_Throw(ctx, error);
+        return NULL;
+    }
     JSValue args[] = { JS_NewString(ctx, id), JS_NewString(ctx, base ? base : "") };
     JSValue result = nm_call(ctx, "esmResolve", 2, args);
     JS_FreeValue(ctx, args[0]);
@@ -193,6 +203,7 @@ ModuleStore *nm_install_modules(JSContext *ctx, JSValueConst host) {
         nm_bind(ctx, host, "checkModule", check_module, 2)) return NULL;
     ModuleStore *store = calloc(1, sizeof(*store));
     if (!store) { JS_ThrowOutOfMemory(ctx); return NULL; }
+    store->main = ctx;
     JS_SetModuleLoaderFunc2(JS_GetRuntime(ctx), normalize, load, NULL, store);
     return store;
 }

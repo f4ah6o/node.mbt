@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+"""Build and exercise paired nodecute and emoon copies. See README.md."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+
+HERE = Path(__file__).resolve().parent
+SOURCES = json.loads((HERE / 'sources.json').read_text())
+NODE = 'node-v26.15.0.tar.xz'
+STEPS = ('prepare', 'configure', 'compile', 'stage', 'embed', 'test')
+# Keep auto-detected features (e.g. Temporal via a local Rust installation) identical.
+NODE_ENV = {'PATH': '/usr/local/bin:/usr/bin:/bin'}
+EMOON_EXE = 'moon/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe'
+VM_TESTS = ('ipc_send', 'main_loader_ipc', 'main_loader_authority', 'menu_quit',
+            'protocol_load_url_virtual', 'preload_document', 'web_primitives', 'web_request')
+
+
+def sha256(path):
+    with path.open('rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def write_json(path, data):
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + '\n')
+
+
+class Pair:
+    def __init__(self, opt):
+        self.work = opt.work.resolve()
+        self.output = opt.output.resolve() if opt.output else self.work / 'results'
+        self.archives = opt.archives.resolve() if opt.archives else self.work / 'sources'
+        self.node = Path(shutil.which(opt.node) or opt.node).resolve()
+        self.jobs = opt.jobs
+        self.work.mkdir(parents=True, exist_ok=True)
+        self.output.mkdir(parents=True, exist_ok=True)
+        self.temp = self.work / 'tmp'
+        self.temp.mkdir(exist_ok=True)
+        self.env = {
+            'LANG': 'C.UTF-8',
+            'PATH': os.pathsep.join([str(self.node.parent), os.environ['PATH']]),
+            'TMPDIR': str(self.temp),
+            'XDG_CACHE_HOME': str(self.work / 'cache'),
+            'MOON_DEP_CACHE': str(self.work / 'dep-cache'),
+            'RUST_LOG': 'warn',
+        }
+        for key in ('HOME', 'MOON_HOME', 'LD_LIBRARY_PATH'):
+            if key in os.environ:
+                self.env[key] = os.environ[key]
+        self.cute = self.work / 'nodecute'
+        self.emoon = self.work / 'emoon'
+        self.failures = []
+        self.label = 'common'
+
+    def run(self, name, argv, *, cwd=None, env=None, timeout=300, required=True,
+            stdin=None, contains=(), excludes=(), expected_code=0):
+        """A command receipt is visible while building, including interrupted runs."""
+        directory = cwd or self.work
+        prefix = self.label + '.' + name + '.'
+        command = list(map(str, argv))
+        receipt = self.output / (prefix + 'json')
+        record = dict(command=command, cwd=str(directory), status='RUNNING', expected_code=expected_code,
+                      started=time.time(), stdout=prefix + 'stdout', stderr=prefix + 'stderr')
+        if env:
+            record['options'] = {k: v for k, v in env.items() if k != 'PATH'}
+        write_json(receipt, record)
+        print(prefix[:-1], flush=True)
+        with (self.output / record['stdout']).open('wb') as out, \
+             (self.output / record['stderr']).open('wb') as err:
+            try:
+                proc = subprocess.run(command, cwd=directory, input=stdin, stdout=out,
+                                      stderr=err, env=self.env | (env or {}), timeout=timeout)
+                status = 'PASS' if proc.returncode == expected_code else (
+                    'CRASH' if proc.returncode < 0 else 'FAIL')
+                record.update(status=status, code=proc.returncode)
+            except subprocess.TimeoutExpired:
+                record.update(status='TIMEOUT', code=None)
+            except OSError as error:
+                record.update(status='NOT_RUN', code=None, reason=str(error))
+        if record['status'] == 'PASS' and (contains or excludes):
+            result = (self.output / record['stdout']).read_text()
+            missing = [s for s in contains if s not in result]
+            unexpected = [s for s in excludes if s in result]
+            if missing or unexpected:
+                record.update(status='DIFF', missing=missing, unexpected=unexpected)
+        record.update(finished=time.time())
+        write_json(receipt, record)
+        if record['status'] != 'PASS':
+            self.failures.append(prefix[:-1])
+            if required:
+                raise RuntimeError(f"Command failed, see {receipt}")
+        return self.output / record['stdout']
+
+    def extract(self, source, dest):
+        archive = self.archives / source
+        if sha256(archive) != SOURCES[source]['sha256']:
+            raise ValueError(f'{archive} SHA-256 mismatch')
+        # Never run the destructive nodecute configure pass over a previous copy.
+        dest.mkdir()
+        self.run('unpack-' + source, ['tar', '-xf', archive, '--strip-components=1'],
+                 cwd=dest)
+
+    def prepare(self):
+        version = self.run('version', [self.node, '--version']).read_text().strip()
+        if version != 'v26.15.0':
+            raise ValueError('Expected Node.js v26.15.0 as the reference')
+        self.run('moon', ['moon', 'version', '--all'])
+        self.extract('nodecute.tar.gz', self.cute)
+        self.extract('emoon.tar.gz', self.emoon)
+        self.extract('gpui-main.tar.gz', self.work / 'gpui')
+        for target in ('native', 'js'):
+            self.run('nodecute-tests-' + target,
+                     ['moon', 'test', '--target', target], cwd=self.cute)
+        (self.emoon / 'moon.work').write_text('members = [".", "../gpui"]\n')
+        self.run('emoon-check', ['moon', 'check', '--target', 'native', 'cmd/emoon'],
+                 cwd=self.emoon)
+        # Use the exact upstream script body and resolve its filesystem import
+        # at emoon's pinned version, rather than the newest registry release.
+        tool = self.work / 'emoon-plan'
+        tool.mkdir()
+        text = (self.emoon / 'scripts/build_libnode.mbtx').read_text()
+        header, imports, body = text.split('----\n', 2)
+        if header:
+            raise ValueError('Unexpected emoon plan script header')
+        (tool / 'moon.mod').write_text('name = "node-mbt/emoon-plan"\n'
+                                       'version = "0.0.0"\nimport { "moonbitlang/x@0.5.9", }\n')
+        (tool / 'moon.pkg').write_text(imports + 'pkgtype(kind: "executable")\n')
+        (tool / 'main.mbt').write_text(body)
+        base = (self.cute / 'profiles/cute-emoon.toml').read_text()
+        variant = base.replace('[build]', '[modules]\nreplace = ["path"]\n\n[build]')
+        plans = []
+        for profile, args, output in [
+            ('base', ['plan', 'cute-emoon'], 'plan.json'),
+            ('override', ['plan-toml', variant], 'plan-override.json'),
+        ]:
+            result = self.run('plan-' + profile, ['moon', 'run', '--target', 'native',
+                               'cmd/cute', '--', *args], cwd=self.cute)
+            plan = json.loads(result.read_text())
+            if plan['upstream_commit'] != SOURCES[NODE]['commit']:
+                raise ValueError('The nodecute plan has a different upstream commit')
+            write_json(self.work / output, plan)
+            plans.append({k: v for k, v in plan.items()
+                          if k not in ('patches', 'moonbit_replacements')})
+        if plans[0] != plans[1]:
+            raise ValueError('Feature profile drift between the two plans')
+        self.run('generate', [sys.executable, HERE / 'path_module.py',
+                              self.work / 'replacement-path.cjs'])
+        self.run('generated-js', [sys.executable, HERE.parent / 'path/run.py',
+                 '--node', self.node, '--library', self.work / 'replacement-path.cjs',
+                 '--output', self.output / 'generated-js.json'])
+
+    def use(self, label):
+        self.label = label
+        self.replacing = label == 'replacement'
+        self.src = self.work / label
+        self.plan_file = self.work / ('plan-override.json' if self.replacing else 'plan.json')
+        self.plan = json.loads(self.plan_file.read_text())
+        self.stage_dir = self.work / (label + '-libnode')
+        self.runtime_dir = self.work / (label + '-runtime')
+        self.smoke_dir = self.work / (label + '-smoke')
+        self.binary = self.runtime_dir / EMOON_EXE
+        self.smoke = self.smoke_dir / 'emoon_node_smoke'
+
+    def configure(self):
+        self.extract(NODE, self.src)
+        for index, patch in enumerate(self.plan['patches'], 1):
+            self.run(f'patch-{index}', ['git', 'apply', self.cute / patch], cwd=self.src)
+        excluded = self.work / 'exclude.txt'
+        excluded.write_text('\n'.join(self.plan['js2c_excludes']) + '\n')
+        flags = [*self.plan['configure_flags'], '--js2c-exclude-file=' + str(excluded)]
+        target = self.src / 'lib/path.js'
+        original = sha256(target)
+        if self.replacing:
+            replacement = self.work / 'replacement-path.cjs'
+            overrides = self.work / 'override.txt'
+            overrides.write_text(f'lib/path.js={replacement}\n')
+            flags.append('--js2c-override-file=' + str(overrides))
+        self.run('configure', ['python3', './configure.py', *flags], cwd=self.src, env=NODE_ENV)
+        if self.replacing:
+            if sha256(target) != sha256(replacement) or original == sha256(target):
+                raise ValueError('Expected generated path.js in the replacement tree')
+            if sha256(self.src / 'out/nodecute_orig/lib/path.js') != original:
+                raise ValueError('The pre-override source is not the upstream file')
+        elif sha256(target) != original:
+            raise ValueError('Baseline source changed during configure')
+        write_json(self.output / (self.label + '.path-hashes.json'),
+                   dict(upstream=original, configured=sha256(target)))
+
+        self.verify_pair()
+
+    def verify_pair(self):
+        configs = [self.work / label / 'config.gypi' for label in ('baseline', 'replacement')]
+        if not all(path.exists() for path in configs):
+            return
+        base, other = [json.loads(path.read_text().split('\n', 1)[1]) for path in configs]
+        override = other['variables'].pop('node_js2c_override_file', None)
+        if not override or base != other:
+            raise ValueError('The effective configurations differ beyond the JS replacement')
+        write_json(self.output / 'features.json', {
+            'status': 'PASS', 'ignored_difference': 'node_js2c_override_file',
+            'config_sha256': [sha256(path) for path in configs],
+            'temporal': base['variables']['v8_enable_temporal_support'],
+        })
+
+    def compile(self):
+        self.verify_pair()
+        self.run('build', ['nice', '-n', '10', 'make', f'-j{self.jobs}', 'V=0'],
+                 cwd=self.src, env=NODE_ENV, timeout=None)
+
+    def stage(self):
+        plan = self.run('manifest', ['moon', 'run', '--target', 'native', '.', '--',
+                        '--plan', self.plan_file, '--patches-dir', self.cute, '--plan-only'],
+                        cwd=self.work / 'emoon-plan')
+        marker = '=== Effective nodecute-manifest.json (plan-only) ==='
+        manifest = json.loads(plan.read_text().split(marker, 1)[1])
+        if manifest['effective_configure_flags'] != self.plan['configure_flags']:
+            raise ValueError('emoon requested other configure flags')
+        lib = self.stage_dir / 'lib'
+        headers = self.stage_dir / 'include/node'
+        lib.mkdir(parents=True, exist_ok=True)
+        headers.mkdir(parents=True, exist_ok=True)
+        write_json(self.stage_dir / 'nodecute-manifest.json', manifest)
+        release = self.src / 'out/Release'
+        archives = sorted((release / 'obj.target').rglob('*.a'))
+        if (release / 'libnode.a').is_file():
+            archives = [a for a in archives if a.name != 'libnode.a']
+            archives.append(release / 'libnode.a')
+        staged = {}
+        for archive in archives:
+            dest = lib / archive.name
+            if archive.name in staged:
+                raise ValueError(f'Duplicate static library name: {archive}')
+            with archive.open('rb') as f:
+                thin = f.read(8) == b'!<thin>\n'
+            if thin:
+                instructions = f'CREATE {dest}\nADDLIB {archive.relative_to(release)}\nSAVE\nEND\n'
+                self.run('ar-' + archive.name, ['ar', '-M'], cwd=release,
+                         stdin=instructions.encode())
+            else:
+                shutil.copyfile(archive, dest)
+            with dest.open('rb') as f:
+                if f.read(8) != b'!<arch>\n':
+                    raise ValueError(f'Invalid standalone archive: {dest}')
+            staged[archive.name] = {'source': str(archive.relative_to(release)),
+                                    'sha256': sha256(dest), 'bytes': dest.stat().st_size}
+        if not (lib / 'libnode.a').is_file():
+            raise ValueError('Missing static libnode archive')
+        write_json(self.output / (self.label + '.archives.json'), staged)
+        for name in ('node', 'node_version', 'node_api', 'node_api_types',
+                     'js_native_api', 'js_native_api_types'):
+            shutil.copyfile(self.src / f'src/{name}.h', headers / (name + '.h'))
+        for dep in ('v8', 'uv'):
+            shutil.copytree(self.src / f'deps/{dep}/include', headers, dirs_exist_ok=True)
+
+    def embed(self):
+        self.run('smoke-configure', ['cmake', '-S', 'native/libnode_shim', '-B',
+                 self.smoke_dir, '-G', 'Ninja', '-DEMOON_LIBNODE_DIR=' + str(self.stage_dir)],
+                 cwd=self.emoon)
+        self.run('smoke-build', ['cmake', '--build', self.smoke_dir], cwd=self.emoon)
+        # moon.work adds the module name to the build directory. Keep all
+        # upstream compiler, linker and launch commands. Only the path of the
+        # resulting binary differs from a non-workspace build.
+        build = (self.emoon / 'scripts/build_linux_runtime.sh').read_text()
+        original = 'moon/native/release/build/cmd/emoon/emoon.exe'
+        if build.count(original) != 1:
+            raise ValueError('Unexpected emoon build script layout')
+        script = self.work / 'build-emoon-linux.sh'
+        script.write_text(build.replace(original, EMOON_EXE))
+        self.run('emoon-build', ['bash', script, self.runtime_dir],
+                 cwd=self.emoon, env={'EMOON_LIBNODE_DIR': str(self.stage_dir)}, timeout=1800)
+
+    def test(self):
+        self.env.update(EMOON_USER_DATA_DIR=str(self.temp / (self.label + '-emoon')),
+                        XDG_CONFIG_HOME=str(self.temp / 'config'),
+                        XDG_DATA_HOME=str(self.temp / 'data'),
+                        XDG_STATE_HOME=str(self.temp / 'state'))
+        as_node = {'ELECTRON_RUN_AS_NODE': '1'}
+        cli = self.src / 'out/Release/node'
+        for case in VM_TESTS:
+            self.run('oracle-' + case, [self.node, 'tests/acceptance/' + case + '.mjs'],
+                     cwd=self.emoon, required=False)
+        for name, program, env in [('node', cli, {}), ('shim', self.smoke, as_node),
+                                   ('emoon', self.binary, as_node)]:
+            self.run(name + '-ldd', ['ldd', program], required=False,
+                     excludes=['libnode.so', 'libv8.so', 'not found'])
+            self.run(name + '-proof', [program, HERE / 'probe.cjs',
+                     self.src / 'lib/path.js', self.label], env=env, required=False)
+            result = self.output / f'{self.label}.{name}-path.json'
+            self.run(name + '-path-suite', [sys.executable, HERE.parent / 'path/run.py',
+                     '--node', self.node, '--runtime', program, '--official', self.src,
+                     '--output', result, *(['--as-node'] if env else [])], required=False)
+            for case in VM_TESTS:
+                self.run(name + '-' + case, [program, 'tests/acceptance/' + case + '.mjs'],
+                         cwd=self.emoon, env=env, required=False)
+        self.run('smoke', [self.smoke], cwd=self.emoon, required=False,
+                 contains=['nodecute_profile=cute-emoon', 'eval="ok"', 'promise=settled',
+                           'revoke="revoked-ok"', 'emoon_node_smoke: PASS'])
+        self.run('acceptance', [self.node, 'tests/acceptance/run_suite.mjs', self.binary],
+                 cwd=self.emoon, required=False,
+                 contains=['"realLibnodeLinked": true', '"runAsNodeExitCode": 42'])
+        self.run('app-exit', [self.node, 'tests/acceptance/main_exit.mjs', self.binary],
+                 cwd=self.emoon, required=False, env={'EMOON_DISABLE_WINDOW_HOST': '1'})
+        self.run('app-path', [self.binary, '--app-dir', HERE / 'emoon-app'],
+                 cwd=self.temp, env={'EMOON_DISABLE_WINDOW_HOST': '1'}, timeout=30,
+                 contains=['emoon embedded path PASS'], required=False)
+        for name, target in [('shim', self.smoke), ('emoon', self.binary)]:
+            for case, script in [('host-ipc', 'targets/deepseek-harness/gate2_host_ipc.mjs'),
+                                 ('reentry', 'tests/acceptance/node_mode_reentry.mjs'),
+                                 ('recovery', 'tests/acceptance/host_crash_recovery.mjs')]:
+                self.run(name + '-' + case, [self.node, script, target], cwd=self.emoon,
+                         required=False)
+        self.run('audit', [self.binary, 'targets/deepseek-harness/audit_api_coverage.mjs'],
+                 cwd=self.emoon, env=as_node, required=False)
+        self.run('dsh', [sys.executable, HERE / 'loopback.py', '--work', self.work,
+                 '--node', self.node, '--out', self.output, '--variant', self.label],
+                 required=False)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--work', type=Path, required=True)
+    parser.add_argument('--archives', type=Path)
+    parser.add_argument('--output', type=Path)
+    parser.add_argument('--node', default=os.environ.get('NODE26', 'node'))
+    parser.add_argument('--jobs', default=5, type=int)
+    parser.add_argument('--variant', choices=['baseline', 'replacement'])
+    parser.add_argument('--step', action='append', choices=STEPS)
+    options = parser.parse_args()
+    if options.jobs < 1:
+        parser.error('--jobs must be positive')
+    pair = Pair(options)
+    steps = options.step or STEPS
+    if 'prepare' in steps:
+        pair.prepare()
+    if set(steps) - {'prepare'}:
+        for label in [options.variant] if options.variant else ('baseline', 'replacement'):
+            pair.use(label)
+            for step in STEPS[1:]:
+                if step in steps:
+                    getattr(pair, step)()
+    if pair.failures:
+        raise SystemExit('Failed checks: ' + ', '.join(pair.failures))
+
+
+if __name__ == '__main__':
+    main()

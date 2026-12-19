@@ -2,6 +2,7 @@
 # Run local smoke tests only, using fixed fixtures and the installed CLI.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+run_suites() {
 results=$(mktemp -d /tmp/node-mbt-tests.XXXXXXXX)
 echo "Test evidence in $results"
 node26=
@@ -16,8 +17,21 @@ if test -z "$node26"; then
   exit 2
 fi
 status=0
+if test "${1:-}" = --upstream; then
+  python3 tests/upstream/run.py --node "$node26" --out "$results/upstream.json"
+  exit $?
+fi
+modules=()
+if test -d tests/apps/node_modules; then modules=(--modules tests/apps/node_modules); fi
+if test -f build/node-mbt.browser.js; then
+  python3 tests/browser/run.py --node "$node26" --out "$results/browser.json" || status=1
+fi
 python3 tests/engine.py --out "$results/engine.json" || status=1
 python3 tests/compare.py --node "$node26" --out "$results/compare.json" || status=1
+python3 tests/path/run.py --node "$node26" --runtime dist/node-mbt --output "$results/path.json" || status=1
+for suite in buffer utilities diagnostics; do
+  python3 "tests/$suite/run.py" --node "$node26" --runtime dist/node-mbt --out "$results/$suite.json" || status=1
+done
 python3 tests/fs/run.py --node "$node26" --runtime dist/node-mbt --out "$results/fs.json" || status=1
 python3 tests/apps/run.py --node "$node26" --runtime dist/node-mbt --out "$results/semver.json" semver || status=1
 python3 tests/net/run.py --node "$node26" --runtime dist/node-mbt --out "$results/net.json" || status=1
@@ -26,7 +40,7 @@ python3 tests/http/run.py --node "$node26" --runtime dist/node-mbt --out "$resul
 python3 tests/web/run.py --node "$node26" --runtime dist/node-mbt --out "$results/web.json" || status=1
 python3 tests/stream/run.py --node "$node26" --suite stream --suite async_hooks --suite readline --out "$results/stream.json" || status=1
 python3 tests/worker/run.py --node "$node26" --runtime dist/node-mbt --out "$results/worker.json" || status=1
-python3 tests/http2/run.py --node "$node26" --runtime dist/node-mbt --out "$results/http2.json" || status=1
+python3 tests/http2/run.py "${modules[@]}" --node "$node26" --runtime dist/node-mbt --out "$results/http2.json" || status=1
 python3 tests/https/run.py --node "$node26" --runtime dist/node-mbt --out "$results/https.json" || status=1
 python3 tests/zlib/run.py --node "$node26" --runtime dist/node-mbt --out "$results/zlib.json" || status=1
 if test -d tests/apps/node_modules; then
@@ -38,3 +52,5 @@ if test -f "$semver"; then
   RUST_LOG=warn python3 scripts/audit.py --out "$results/semver-audit" "$semver" -r "^1.0.0" 2.0.0 1.4.0 1.0.0 || status=1
 fi
 exit "$status"
+}
+run_suites "$@"

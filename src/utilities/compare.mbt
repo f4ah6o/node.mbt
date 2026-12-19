@@ -25,8 +25,8 @@ extern "js" fn tag(a : JSValue) -> String =
   #| a => Object.prototype.toString.call(a).slice(8, -1)
 
 ///|
-extern "js" fn unbox(a : JSValue) -> JSValue =
-  #| a => a.valueOf()
+extern "js" fn unbox(a : JSValue, kind : String) -> JSValue =
+  #| (a, kind) => globalThis[kind].prototype.valueOf.call(a)
 
 ///|
 extern "js" fn regex_equal(a : JSValue, b : JSValue) -> Bool =
@@ -86,6 +86,7 @@ priv struct Comparison {
   strict : Bool
   partial : Bool
   prototypes : Bool
+  classify : (JSValue) -> String
   active : Array[(JSValue, JSValue)]
 }
 
@@ -96,8 +97,9 @@ fn deep_equal(
   strict : Bool,
   partial : Bool,
   prototypes : Bool,
+  classify : (JSValue) -> String,
 ) -> Bool {
-  let comparison : Comparison = { strict, partial, prototypes, active: [], }
+  let comparison : Comparison = { strict, partial, prototypes, classify, active: [], }
   comparison.compare(actual, expected)
 }
 
@@ -119,8 +121,9 @@ fn Comparison::compare(
   if self.prototypes && !same_prototype(actual, expected) {
     return false
   }
-  let kind = tag(actual)
-  if kind != tag(expected) {
+  let kind = (self.classify)(actual)
+  let other = (self.classify)(expected)
+  if kind != other || tag(actual) != tag(expected) {
     return false
   }
   // Shared references need not have the same identity after traversal, but a
@@ -136,7 +139,7 @@ fn Comparison::compare(
   match kind {
     "Promise" | "WeakMap" | "WeakSet" => return false
     "Date" | "Number" | "String" | "Boolean" | "BigInt" | "Symbol" =>
-      if !same(unbox(actual), unbox(expected)) {
+      if !same(unbox(actual, kind), unbox(expected, kind)) {
         return false
       }
     "RegExp" => if !regex_equal(actual, expected) { return false }

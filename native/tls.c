@@ -15,6 +15,11 @@ typedef struct {
     SSL *ssl;
     unsigned char *alpn;
     unsigned int alpn_size;
+    enum { STATIC_ALPN, CHECK_OFFER, WAIT_SELECTION, REJECT_OFFER } selection;
+    int dynamic_alpn, dynamic_sni;
+    unsigned char *offer;
+    size_t offer_size;
+    char servername[256];
     int failure_depth;
 } Session;
 
@@ -36,6 +41,7 @@ static void free_session(Session *s) {
     if (!s) return;
     SSL_free(s->ssl);
     free(s->alpn);
+    free(s->offer);
     free(s);
 }
 
@@ -159,9 +165,54 @@ static int private_key(SSL_CTX *context, const View *key, View *pass) {
     return ok;
 }
 
+static size_t read_u16(const unsigned char *p) {
+    return ((size_t)p[0] << 8) | p[1];
+}
+
+/* Suspend the handshake before calling JavaScript. A user ALPNCallback may
+ * destroy the socket and SNICallback may complete asynchronously. */
+static int client_hello(SSL *ssl, int *alert, void *unused) {
+    Session *s = SSL_get_app_data(ssl);
+    if (s && s->selection == WAIT_SELECTION) return SSL_CLIENT_HELLO_RETRY;
+    if (!s || s->selection != CHECK_OFFER) return SSL_CLIENT_HELLO_SUCCESS;
+    const unsigned char *data;
+    size_t size;
+    *alert = SSL_AD_DECODE_ERROR;
+    if (s->dynamic_alpn &&
+        SSL_client_hello_get0_ext(ssl, TLSEXT_TYPE_application_layer_protocol_negotiation, &data, &size)) {
+        if (size < 4 || read_u16(data) != size - 2) return SSL_CLIENT_HELLO_ERROR;
+        for (size_t i = 2; i < size;) {
+            size_t len = data[i++];
+            if (!len || len > size - i) return SSL_CLIENT_HELLO_ERROR;
+            i += len;
+        }
+        s->offer_size = size - 2;
+        s->offer = malloc(s->offer_size);
+        if (!s->offer) {
+            *alert = SSL_AD_INTERNAL_ERROR;
+            return SSL_CLIENT_HELLO_ERROR;
+        }
+        memcpy(s->offer, data + 2, s->offer_size);
+    }
+    if (SSL_client_hello_get0_ext(ssl, TLSEXT_TYPE_server_name, &data, &size)) {
+        if (size < 6 || read_u16(data) != size - 2 || data[2] != TLSEXT_NAMETYPE_host_name ||
+            read_u16(data + 3) != size - 5 || size - 5 >= sizeof(s->servername) ||
+            memchr(data + 5, 0, size - 5)) return SSL_CLIENT_HELLO_ERROR;
+        memcpy(s->servername, data + 5, size - 5);
+        s->servername[size - 5] = '\0';
+    }
+    if (!s->offer && !(s->dynamic_sni && *s->servername)) {
+        s->selection = STATIC_ALPN;
+        return SSL_CLIENT_HELLO_SUCCESS;
+    }
+    s->selection = WAIT_SELECTION;
+    return SSL_CLIENT_HELLO_RETRY;
+}
+
 static int select_alpn(SSL *ssl, const unsigned char **out, unsigned char *outlen,
                        const unsigned char *in, unsigned int inlen, void *unused) {
     Session *s = SSL_get_app_data(ssl);
+    if (s && s->selection == REJECT_OFFER) return SSL_TLSEXT_ERR_ALERT_FATAL;
     if (!s || !s->alpn_size) return SSL_TLSEXT_ERR_NOACK;
     unsigned char *chosen;
     if (SSL_select_next_proto(&chosen, outlen, s->alpn, s->alpn_size, in, inlen) != OPENSSL_NPN_NEGOTIATED)
@@ -191,6 +242,7 @@ static JSValue tls_context(JSContext *ctx, JSValueConst self, int argc, JSValueC
     if (ok) {
         SSL_CTX_set_options(context, SSL_OP_NO_COMPRESSION | SSL_OP_NO_RENEGOTIATION);
         SSL_CTX_set_alpn_select_cb(context, select_alpn, NULL);
+        SSL_CTX_set_client_hello_cb(context, client_hello, NULL);
         if (!inputs[2].data) ok = SSL_CTX_set_default_verify_paths(context);
         else if (inputs[2].size) ok = certificates(context, &inputs[2], 1);
     }
@@ -263,6 +315,9 @@ static JSValue tls_session(JSContext *ctx, JSValueConst self, int argc, JSValueC
         SSL_set_app_data(s->ssl, s);
         if (server) {
             SSL_set_accept_state(s->ssl);
+            s->dynamic_alpn = argc > 6 && JS_ToBool(ctx, argv[6]);
+            s->dynamic_sni = argc > 7 && JS_ToBool(ctx, argv[7]);
+            if (s->dynamic_alpn || s->dynamic_sni) s->selection = CHECK_OFFER;
             if (request_cert)
                 SSL_set_verify(s->ssl, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, record_depth);
         } else {
@@ -285,6 +340,30 @@ static JSValue tls_session(JSContext *ctx, JSValueConst self, int argc, JSValueC
     if (JS_IsException(result)) free_session(s);
     else JS_SetOpaque(result, s);
     return result;
+}
+
+/* Install only the selected identity on this server session. The listener's
+ * authentication mode and protocol bounds remain in force on rotation. */
+static JSValue tls_identity(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 3) return JS_ThrowTypeError(ctx, "TLS session and server identity required");
+    Session *s = JS_GetOpaque2(ctx, argv[0], session_class);
+    if (!s) return JS_EXCEPTION;
+    SSL_CTX *config = JS_GetOpaque2(ctx, argv[1], context_class);
+    if (!config) return JS_EXCEPTION;
+    SSL *ssl = s->ssl;
+    if (!SSL_is_server(ssl) || SSL_is_init_finished(ssl))
+        return JS_Throw(ctx, tls_error(ctx, "ERR_TLS_INVALID_STATE", "Identity selection requires a pending server handshake"));
+    ERR_clear_error();
+    X509 *cert = SSL_CTX_get0_certificate(config);
+    EVP_PKEY *key = SSL_CTX_get0_privatekey(config);
+    STACK_OF(X509) *chain = NULL;
+    SSL_CTX_get0_chain_certs(config, &chain);
+    SSL_certs_clear(ssl);
+    int ok = cert && key && SSL_use_cert_and_key(ssl, cert, key, chain, 1) == 1 && SSL_check_private_key(ssl) == 1;
+    if (ok && JS_ToBool(ctx, argv[2]))
+        ok = SSL_set1_verify_cert_store(ssl, SSL_CTX_get_cert_store(config)) == 1;
+    if (!ok) return JS_Throw(ctx, tls_error(ctx, "ERR_TLS_INVALID_CONTEXT", "Invalid TLS server identity"));
+    return JS_UNDEFINED;
 }
 
 static JSValue tls_close(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
@@ -324,7 +403,18 @@ static JSValue tls_exchange(JSContext *ctx, JSValueConst self, int argc, JSValue
     JSValue err = JS_UNDEFINED;
     BIO *clear = NULL;
     int rc = 0;
-    if (!strcmp(op, "start") || !strcmp(op, "feed")) {
+    if (!strcmp(op, "select")) {
+        if (s->selection != WAIT_SELECTION || (s->offer && (s->alpn || !configure_alpn(s, &v, 1)))) {
+            err = tls_error(ctx, "ERR_TLS_ALPN_CALLBACK_INVALID_RESULT", "Invalid ALPN selection");
+        } else {
+            s->selection = s->offer && !v.size ? REJECT_OFFER : STATIC_ALPN;
+            free(s->offer);
+            s->offer = NULL;
+            v.size = 0;
+        }
+    }
+    if (!strcmp(op, "start") || !strcmp(op, "feed") || !strcmp(op, "select")) {
+        if (!JS_IsUndefined(err)) goto complete;
         if (v.size && BIO_write(SSL_get_rbio(ssl), v.data, v.size) != v.size) {
             err = tls_error(ctx, "ERR_TLS_INPUT", "Unable to queue a TLS record");
         } else if (!SSL_is_init_finished(ssl)) {
@@ -332,7 +422,8 @@ static JSValue tls_exchange(JSContext *ctx, JSValueConst self, int argc, JSValue
             rc = SSL_do_handshake(ssl);
             if (rc != 1) {
                 int status = SSL_get_error(ssl, rc);
-                if (status != SSL_ERROR_WANT_READ && status != SSL_ERROR_WANT_WRITE)
+                if (status != SSL_ERROR_WANT_READ && status != SSL_ERROR_WANT_WRITE &&
+                    status != SSL_ERROR_WANT_CLIENT_HELLO_CB)
                     err = ssl_error(ctx, ssl);
             }
         }
@@ -372,6 +463,7 @@ static JSValue tls_exchange(JSContext *ctx, JSValueConst self, int argc, JSValue
                 err = ssl_error(ctx, ssl);
         }
     } else err = tls_error(ctx, "ERR_TLS_INVALID_OPERATION", "Unknown TLS operation");
+complete:
     JS_FreeCString(ctx, op);
     JS_FreeValue(ctx, v.root);
     JSValue out = JS_NewObject(ctx);
@@ -384,6 +476,12 @@ static JSValue tls_exchange(JSContext *ctx, JSValueConst self, int argc, JSValue
         return JS_EXCEPTION;
     }
     BIO_free(clear);
+    if (s->selection == WAIT_SELECTION && JS_IsUndefined(err)) {
+        JS_SetPropertyStr(ctx, out, "hello", JS_TRUE);
+        if (s->offer)
+            JS_SetPropertyStr(ctx, out, "offer", JS_NewArrayBufferCopy(ctx, s->offer, s->offer_size));
+        if (*s->servername) set_text(ctx, out, "servername", s->servername);
+    }
     JS_SetPropertyStr(ctx, out, "secure", JS_NewBool(ctx, SSL_is_init_finished(ssl)));
     JS_SetPropertyStr(ctx, out, "ended", JS_NewBool(ctx, SSL_get_shutdown(ssl) & SSL_RECEIVED_SHUTDOWN));
     if (!JS_IsUndefined(err)) JS_SetPropertyStr(ctx, out, "error", err);
@@ -527,7 +625,8 @@ int nm_install_tls(JSContext *ctx, JSValueConst host) {
         (!JS_IsRegisteredClass(rt, session_class) && JS_NewClass(rt, session_class, &session) < 0))
         return -1;
     const struct { const char *name; JSCFunction *func; int argc; } methods[] = {
-        {"tlsContext", tls_context, 6}, {"tlsSession", tls_session, 6},
+        {"tlsContext", tls_context, 6}, {"tlsSession", tls_session, 8},
+        {"tlsIdentity", tls_identity, 3},
         {"tlsExchange", tls_exchange, 3}, {"tlsClose", tls_close, 1},
         {"tlsInfo", tls_info, 1}, {"tlsCertificate", tls_certificate, 2},
         {"tlsCheckName", tls_check_name, 2}, {"tlsCiphers", tls_ciphers, 0}

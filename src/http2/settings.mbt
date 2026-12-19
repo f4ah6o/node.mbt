@@ -93,3 +93,16 @@ fn default_end_stream(verb : String) -> Bool {
 fn payload_allowed(verb : String, status : Int32) -> Bool {
   verb != "HEAD" && status != 204 && status != 205 && status != 304
 }
+
+///|
+/// Clamp the requested interval to the file observed by fstat. A negative
+/// length here means an unspecified end, not a seek relative to EOF.
+fn file_length(size : Double, offset : Double, length : Double) -> Double {
+  if offset >= size {
+    0.0
+  } else if length < 0.0 || length > size - offset {
+    size - offset
+  } else {
+    length
+  }
+}

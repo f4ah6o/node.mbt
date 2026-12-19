@@ -21,6 +21,8 @@ pub fn install() -> Unit {
   install_watch()
   install_dir()
   install_tree()
+  install_glob()
+  install_writer()
   bind(
     flags,
     file_type,

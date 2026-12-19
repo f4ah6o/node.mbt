@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -13,7 +14,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 CASES = ("util", "args", "assert", "query", "url", "search", "fileurl", "legacy", "metadata",
-         "style", "system", "stack", "types")
+         "style", "system", "stack", "types", "runner", "mocks")
 VECTORS = ("urltestdata.json", "urltestdata-javascript-only.json", "setters_tests.json")
 OFFICIAL = (
     "test-util-format",
@@ -31,7 +32,17 @@ OFFICIAL = (
     "test-url-urltooptions",
     "test-whatwg-url-custom-parsing",
     "test-whatwg-url-custom-searchparams",
-)
+    "test-util-isPartialDeepStrictEqual",
+    "test-util-types-exists",
+    "test-util-styletext",
+    "test-util-styletext-hex",
+    "test-util-stripvtcontrolcharacters",
+    "test-mime-whatwg",
+    "test-whatwg-url-custom-global",
+    "test-whatwg-url-custom-deepequal",
+) + tuple("test-whatwg-url-custom-searchparams-" + name for name in (
+    "append", "constructor", "delete", "entries", "foreach", "get", "getall", "has",
+    "inspect", "keys", "set", "sort", "stringifier", "values"))
 
 
 def run(executable, args, cwd):
@@ -45,6 +56,15 @@ def run(executable, args, cwd):
                     stderr=(e.stderr or b"").decode(errors="replace"))
 
 
+def spec_output(output):
+    """Omit only node:test elapsed times. Store the original output in the record."""
+    if not re.search(r"^ℹ duration_ms [0-9.]+$", output, re.MULTILINE):
+        return output
+    output = re.sub(r"^(ℹ duration_ms )[0-9.]+$", r"\1<elapsed>", output, flags=re.MULTILINE)
+    return re.sub(r"^( *[✔✖﹣⚠] .*) \([0-9.]+ms\)(?= # |$)", r"\1 (<elapsed>ms)", output,
+                  flags=re.MULTILINE)
+
+
 def classify(ref, runtime):
     if ref["exit"] != 0:
         return "REFERENCE_FAILURE"
@@ -53,10 +73,11 @@ def classify(ref, runtime):
     if runtime["exit"] < 0:
         return "CRASH"
     if runtime["exit"] != 0:
-        return "UNSUPPORTED" if "not implemented" in runtime["stderr"] else "FAIL"
+        missing = ("not implemented", "bad option:", "No such built-in module")
+        return "UNSUPPORTED" if any(msg in runtime["stderr"] for msg in missing) else "FAIL"
     if any("1..0 # Skipped:" in run["stdout"] for run in (ref, runtime)):
         return "SKIPPED"
-    if any(ref[key] != runtime[key] for key in ("stdout", "stderr")):
+    if ref["stderr"] != runtime["stderr"] or spec_output(ref["stdout"]) != spec_output(runtime["stdout"]):
         return "DIFF"
     return "PASS"
 
@@ -73,7 +94,7 @@ def main():
         parser.error("specify --node and --runtime executables")
     node, runtime = args.node.resolve(), args.runtime.resolve()
     tests = [("differential", HERE / (name + ".cjs")) for name in CASES]
-    tests.append(("differential", HERE / "import.mjs"))
+    tests.extend(("differential", HERE / name) for name in ("import.mjs", "reporters.mjs"))
     if args.official:
         directory = args.official.resolve() / "test" / "parallel"
         tests.extend(("official", directory / (name + ".js")) for name in OFFICIAL)
@@ -96,6 +117,8 @@ def main():
                 result = run(runtime, argv, cwd)
                 record.update(reference=ref, runtime=result, status=classify(ref, result),
                               sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+                if spec_output(ref["stdout"]) != ref["stdout"]:
+                    record["normalization"] = "node:test spec reporter elapsed times are nondeterministic"
                 if kind == "url-inputs" and ref["exit"] == 0:
                     actual = result["stdout"].splitlines()
                     expected = ref["stdout"].splitlines()

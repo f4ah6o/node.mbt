@@ -1,6 +1,7 @@
 """Compare real net and DNS entrypoints, including an external TCP peer."""
 import argparse
 from contextlib import ExitStack
+import errno
 import hashlib
 import json
 import os
@@ -9,6 +10,7 @@ import re
 import selectors
 import shutil
 import socket
+import struct
 import subprocess
 import tempfile
 
@@ -19,14 +21,17 @@ ENV = {"PATH": "/nonexistent", "LANG": "C.UTF-8", "TZ": "UTC"}
 CASES = {
     "api": ["api.cjs"],
     "address": ["address.cjs"],
+    "address-parse": ["parse.cjs"],
     "lookup": ["lookup.cjs"],
     "dns-api": ["dns-api.cjs"],
     "dns-records": ["dns.cjs"],
+    "dns-tcp": ["dns-tcp.cjs"],
     "lifecycle": ["lifecycle.cjs"],
     "duplex-v4": ["duplex.cjs", "127.0.0.1"],
     "duplex-v6": ["duplex.cjs", "::1"],
     "unref": ["unref.cjs"],
     "restart": ["restart.cjs"],
+    "reconnect": ["reconnect.cjs"],
     "drain": ["drain.cjs"],
     "refused": ["refused.cjs"],
     "timeout": ["timeout.cjs"],
@@ -35,6 +40,14 @@ CASES = {
     "datagram-v4": ["datagram.cjs", "127.0.0.1"],
     "datagram-v6": ["datagram.cjs", "::1"],
 }
+# Original Node sources only. These exercise argument checking and pure
+# address handling without opening a listener or contacting a name server.
+OFFICIAL = (
+    "test-net-isip", "test-net-isipv4", "test-net-isipv6", "test-net-server-options",
+    "test-net-connect-options-invalid", "test-net-socket-connect-invalid-autoselectfamily",
+    "test-net-socket-connect-invalid-autoselectfamilyattempttimeout",
+    "test-dns-setlocaladdress", "test-tls-alpn-protocols-validation",
+)
 
 
 def read_exact(peer, length):
@@ -81,14 +94,71 @@ def external_peers(port):
         return evidence
 
 
-def run(exe, name, cwd):
-    script, *params = CASES[name]
+def dns_sockets(stack):
+    # DNS requires UDP and TCP at the same address. Let the kernel pick the
+    # ephemeral TCP port, pairing the datagram socket only after assignment.
+    for _ in range(8):
+        with ExitStack() as attempt:
+            stream = attempt.enter_context(socket.socket())
+            stream.settimeout(5)
+            stream.bind(("127.0.0.1", 0))
+            datagrams = attempt.enter_context(socket.socket(type=socket.SOCK_DGRAM))
+            datagrams.settimeout(5)
+            try:
+                datagrams.bind(stream.getsockname())
+            except OSError as exc:
+                if exc.errno == errno.EADDRINUSE:
+                    continue
+                raise
+            stream.listen(1)
+            stack.enter_context(attempt.pop_all())
+            return datagrams, stream
+    raise OSError("no ephemeral UDP/TCP port pair available")
+
+
+def dns_fallback(datagrams, stream):
+    # Preserve the original question (including case) and transaction ID.
+    question = b"\x08fallback\x03dns\x04test\x00\x00\x01\x00\x01"
+
+    def response(request, truncated):
+        wire = request[12:12 + len(question)]
+        if wire.lower() != question:
+            raise ValueError("unexpected DNS query")
+        header = struct.pack("!HHHHH", 0x8380 if truncated else 0x8180, 1, 0 if truncated else 1, 0, 0)
+        body = b"" if truncated else struct.pack("!HHHIH4B", 0xc00c, 1, 1, 90, 4, 192, 0, 2, 17)
+        return request[:2] + header + wire + body
+
+    query, remote = datagrams.recvfrom(65535)
+    datagrams.sendto(response(query, True), remote)
+    conn, _ = stream.accept()
+    with conn:
+        conn.settimeout(5)
+        size = int.from_bytes(read_exact(conn, 2), "big")
+        reply = response(read_exact(conn, size), False)
+        frame = len(reply).to_bytes(2, "big") + reply
+        conn.sendall(frame[:1])
+        conn.sendall(frame[1:])
+    return [{"via": ["udp", "tcp"], "answer_length": len(reply)}]
+
+
+def run(exe, name, cwd, source=None):
+    script, *params = [source] if source else CASES[name]
     args = [str(exe), str(HERE / script), *params]
     record = {"argv": args, "side_effects": []}
     first_line = b""
-    with subprocess.Popen(args, env=ENV, cwd=cwd, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0) as process:
+    with ExitStack() as stack:
+        if name == "dns-tcp":
+            try:
+                datagrams, listener = dns_sockets(stack)
+            except OSError as exc:
+                return dict(record, exit=None, stdout="", stderr="", blocked=str(exc))
+            args.append(str(listener.getsockname()[1]))
+        process = stack.enter_context(subprocess.Popen(
+            args, env={**ENV, "NODE_TEST_DIR": cwd}, cwd=cwd, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0))
         try:
+            if name == "dns-tcp":
+                record["side_effects"] = dns_fallback(datagrams, listener)
             if name == "external":
                 with selectors.DefaultSelector() as sel:
                     sel.register(process.stdout, selectors.EVENT_READ)
@@ -119,12 +189,18 @@ def comparable(record):
 
 
 def classify(baseline, native):
+    if baseline.get("blocked") or native.get("blocked"):
+        return "BLOCKED"
     if baseline.get("timeout") or native.get("timeout"):
         return "TIMEOUT"
     if baseline["exit"] < 0 or native["exit"] < 0:
         return "CRASH"
     if baseline["exit"] != 0 or baseline.get("driver_error"):
         return "BLOCKED" if "EPERM" in baseline["stderr"] else "REFERENCE_FAILED"
+    if any("1..0 # Skipped" in result["stdout"] for result in [baseline, native]):
+        return "NOT_RUN"
+    if "not implemented" in native["stderr"] and native["exit"] != 0:
+        return "UNSUPPORTED"
     if native.get("driver_error") or native["exit"] != 0:
         return "FAIL"
     if comparable(baseline) != comparable(native):
@@ -138,21 +214,38 @@ def main():
     p.add_argument("--runtime", type=Path, default=ROOT / "dist/node-mbt")
     p.add_argument("--out", type=Path)
     p.add_argument("--only", choices=CASES, nargs="+")
+    p.add_argument("--official-only", type=Path, metavar="NODE_SOURCE",
+                   help="Run selected unmodified Node.js v26.15.0 source tests")
     args = p.parse_args()
     reference = args.node.resolve()
     runtime = args.runtime.resolve()
     data = {"node": str(reference), "runtime": str(runtime), "cases": []}
+    if args.official_only and args.only:
+        p.error("--only and --official-only select independent suites")
+    data["binary_sha256"] = hashlib.sha256(runtime.read_bytes()).hexdigest()
     with tempfile.TemporaryDirectory(prefix="node-mbt-net-") as cwd:
         for name, exe in (("reference", reference), ("native", runtime)):
             cmd = [str(exe), "-p", "JSON.stringify(process.versions)"]
             result = subprocess.run(cmd, cwd=cwd, env=ENV, capture_output=True, text=True, timeout=5)
             data[name] = {"argv": cmd, "stdout": result.stdout, "stderr": result.stderr,
                           "exit": result.returncode}
-        for name in args.only or CASES:
-            baseline = run(reference, name, cwd)
-            native = run(runtime, name, cwd)
+        if json.loads(data["reference"]["stdout"])["node"] != "26.15.0":
+            p.error("Node.js v26.15.0 is required")
+        for name in OFFICIAL if args.official_only else (args.only or CASES):
+            source = None
+            if args.official_only:
+                source = args.official_only.resolve() / "test" / "parallel" / (name + ".js")
+                if not source.is_file():
+                    data["cases"].append({"name": name, "status": "NOT_RUN", "reason": "missing source"})
+                    print(f"NOT_RUN net/{name}", flush=True)
+                    continue
+            baseline = run(reference, name, cwd, source)
+            native = run(runtime, name, cwd, source)
             status = classify(baseline, native)
             row = {"name": name, "reference": baseline, "native": native, "status": status}
+            if source:
+                row["kind"] = "official"
+                row["sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
             if name == "external" and status == "PASS":
                 row["repeat"] = []
                 for _ in range(2):
@@ -169,6 +262,9 @@ def main():
                 args.out.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
             elif status != "PASS":
                 print(json.dumps(row, ensure_ascii=False))
+    if args.out:
+        args.out.parent.mkdir(exist_ok=True, parents=True)
+        args.out.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
     return int(any(row["status"] != "PASS" for row in data["cases"]))
 
 

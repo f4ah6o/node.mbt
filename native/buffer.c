@@ -46,6 +46,28 @@ static JSValue clone_shared(JSContext *ctx, JSValueConst self, int argc,
     return JS_NewArrayBuffer(ctx, data, length, NULL, NULL, 1);
 }
 
+// Check a view without materializing a JS string or copying its backing
+// store. This also handles an overlong all-ASCII input to StringDecoder.
+static JSValue ascii_only(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    size_t offset, length, size;
+    JSValue backing = JS_GetTypedArrayBuffer(ctx, argv[0], &offset, &length, NULL);
+    if (JS_IsException(backing)) return JS_EXCEPTION;
+    const uint8_t *bytes = JS_GetArrayBuffer(ctx, &size, backing);
+    if (!bytes) {
+        JS_FreeValue(ctx, backing);
+        return JS_EXCEPTION;
+    }
+    if (offset > size || length > size - offset) {
+        JS_FreeValue(ctx, backing);
+        return JS_ThrowRangeError(ctx, "Invalid byte view");
+    }
+    size_t i = 0;
+    while (i < length && __atomic_load_n(&bytes[offset + i], __ATOMIC_RELAXED) < 128)
+        i++;
+    JS_FreeValue(ctx, backing);
+    return JS_NewBool(ctx, i == length);
+}
+
 int nm_install_buffer(JSContext *ctx, JSValueConst host) {
     // Install before guest code or any shared allocation in this runtime.
     const JSSharedArrayBufferFunctions functions = {
@@ -67,7 +89,10 @@ int nm_install_buffer(JSContext *ctx, JSValueConst host) {
     JSValue fn = JS_NewCFunctionMagic(ctx, clone_shared, "cloneSharedBuffer", 1,
                                       JS_CFUNC_generic_magic, (int)shared_class);
     if (JS_IsException(fn)) return -1;
-    return JS_SetPropertyStr(ctx, host, "cloneSharedBuffer", fn) < 0 ? -1 : 0;
+    if (JS_SetPropertyStr(ctx, host, "cloneSharedBuffer", fn) < 0) return -1;
+    fn = JS_NewCFunction(ctx, ascii_only, "asciiOnly", 1);
+    if (JS_IsException(fn)) return -1;
+    return JS_SetPropertyStr(ctx, host, "asciiOnly", fn) < 0 ? -1 : 0;
 }
 
 // A cross-thread packet owns a reference while neither JS context can see it.

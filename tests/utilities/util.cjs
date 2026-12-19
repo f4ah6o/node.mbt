@@ -49,3 +49,8 @@ async function run() {
   }));
 }
 run().catch(err => { console.error(err); process.exitCode = 1; });
+
+for (const value of [
+  Object.create(null), Object.assign(Object.create(null), { a: 1 }),
+  {}, [], [,,], new Set(), new Map(), new Uint8Array(), new Uint8Array([1])
+]) print(util.inspect(value, { depth: -1 }));

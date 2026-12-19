@@ -4,12 +4,25 @@
 #include "host.h"
 
 const char *nm_qjs_object_kind(JSValueConst value);
+JSValue nm_qjs_constructor_name(JSContext *ctx, JSValueConst obj);
 JSValue nm_qjs_call_sites(JSContext *ctx, JSValueConst skip, uint32_t limit);
 int nm_qjs_mark_promise_handled(JSContext *ctx, JSValueConst promise);
+void nm_qjs_stack_renderer(JSContext *ctx, JSValueConst ctor, JSValueConst renderer);
+
+static JSValue stack_renderer(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 2 || !JS_IsFunction(ctx, argv[0]) || !JS_IsFunction(ctx, argv[1]))
+        return JS_ThrowTypeError(ctx, "Expected Error constructor and stack renderer");
+    nm_qjs_stack_renderer(ctx, argv[0], argv[1]);
+    return JS_UNDEFINED;
+}
 
 static JSValue object_kind(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     const char *kind = argc ? nm_qjs_object_kind(argv[0]) : NULL;
     return kind ? JS_NewString(ctx, kind) : JS_UNDEFINED;
+}
+
+static JSValue constructor_name(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    return argc ? nm_qjs_constructor_name(ctx, argv[0]) : JS_UNDEFINED;
 }
 
 static JSValue call_sites(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
@@ -29,6 +42,8 @@ static JSValue mark_handled(JSContext *ctx, JSValueConst self, int argc, JSValue
 
 int nm_install_utilities(JSContext *ctx, JSValueConst host) {
     if (nm_bind(ctx, host, "objectKind", object_kind, 1) < 0 ||
+        nm_bind(ctx, host, "constructorName", constructor_name, 1) < 0 ||
+        nm_bind(ctx, host, "setStackRenderer", stack_renderer, 2) < 0 ||
         nm_bind(ctx, host, "callSites", call_sites, 2) < 0 ||
         nm_bind(ctx, host, "markPromiseHandled", mark_handled, 1) < 0)
         return -1;

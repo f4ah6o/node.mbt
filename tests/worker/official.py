@@ -12,27 +12,9 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests" / "buffer"))
 from run import run, classify
 
-OFFICIAL = (
-    "message-channel",
-    "message-event",
-    "message-port",
-    "message-port-close-while-receiving",
-    "message-port-constructor",
-    "message-port-receive-message",
-    "message-port-transfer-closed",
-    "message-port-transfer-duplicate",
-    "message-port-transfer-self",
-    "broadcastchannel",
-    "process-env-shared",
-    "messaging-errors-handler",
-    "messaging-errors-invalid",
-    "messaging-errors-timeout",
-    "error-primitive",
-    "nested-uncaught",
-    "hasref",
-    "cjs-workerdata",
-    "mjs-workerdata",
-)
+MANIFEST = json.loads(Path(__file__).with_name("upstream.json").read_text())
+OFFICIAL = {name.removeprefix("parallel/"): digest
+            for name, digest in MANIFEST["files"].items() if name.startswith("parallel/")}
 
 
 def main():
@@ -52,9 +34,11 @@ def main():
         if version["exit"] != 0 or version["stdout"].strip() != "v26.15.0":
             parser.error("expected v26.15.0 reference")
     for name in OFFICIAL:
-        path = directory / ("test-worker-" + name + ".js")
+        path = directory / name
         if not path.is_file():
             row = {"name": path.name, "status": "NOT_RUN", "reason": "missing source"}
+        elif hashlib.sha256(path.read_bytes()).hexdigest() != OFFICIAL[name]:
+            row = {"name": path.name, "status": "NOT_RUN", "reason": "source hash mismatch"}
         else:
             with tempfile.TemporaryDirectory(prefix="node-mbt-worker-official-") as cwd:
                 left = run(node, [path], cwd, timeout=15)

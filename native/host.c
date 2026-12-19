@@ -152,16 +152,22 @@ static void track_rejection(JSContext *ctx, JSValueConst promise, JSValueConst r
 static void report(JSContext *ctx, JSValueConst value) {
     const char *text = JS_ToCString(ctx, value);
     fprintf(stderr, "%s\n", text ? text : "Uncaught JavaScript exception");
-    JS_FreeCString(ctx, text);
     if (JS_IsObject(value)) {
         JSValue stack = JS_GetPropertyStr(ctx, value, "stack");
         if (JS_IsString(stack)) {
             const char *s = JS_ToCString(ctx, stack);
-            if (s && *s) fprintf(stderr, "%s%s", s, s[strlen(s)-1] == '\n' ? "" : "\n");
+            const char *rest = s;
+            if (s && text && !strncmp(s, text, strlen(text)) &&
+                (s[strlen(text)] == '\n' || !s[strlen(text)])) {
+                rest += strlen(text);
+                if (*rest == '\n') ++rest;
+            }
+            if (rest && *rest) fprintf(stderr, "%s%s", rest, rest[strlen(rest)-1] == '\n' ? "" : "\n");
             JS_FreeCString(ctx, s);
         }
         JS_FreeValue(ctx, stack);
     }
+    JS_FreeCString(ctx, text);
 }
 
 static void exception(Engine *e) {
@@ -359,6 +365,7 @@ static int bindings(JSContext *ctx, JSValueConst host) {
     if (nm_install_buffer(ctx, host) < 0) return -1;
     if (nm_install_platform(ctx, host) < 0) return -1;
     if (nm_install_worker(ctx, host) < 0) return -1;
+    if (nm_install_vm(ctx, host) < 0) return -1;
     if (nm_install_tls(ctx, host) < 0) return -1;
     Engine *e = JS_GetContextOpaque(ctx);
     e->modules = nm_install_modules(ctx, host);

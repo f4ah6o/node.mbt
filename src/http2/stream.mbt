@@ -79,13 +79,14 @@ extern "js" fn register(
   field_error : (String, String, String, Bool) -> String,
   default_end : (String) -> Bool,
   body_allowed : (String, Int32) -> Bool,
+  file_length : (Double, Double, Double) -> Double,
   flow : () -> Flow,
   step : (Flow, String) -> Bool,
   consume : (Flow, Int32, Bool) -> Int32,
 ) -> Unit =
-  #| (valid, pack, unpack, fieldError, defaultEnd, bodyAllowed, flow, step, consume) => {
+  #| (valid, pack, unpack, fieldError, defaultEnd, bodyAllowed, fileLength, flow, step, consume) => {
   #|   globalThis.__nodeMbt.http2Codec = {
-  #|     valid, pack, unpack, fieldError, defaultEnd, bodyAllowed, flow, step, consume
+  #|     valid, pack, unpack, fieldError, defaultEnd, bodyAllowed, fileLength, flow, step, consume
   #|   };
   #| }
 
@@ -98,6 +99,7 @@ pub fn install() -> Unit {
     field_error,
     default_end_stream,
     payload_allowed,
+    file_length,
     Flow::new,
     Flow::step,
     Flow::consume,

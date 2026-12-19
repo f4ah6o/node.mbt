@@ -3,6 +3,9 @@
 const { Duplex } = require('node:stream')
 const tls = require('node:tls')
 const read = require('node:fs').readFileSync
+const selection = process.argv[2]
+const hostname = selection ? 'worker.service.test' : 'localhost'
+const alternate = selection && tls.createSecureContext({ cert: read('alternate.pem'), key: read('alternate.key') })
 function transport() {
   return new Duplex({
     read() {},
@@ -21,15 +24,26 @@ a.peer = b
 b.peer = a
 const server = new tls.TLSSocket(a, {
   isServer: true,
+  ...(selection === 'sni' ? { SNICallback(name, cb) {
+    console.log('name', name)
+    process.nextTick(cb, null, alternate)
+  } } : {}),
+  ALPNCallback({ servername, protocols }) {
+    console.log('choose', this === server, servername, protocols.join(','))
+    if (selection === 'key') this.setKeyCert(alternate)
+    return protocols[1]
+  },
   secureContext: tls.createSecureContext({ cert: read('server.pem'), key: read('server.key') }),
 })
-const client = tls.connect({ socket: b, servername: 'localhost', ca: read('ca.pem') })
+const client = tls.connect({
+  socket: b, servername: hostname, ca: read('ca.pem'), ALPNProtocols: ['h2', 'echo'],
+})
 const pieces = []
 server.on('data', chunk => server.write(chunk))
 client.on('secureConnect', () => {
   console.log('transport', client.setKeepAlive(true) === client, client.setNoDelay(true) === client,
     client.setTimeout(1000) === client, client.timeout, client.setTimeout(0) === client)
-  console.log('verified', client.authorized, client.getPeerCertificate().subject.CN)
+  console.log('verified', client.authorized, client.getPeerCertificate().subject.CN, client.alpnProtocol)
   client.write('split')
   client.write(Buffer.from([0, 255, 72]))
 })

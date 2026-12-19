@@ -44,3 +44,39 @@ for (const invalid of [null, undefined, 'not an object', 1, Object.freeze({})]) 
   try { Error.captureStackTrace(invalid); }
   catch (e) { print(e.name); }
 }
+
+function constructorStacks() {
+  const originalLimit = Error.stackTraceLimit;
+  const originalHook = Error.prepareStackTrace;
+  try {
+    Error.stackTraceLimit = 1;
+    let count = 0;
+    const error = new TypeError('first');
+    Error.prepareStackTrace = (e, sites) => {
+      count++;
+      return [e.message, e instanceof TypeError, sites.length, sites[0].getFunctionName(),
+        sites[0].getFileName().endsWith('stack.cjs')];
+    };
+    error.message = 'changed';
+    print(count, error.stack, error.stack, count);
+    const manual = new Error('manual');
+    manual.stack = 'stored';
+    print(manual.stack, count);
+    Error.prepareStackTrace = undefined;
+    Error.stackTraceLimit = 0;
+    print(new Error('no frames').stack, new RangeError('range').stack);
+    Error.stackTraceLimit = undefined;
+    print(typeof new Error('disabled').stack, typeof capture().stack);
+    Error.stackTraceLimit = 4;
+    const absent = function sameName() {};
+    const active = function sameName() { return capture(absent); };
+    print(active().stack.split('\n').length);
+    const nested = new Error('recursive');
+    Error.prepareStackTrace = e => 'prepared:' + new TypeError(e.message).stack.split('\n')[0];
+    print(nested.stack);
+  } finally {
+    Error.prepareStackTrace = originalHook;
+    Error.stackTraceLimit = originalLimit;
+  }
+}
+constructorStacks();

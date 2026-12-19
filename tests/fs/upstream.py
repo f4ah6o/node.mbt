@@ -2,11 +2,20 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
 
 from run import HERE, ROOT, digest, run
+
+
+def comparable(record, key):
+    if key == 'stderr':
+        # Process IDs in Node's warning prefix necessarily differ. Keep the
+        # complete, unmodified streams in the report.
+        return re.sub(r'^\(node:\d+\) ', '(node:<pid>) ', record[key], flags=re.MULTILINE)
+    return record[key]
 
 def main(here=HERE):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -14,6 +23,7 @@ def main(here=HERE):
     parser.add_argument('--node', default=os.environ.get('NODE_ORACLE', 'node'))
     parser.add_argument('--runtime', type=Path, default=ROOT/'dist/node-mbt')
     parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--case', action='append', help='Run selected pinned file(s) by basename')
     args = parser.parse_args()
     pin = json.loads((here/'upstream.json').read_text())
     tests = (args.source/'test').resolve(strict=True)
@@ -25,18 +35,25 @@ def main(here=HERE):
     for name, sha in pin['files'].items():
         if digest(tests/name) != sha:
             parser.error('Mismatched upstream source: ' + name)
+    available = {Path(name).name for name in pin['files'] if name.startswith('parallel/')}
+    if args.case and not set(args.case) <= available:
+        parser.error('Unknown test: ' + ','.join(sorted(set(args.case) - available)))
     report = {'upstream': pin, 'node': version, 'node_sha256': digest(oracle),
               'runtime_sha256': digest(runtime), 'cases': [],
+              'normalization': 'Only process IDs at the start of stderr warning lines vary by process.',
               'environment': {'LANG': 'C.UTF-8', 'TZ': 'UTC', 'TMPDIR': 'per-case cwd',
                               'NODE_TEST_DIR': 'per-case cwd'}}
     for name in pin['files']:
-        if not name.startswith('parallel/'):
+        if not name.startswith('parallel/') or (args.case and Path(name).name not in args.case):
             continue
         expected = run(oracle, tests/name, 15, upstream=True)
         candidate = run(runtime, tests/name, 15, upstream=True)
-        diff = [key for key in ('exit', 'stdout', 'stderr', 'files') if expected[key] != candidate[key]]
+        diff = [key for key in ('exit', 'stdout', 'stderr', 'files')
+                if comparable(expected, key) != comparable(candidate, key)]
         if expected['exit'] != 0:
             status = 'ORACLE_FAIL'
+        elif not candidate['binary_unchanged']:
+            status = 'RUNTIME_CHANGED'
         elif 'skip' in expected['stdout'].lower() or 'skip' in candidate['stdout'].lower():
             status = 'SKIPPED'
         elif candidate['exit'] is None:

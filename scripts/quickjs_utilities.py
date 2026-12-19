@@ -24,7 +24,73 @@ def adapt_utilities(source: str) -> str:
     sf->nm_constructor = 0;
     sf->nm_toplevel = JS_IsUndefined(this_obj) || JS_IsNull(this_obj) ||
         JS_StrictEq(ctx, this_obj, b->realm->global_obj);""")
+    # Error constructor frames are captured when the object is created. The
+    # guest's prepareStackTrace hook may run only when .stack is first read.
+    field = "    JSValue global_obj; /* global object */"
+    replace(field, field + "\n    JSValue nm_error_ctor, nm_stack_renderer;")
+    replace("    ctx->promise_ctor = JS_NULL;", """    ctx->promise_ctor = JS_NULL;
+    ctx->nm_error_ctor = JS_UNDEFINED;
+    ctx->nm_stack_renderer = JS_UNDEFINED;""")
+    replace("    JS_MarkValue(rt, ctx->global_obj, mark_func);", """    JS_MarkValue(rt, ctx->global_obj, mark_func);
+    JS_MarkValue(rt, ctx->nm_error_ctor, mark_func);
+    JS_MarkValue(rt, ctx->nm_stack_renderer, mark_func);""")
+    replace("    JS_FreeValue(ctx, ctx->global_obj);", """    JS_FreeValue(ctx, ctx->global_obj);
+    JS_FreeValue(ctx, ctx->nm_error_ctor);
+    JS_FreeValue(ctx, ctx->nm_stack_renderer);""")
+    definition = "static JSValue js_error_constructor(JSContext *ctx, JSValueConst new_target,"
+    replace(definition, "static int nm_capture_error(JSContext *ctx, JSValueConst obj);\n\n" + definition)
+    replace("    build_backtrace(ctx, obj, NULL, 0, 0, JS_BACKTRACE_FLAG_SKIP_FIRST_LEVEL);",
+            """    if (JS_IsUndefined(ctx->nm_stack_renderer)) {
+        build_backtrace(ctx, obj, NULL, 0, 0, JS_BACKTRACE_FLAG_SKIP_FIRST_LEVEL);
+    } else if (nm_capture_error(ctx, obj) < 0) {
+        goto exception;
+    }""")
+    # util.inspect needs an object's construction name even after a class
+    # instance loses its prototype. Keep only an atom, never the constructor.
+    # JS_CLASS_OBJECT has no dedicated union member. Preserve its opaque slot
+    # and avoid expanding JSObject or defining a property visible to guests.
+    member = "        struct JSBoundFunction *bound_function; /* JS_CLASS_BOUND_FUNCTION */"
+    replace(member, """        struct { void *opaque; JSAtom name; } nm_instance; /* JS_CLASS_OBJECT */
+""" + member)
+    replace("    switch(class_id) {\n    case JS_CLASS_OBJECT:\n        break;\n    case JS_CLASS_ARRAY:",
+            """    switch(class_id) {
+    case JS_CLASS_OBJECT:
+        p->u.nm_instance.name = JS_ATOM_NULL;
+        break;
+    case JS_CLASS_ARRAY:""")
+    replace("        ret = JS_CallInternal(ctx, func_obj, obj, new_target, argc, argv, flags);",
+            """        if (JS_StrictEq(ctx, func_obj, new_target)) {
+            JSAtom name = JS_ATOM_NULL;
+            if (b->func_name != JS_ATOM_NULL) {
+                name = JS_DupAtom(ctx, b->func_name);
+            } else {
+                // The implicit constructor generated for a class has a name
+                // on its function object but no bytecode name atom.
+                JSProperty *property;
+                JSShapeProperty *desc = find_own_property(&property, p, JS_ATOM_name);
+                if (desc && (desc->flags & JS_PROP_TMASK) == JS_PROP_NORMAL &&
+                    JS_IsString(property->u.value)) {
+                    name = JS_ValueToAtom(ctx, property->u.value);
+                    if (name == JS_ATOM_NULL) {
+                        JS_FreeValue(ctx, obj);
+                        return JS_EXCEPTION;
+                    }
+                }
+            }
+            JS_VALUE_GET_OBJ(obj)->u.nm_instance.name = name;
+        }
+        ret = JS_CallInternal(ctx, func_obj, obj, new_target, argc, argv, flags);""")
+    replace("    finalizer = rt->class_array[p->class_id].finalizer;",
+            """    if (p->class_id == JS_CLASS_OBJECT && p->u.nm_instance.name != JS_ATOM_NULL)
+        JS_FreeAtomRT(rt, p->u.nm_instance.name);
+    finalizer = rt->class_array[p->class_id].finalizer;""")
     return source + r"""
+JSValue nm_qjs_constructor_name(JSContext *ctx, JSValueConst obj)
+{
+    if (JS_GetClassID(obj) != JS_CLASS_OBJECT) return JS_UNDEFINED;
+    JSAtom name = JS_VALUE_GET_OBJ(obj)->u.nm_instance.name;
+    return name == JS_ATOM_NULL ? JS_UNDEFINED : JS_AtomToString(ctx, name);
+}
 // JS_GetClassID reads the engine tag without invoking JS getters or unwrapping
 // proxies. Do not export class IDs or raw opaque handles through the adapter.
 const char *nm_qjs_object_kind(JSValueConst value)
@@ -140,5 +206,75 @@ JSValue nm_qjs_call_sites(JSContext *ctx, JSValueConst skip, uint32_t limit)
 fail:
     JS_FreeValue(ctx, frames);
     return JS_EXCEPTION;
+}
+
+void nm_qjs_stack_renderer(JSContext *ctx, JSValueConst ctor, JSValueConst renderer)
+{
+    JS_FreeValue(ctx, ctx->nm_error_ctor);
+    JS_FreeValue(ctx, ctx->nm_stack_renderer);
+    ctx->nm_error_ctor = JS_DupValue(ctx, ctor);
+    ctx->nm_stack_renderer = JS_DupValue(ctx, renderer);
+}
+
+// The two accessor functions share an internal, null-prototype state object.
+// Its frame array is released after any successful read or explicit write.
+static JSValue nm_stack_accessor(JSContext *ctx, JSValueConst receiver, int argc,
+                                 JSValueConst *argv, int setter, JSValue *data)
+{
+    JSValueConst state = data[0];
+    JSValue value;
+    if (setter) {
+        value = argc ? JS_DupValue(ctx, argv[0]) : JS_UNDEFINED;
+    } else {
+        JSValue frames = JS_GetPropertyUint32(ctx, state, 0);
+        if (JS_IsException(frames)) return JS_EXCEPTION;
+        if (JS_IsUndefined(frames)) return JS_GetPropertyUint32(ctx, state, 1);
+        JSValueConst args[] = { receiver, frames };
+        value = JS_Call(ctx, ctx->nm_stack_renderer, JS_UNDEFINED, 2, args);
+        JS_FreeValue(ctx, frames);
+        if (JS_IsException(value)) return JS_EXCEPTION;
+    }
+    if (JS_SetPropertyUint32(ctx, state, 1, JS_DupValue(ctx, value)) < 0 ||
+        JS_SetPropertyUint32(ctx, state, 0, JS_UNDEFINED) < 0) {
+        JS_FreeValue(ctx, value);
+        return JS_EXCEPTION;
+    }
+    if (!setter) return value;
+    JS_FreeValue(ctx, value);
+    return JS_UNDEFINED;
+}
+
+static int nm_capture_error(JSContext *ctx, JSValueConst obj)
+{
+    JSAtom key = JS_NewAtom(ctx, "stackTraceLimit");
+    if (key == JS_ATOM_NULL) return -1;
+    JSProperty *property;
+    JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(ctx->nm_error_ctor), key);
+    JS_FreeAtom(ctx, key);
+    // Do not run user-supplied property getters during construction.
+    int enabled = shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_NORMAL &&
+        JS_IsNumber(property->u.value);
+    JSValue state = JS_NewObjectProto(ctx, JS_NULL);
+    if (JS_IsException(state)) return -1;
+    if (enabled) {
+        double count;
+        if (JS_ToFloat64(ctx, &count, property->u.value) < 0) goto fail;
+        uint32_t limit = !(count > 0) ? 0 : count >= UINT32_MAX ? UINT32_MAX : (uint32_t)count;
+        JSValue frames = nm_qjs_call_sites(ctx, JS_GetActiveFunction(ctx), limit);
+        if (JS_IsException(frames) || JS_SetPropertyUint32(ctx, state, 0, frames) < 0) goto fail;
+    }
+    JSValue getter = JS_NewCFunctionData(ctx, nm_stack_accessor, 0, 0, 1, &state);
+    if (JS_IsException(getter)) goto fail;
+    JSValue setter = JS_NewCFunctionData(ctx, nm_stack_accessor, 1, 1, 1, &state);
+    if (JS_IsException(setter)) {
+        JS_FreeValue(ctx, getter);
+        goto fail;
+    }
+    JS_FreeValue(ctx, state);
+    return JS_DefinePropertyGetSet(ctx, obj, JS_ATOM_stack, getter, setter,
+                                   JS_PROP_CONFIGURABLE | JS_PROP_THROW);
+fail:
+    JS_FreeValue(ctx, state);
+    return -1;
 }
 """

@@ -17,6 +17,21 @@
     "parallel/test-zlib-zstd-from-string.js": "accd98f8dec351752c6a5c9b89b6f53d7772e5663e7677954bd1b447d30f3948",
     "parallel/test-zlib-brotli-dictionary.js": "4ed378c2cf2f416665e129f5024b03415b0d1244b9352a49ddf7833d78973dc4",
     "parallel/test-zlib-zstd-dictionary.js": "ca7424613e812af07eb25585556ec60b12616d744b549f33c0b0f50102ffa68c",
-    "parallel/test-zlib-zstd-pledged-src-size.js": "581551c9e5f24b9da7754fd1655a6ea6df1014b64f3208b8e28d83d2399d2dba"
+    "parallel/test-zlib-zstd-pledged-src-size.js": "581551c9e5f24b9da7754fd1655a6ea6df1014b64f3208b8e28d83d2399d2dba",
+    "common/fixtures.js": "d2888d150463380169cd553b4289d37136a88b0ec96bc484ed2b1a15a9b31630",
+    "fixtures/pseudo-multimember-gzip.z": "1a10fdb0bcd1ed52d634052387b05e22eba7212c67ed20f4a3c1e6c4df253480",
+    "fixtures/pseudo-multimember-gzip.gz": "9a0fe4ea2df9fd8a8a894fb344c141e42277021d86230a6d07e972d6b4e3e8a1",
+    "fixtures/person.jpg": "cf4c831d6da352a314c9d2483dcef3b6f97ffcc91c01223a8e15c6d5e97e37af",
+    "parallel/test-zlib-close-after-write.js": "2725e1cf19ea00835a944572360b571e305e91e05f08e8c0add4e70a407eee2f",
+    "parallel/test-zlib-close-in-ondata.js": "02bbaf6dda8c340e9104f4201290fe41a85de99d2b7d5d8059cfdd09d71bf221",
+    "parallel/test-zlib-write-after-flush.js": "baffbc402899bf8aaa30b219f1e072d11347eef4c1a30c29ae77e4859d6f0b4b",
+    "parallel/test-zlib-reset-during-write.js": "8b10900688471580e8d44dbe7bd45bfea874d20d76c1e3fbf9b2ac30b741d4d1",
+    "parallel/test-zlib-zero-byte.js": "37f39e254aa391491f2a8d1220870c72649c0c44673d13ac2a47eca827a54096",
+    "parallel/test-zlib-truncated.js": "8591ed09eca2324867a722198e043c413e71e02e6e6595012f6b7fc34819c4d0",
+    "parallel/test-zlib-unzip-one-byte-chunks.js": "6bb18e6da139c6161b44d65f764e132b5f30a73b3c463f1eb0fedf78d5d0ca4e",
+    "parallel/test-zlib-params.js": "56ff1521521d6f86d3f46c964cc60f9d5ce96a9f097320494e5fa75dd15821d1",
+    "parallel/test-zlib-reset-unzip.js": "f015f20b61ae80cb58958434f768af769cd75de803167fc3d5fddc11371e2d70",
+    "parallel/test-zlib-from-concatenated-gzip.js": "12fd4932caa3c8894c1dca6bac26335bbceb05390ece7c898662f38da8ccca73",
+    "parallel/test-zlib-brotli-flush-invalid-kind.js": "394f8b32e5a813866a53910959a81010796b34fcad4d28fc3bddb80c03c54a88"
   }
 }

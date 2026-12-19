@@ -95,6 +95,16 @@ test "MIME normalization and multipart field decoding" {
 }
 
 ///|
+test "integrity metadata only selects digests at the strongest available level" {
+  let observed = []
+  let first = "A".repeat(43)
+  let second = "B".repeat(64)
+  let metadata = "sha256-\{first}=\tsha384-\{second} sha256-\{first}"
+  assert_eq(integrity(metadata, digest => observed.push(digest)), "sha384")
+  assert_eq(observed, [second])
+}
+
+///|
 test "socket parser reassembles fragments and interleaved control frames" {
   let wire = b"\x01\x02ab\x89\x01!\x80\x02cd\x82\x00\x88\x02\x03\xe8"
   for split = 0; split <= wire.length(); split = split + 1 {

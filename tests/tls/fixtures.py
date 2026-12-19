@@ -27,15 +27,20 @@ def make_credentials(directory: Path) -> None:
                     "/CN=node-mbt-test-" + ca, "-keyout", str(root / (ca + ".key")),
                     "-out", ca + ".pem", "-addext", "basicConstraints=critical,CA:TRUE",
                     "-addext", "keyUsage=critical,keyCertSign,cRLSign")
-        for role, serial in (("server", "2"), ("client", "3")):
+        for role, serial, subject, san in (
+            ("server", "2", "localhost", "DNS:localhost,IP:127.0.0.1"),
+            ("client", "3", "node-mbt-client", None),
+            ("alternate", "4", "worker.service.test", "DNS:worker.service.test"),
+        ):
+            usage = "serverAuth" if san else "clientAuth"
             ext = root / (role + ".ext")
             ext.write_text("basicConstraints=critical,CA:FALSE\n"
                            "keyUsage=critical,digitalSignature\n"
-                           f"extendedKeyUsage={role}Auth\n"
-                           + ("subjectAltName=DNS:localhost,IP:127.0.0.1\n" if role == "server" else ""))
+                           f"extendedKeyUsage={usage}\n"
+                           + (f"subjectAltName={san}\n" if san else ""))
             csr = str(root / (role + ".csr"))
             openssl("req", "-new", *pair, "-keyout", role + ".key", "-out", csr,
-                    "-subj", "/CN=" + ("localhost" if role == "server" else "node-mbt-client"))
+                    "-subj", "/CN=" + subject)
             openssl("x509", "-req", "-in", csr, "-CA", "ca.pem", "-CAkey", str(root / "ca.key"),
                     "-set_serial", serial, "-days", "1", "-sha256", "-extfile", str(ext),
                     "-out", role + ".pem")

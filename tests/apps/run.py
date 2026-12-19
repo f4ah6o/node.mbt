@@ -22,7 +22,7 @@ NODE = "v26.15.0"
 COMMIT = "d818f1a89471e73fe9d139b743784b7a9d24224c"
 SEMVER_TREE = "c81e85cf5638aa9c4eafc7b5f2afddfd26b65d44970b0ca5a237fb313410dbab"
 GROUPS = ("semver", "commander", "yaml", "tsc", "express", "ws", "hono", "prettier",
-          "acorn", "marked", "eslint")
+          "acorn", "marked", "eslint", "webpack", "fastify")
 ENV = {"PATH": "", "LANG": "C.UTF-8", "TZ": "UTC", "NODE_DISABLE_COMPILE_CACHE": "1"}
 LISTEN = re.compile(rb"^LISTEN ([0-9]+)\n")
 TS_FLAGS = ("--pretty", "false", "--target", "ES2020", "--module", "nodenext",
@@ -138,6 +138,26 @@ def cases(semver, modules):
     yield Case("eslint", "fix", (eslint, *flags, "--rule", "prefer-const:error", "--fix-dry-run"),
                stdin="let x = 7; export { x };\n")
 
+    webpack = str(modules / "webpack/bin/webpack.js")
+    webpack_cli = str(modules / "webpack-cli/bin/cli.js")
+    config = ("--config", "webpack.config.cjs", "--no-color")
+    shared = ("webpack.config.cjs", "math.cjs", "item.mjs")
+    yield Case("webpack", "build", (webpack, *config),
+               files=("entry.mjs", *shared), emitted="out/main.cjs")
+    yield Case("webpack", "split", (webpack_cli, *config, "--entry-reset", "--entry", "./split.mjs"),
+               files=("split.mjs", *shared), emitted="out/main.cjs")
+    yield Case("webpack", "missing", (webpack_cli, *config, "--entry-reset", "--entry", "./broken.mjs"),
+               1, files=("webpack.config.cjs", "broken.mjs"))
+
+    yield Case("fastify", "inject", ("fastify-inject.cjs",),
+               files=("fastify-inject.cjs", "fastify-app.cjs"))
+    yield Case("fastify", "schema", ("fastify-schema.mjs",),
+               files=("fastify-schema.mjs", "fastify-app.cjs"))
+    yield Case("fastify", "wire", ("fastify-wire.mjs",),
+               files=("fastify-wire.mjs", "fastify-app.cjs", "wire.cjs", "duplex.cjs"))
+    yield Case("fastify", "tcp", ("fastify-server.mjs",),
+               files=("fastify-server.mjs", "fastify-app.cjs"), server="fastify")
+
 
 def fixture(name):
     if name == "duplex.cjs":
@@ -230,7 +250,7 @@ def run_server(cmd, cwd, timeout, name, client_runtime):
         match = LISTEN.match(prefix)
         if match:
             port = int(match[1])
-            if name in ("express", "hono"):
+            if name in ("express", "hono", "fastify"):
                 effects["requests"] = http_exchange(port, timeout)
             else:
                 entry = "ws-flow.mjs" if name == "ws-client" else "ws-client.mjs"
@@ -252,7 +272,7 @@ def run_server(cmd, cwd, timeout, name, client_runtime):
 
 
 def execute(case, runtime, opts):
-    timeout = opts.timeout * (5 if case.group == "tsc" else 1)
+    timeout = opts.timeout * (5 if case.group in ("tsc", "webpack") else 1)
     with tempfile.TemporaryDirectory(prefix="node-mbt-app-") as root:
         cwd = Path(root)
         for filename in case.files:
@@ -265,7 +285,7 @@ def execute(case, runtime, opts):
         if case.server:
             return run_server(command, cwd, timeout, case.server, opts.node)
         result = run(command, cwd, timeout, case.stdin)
-        if case.group == "tsc":
+        if case.group in ("tsc", "webpack"):
             result["emit"] = {str(p.relative_to(cwd)): p.read_text()
                               for p in sorted((cwd / "out").rglob("*")) if p.is_file()}
             if case.emitted in result["emit"]:
@@ -295,11 +315,22 @@ def reference_failure(case, r):
         return "reference did not emit the corrected source"
     if case.group == "ws" and case.name == "deflate" and r["stdout"] != "permessage-deflate\nreceived 4096\n":
         return "compressed frame was not received"
-    if case.name in ("memory", "wire", "gzip", "fetch"):
+    if case.group == "webpack":
+        if case.name == "missing":
+            if "Can't resolve './absent.mjs'" not in r["stdout"] + r["stderr"]:
+                return "webpack did not report the missing dependency"
+        elif r["generated"]["stdout"] != '["試験",42]\n':
+            return "webpack output did not produce the expected value"
+        if case.name == "split" and len(r["emit"]) != 2:
+            return "webpack did not generate a split chunk"
+    if case.group == "fastify" and case.name == "schema":
+        if not r["stdout"].startswith("[400,") or "FST_ERR_VALIDATION" not in r["stdout"]:
+            return "schema did not reject the malformed request"
+    if case.name in ("memory", "wire", "gzip", "fetch", "inject"):
         messages = r["stdout"].splitlines()
         if len(messages) != 3:
             return "incomplete in-memory exchange"
-        if case.group in ("hono", "express"):
+        if case.group in ("hono", "express", "fastify"):
             rows = [json.loads(item) for item in messages]
             if [row[0] for row in rows] != [200, 201, 404]:
                 return "unexpected route status"
@@ -307,7 +338,7 @@ def reference_failure(case, r):
                 return "unexpected in-memory body"
     if case.server and not r["stdout"].endswith("\nclosed\n"):
         return "server did not close"
-    if case.server in ("express", "hono"):
+    if case.server in ("express", "hono", "fastify"):
         replies = r.get("requests", [])
         if [item["status"] for item in replies] != [200, 201, 404, 200]:
             return "unexpected HTTP response"
@@ -354,6 +385,10 @@ def compare(case, reference, candidate):
         # Preserve the raw transcripts. Only ephemeral ports vary in the protocol.
         for view in (expected, actual):
             view["stdout"] = re.sub(r"^LISTEN [0-9]+\n", "LISTEN <port>\n", view["stdout"])
+    if case.group == "webpack" and case.name == "missing":
+        for view, source in ((expected, reference), (actual, candidate)):
+            for field in ("stdout", "stderr"):
+                view[field] = view[field].replace(source["cwd"], "<cwd>")
     changed = sorted(k for k in expected.keys() | actual.keys() if expected.get(k) != actual.get(k))
     if changed:
         unsupported = ("ERR_NOT_IMPLEMENTED", "not implemented in node.mbt", "No such built-in module:")
@@ -395,6 +430,8 @@ def main():
     selected = {("typescript" if g == "tsc" else g) for g in groups if g != "semver"}
     if "hono" in selected:
         selected.add("@hono/node-server")
+    if "webpack" in selected:
+        selected.add("webpack-cli")
     packages = {}
     for name in sorted(selected):
         package = opts.modules / name / "package.json"
@@ -411,7 +448,7 @@ def main():
               "runtime_sha256": sha256(opts.runtime) if opts.runtime.is_file() else None,
               "packages": packages, "package_lock_sha256": sha256(HERE / "package-lock.json"),
               "semver_tree_sha256": SEMVER_TREE, "env": {**ENV, "TMPDIR": "<cwd>"},
-              "normalization": "Compare exit, stdout, stderr and effects. Replace only server LISTEN port; the OS assigns it at bind time. Record selected HTTP fields, not Date.",
+              "normalization": "Compare exit, stdout, stderr and effects. Substitute server LISTEN port (OS assigned) and webpack/missing diagnostic cwd (fresh temporary directory). HTTP comparison omits Date.",
               "tests": []}
     for case in cases(semver, opts.modules):
         if case.group not in groups:

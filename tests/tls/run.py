@@ -21,9 +21,12 @@ ENV = {"PATH": "/nonexistent", "LANG": "C.UTF-8", "TZ": "UTC"}
 CASES = {
     "context": ["context.cjs"],
     "memory": ["memory.cjs"],
+    "memory-sni": ["memory.cjs", "sni"],
+    "memory-key": ["memory.cjs", "key"],
     "pair-12": ["pair.cjs", "TLSv1.2", "server"],
     "pair-13": ["pair.cjs", "TLSv1.3", "server"],
     "mutual": ["pair.cjs", "TLSv1.3", "mutual"],
+    "sni": ["sni.cjs"],
     "hostname": ["reject.cjs", "hostname"],
     "untrusted": ["reject.cjs", "trust"],
     "external-server": ["external.cjs"],
@@ -167,11 +170,14 @@ def main():
     reference = opts.node.resolve()
     runtime = opts.runtime.resolve()
     data = {"node": str(reference), "runtime": str(runtime), "cases": [],
-            "external_tls": ssl.OPENSSL_VERSION}
+            "external_tls": ssl.OPENSSL_VERSION,
+            "binary_sha256": hashlib.sha256(runtime.read_bytes()).hexdigest()}
     for name, exe in (("reference", reference), ("native", runtime)):
         cmd = [str(exe), "-p", "JSON.stringify(process.versions)"]
         result = subprocess.run(cmd, env=ENV, capture_output=True, text=True, timeout=5)
         data[name] = {"argv": cmd, "stdout": result.stdout, "stderr": result.stderr, "exit": result.returncode}
+    if json.loads(data["reference"]["stdout"])["node"] != "26.15.0":
+        p.error("Node.js v26.15.0 is required")
     for name in opts.only or CASES:
         with tempfile.TemporaryDirectory(prefix="node-mbt-tls-") as path:
             directory = Path(path)

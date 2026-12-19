@@ -41,3 +41,11 @@ test "header role and response payload constraints" {
   assert_false(payload_allowed("GET", 304))
   assert_true(payload_allowed("POST", 201))
 }
+
+///|
+test "file ranges stay within the opened regular file" {
+  assert_eq(file_length(500.0, 8.0, -1.0), 492.0)
+  assert_eq(file_length(500.0, 8.0, 3.0), 3.0)
+  assert_eq(file_length(500.0, 420.0, 100.0), 80.0)
+  assert_eq(file_length(500.0, 501.0, 20.0), 0.0)
+}

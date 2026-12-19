@@ -1,0 +1,43 @@
+'use strict';
+const fs = require('node:fs');
+const once = (writer, event) => new Promise((resolve, reject) => {
+  writer.once(event, resolve);
+  writer.once('error', reject);
+});
+const flush = writer => new Promise((resolve, reject) => writer.flush(err => err ? reject(err) : resolve()));
+async function run(sync) {
+  const dest = 'out/' + (sync ? 'sync' : 'async') + '.log';
+  const writer = new fs.Utf8Stream({ dest, sync, mkdir: true, minLength: 8, maxLength: 24 });
+  await once(writer, 'ready');
+  const events = [];
+  writer.on('drop', data => events.push('drop:' + data.length));
+  writer.on('finish', () => events.push('finish'));
+  writer.on('close', () => events.push('close'));
+  writer.write('ABC');
+  writer.write('日');
+  writer.write('a'.repeat(40));
+  console.log(sync, fs.statSync(dest).size, writer.contentMode, writer.append);
+  await flush(writer);
+  console.log(fs.readFileSync(dest, 'utf8'));
+  writer.write('xyz');
+  writer.flushSync();
+  const moved = dest + '.rotated';
+  const ready = once(writer, 'ready');
+  writer.reopen(moved);
+  await ready;
+  writer.write('分割');
+  const closed = once(writer, 'close');
+  writer.end();
+  await closed;
+  console.log(fs.readFileSync(dest, 'utf8'), fs.readFileSync(moved, 'utf8'), JSON.stringify(events));
+  const other = new fs.Utf8Stream({ dest: dest + '.bin', contentMode: 'buffer', sync });
+  await once(other, 'ready');
+  const data = new Uint8Array([1, 2, 255, 128]);
+  other.write(new DataView(data.buffer, 1, 2));
+  other.write(data.subarray(3));
+  const done = once(other, 'close');
+  other.end();
+  await done;
+  console.log(fs.readFileSync(dest + '.bin').toString('hex'));
+}
+run(false).then(() => run(true)).then(() => console.log('done'), err => { throw err; });

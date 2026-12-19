@@ -47,13 +47,14 @@ extern "js" fn register(
   idle : (Parser) -> Bool,
   token : (String) -> Bool,
   value : (String) -> Bool,
+  has_token : (String, String) -> Bool,
   methods_json : String,
   frame : (Bool, String, Int32, Bool, Bool, String, Bool, Bool, Bool, Bool) -> String,
 ) -> Unit =
-  #| (make, release, resize, capacity, advance, event, payload, bodyStart, idle, token, value, methods, frame) => {
+  #| (make, release, resize, capacity, advance, event, payload, bodyStart, idle, token, value, hasToken, methods, frame) => {
   #|   globalThis.__nodeMbt.httpCodec = {
   #|     make, release, resize, capacity, advance, event, payload, bodyStart, idle, token, value, frame,
-  #|     methods: JSON.parse(methods)
+  #|     hasToken, methods: JSON.parse(methods)
   #|   };
   #| }
 
@@ -72,10 +73,12 @@ pub fn install() -> Unit {
     Parser::idle,
     valid_token,
     valid_value,
+    has_token,
     Json(methods).stringify(),
     outgoing,
   )
   install_policy(
     dispatch_request, body_by_default, connection_header, fetch_value, websocket_mask,
+    release_action, idle_timeout,
   )
 }

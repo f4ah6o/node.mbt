@@ -1,0 +1,77 @@
+"""Compare channel APIs and optional unmodified Node.js v26.15.0 tests."""
+import argparse
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from compare import compare_case, digest, execute
+
+
+def official(path, expected, node, runtime):
+    record = {"name": path.name, "sha256": expected}
+    if not path.is_file() or digest(path) != expected:
+        return {**record, "status": "NOT_RUN", "reason": "missing or modified test"}
+    with tempfile.TemporaryDirectory(prefix="node-mbt-diagnostics-") as directory:
+        # Absolute argv[1] preserves ../common resolution in the Node tree.
+        reference = execute(node, Path(directory), {str(path): ""})
+        candidate = execute(runtime, Path(directory), {str(path): ""})
+    if reference["exit"] != 0:
+        status = "REFERENCE_FAILED"
+    elif candidate["state"] != "EXIT":
+        status = candidate["state"]
+    elif candidate["exit"] != 0:
+        status = "UNSUPPORTED" if "not implemented" in candidate["stderr"] else "FAIL"
+    elif any(reference[key] != candidate[key] for key in ("stdout", "stderr", "effects")):
+        status = "DIFF"
+    else:
+        status = "PASS"
+    return {**record, "status": status, "reference": reference, "candidate": candidate}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--node", type=Path, default=os.getenv("NODE26") or shutil.which("node"))
+    parser.add_argument("--runtime", type=Path, default=HERE.parents[1] / "dist/node-mbt")
+    parser.add_argument("--out", "--output", type=Path)
+    parser.add_argument("--official", type=Path, help="extracted Node.js v26.15.0 source root")
+    opts = parser.parse_args()
+    if not opts.node or not opts.node.is_file() or not opts.runtime.is_file() or opts.runtime.samefile(opts.node):
+        parser.error("specify separate --node and --runtime executables")
+    node, runtime = opts.node.resolve(), opts.runtime.resolve()
+    upstream = json.loads((HERE / "upstream.json").read_text())
+    version = subprocess.check_output([node, "--version"], env={}, text=True).strip()
+    if version != upstream["version"]:
+        parser.error("expected Node.js v26.15.0")
+    results = []
+    report = {"mode": "native", "reference": version, "commit": upstream["commit"],
+              "node_sha256": digest(node), "runtime_sha256": digest(runtime), "tests": results}
+    for path in sorted(HERE.glob("*.[cm]js")):
+        result = compare_case("diagnostics/" + path.name, {path.name: path.read_text()}, node, runtime)
+        results.append({**result, "kind": "differential"})
+    if opts.official:
+        root = opts.official.resolve() / "test"
+        if not (root / "common/index.js").is_file() or digest(root / "common/index.js") != upstream["files"]["common/index.js"]:
+            parser.error("mismatched test/common/index.js in --official tree")
+        for name, expected in upstream["files"].items():
+            if not name.startswith("parallel/"):
+                continue
+            result = official(root / name, expected, node, runtime)
+            print(result["status"], name, flush=True)
+            results.append({**result, "kind": "official"})
+    report["summary"] = dict(Counter(row["status"] for row in results))
+    print(report["summary"])
+    if opts.out:
+        opts.out.parent.mkdir(exist_ok=True, parents=True)
+        opts.out.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+    return int(any(row["status"] != "PASS" for row in results))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

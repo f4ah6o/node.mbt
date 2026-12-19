@@ -1,0 +1,32 @@
+{
+  "url": "https://nodejs.org/dist/v26.15.0/node-v26.15.0.tar.xz",
+  "sha256": "b41e7fba2d7ecb25d3a6155bb6a4308023ac1df783e05ae078d3e24340235f4b",
+  "commit": "d818f1a89471e73fe9d139b743784b7a9d24224c",
+  "files": {
+    "common/index.js": "86ed9ed1eb8bf4f40c49c59f0b7afd79545c7b931ae3793631a6fe9f0c071196",
+    "common/tmpdir.js": "b59ceadb44175081bc39f264a2190e07240136483e126337aed5782a4e044ef8",
+    "common/tick.js": "106866145c6450582564b99a6b6ff53f0223b226294f3c53ed09ddeb3a8c99d2",
+    "common/fixtures.js": "d2888d150463380169cd553b4289d37136a88b0ec96bc484ed2b1a15a9b31630",
+    "fixtures/worker-data.cjs": "47940b1fbc913ed53186579672f046cd8659313b48a8b34ef40fd0186cc020e7",
+    "fixtures/worker-data.mjs": "fe83493185603e722904e7ad65ceb3c45926614d580592cfc959c046315df3fe",
+    "parallel/test-worker-message-channel.js": "59497e29583ab25d8f79d1bfde5aa42a1a10c88291397295b0fe9e354d77cc0a",
+    "parallel/test-worker-message-event.js": "e3a896cf559e420c87c364a6a6b0cecb0ab6e753b12663edb77f214566c837e6",
+    "parallel/test-worker-message-port.js": "9b7e65a56bd192668549fe7c7734510d6129c75855efeda0d321c8377a52aca2",
+    "parallel/test-worker-message-port-close-while-receiving.js": "389cb04e252ea7ee7e966e4cebd79ce5de3928f58da4e4ca6160e592de3e621e",
+    "parallel/test-worker-message-port-constructor.js": "34f6f10aab958b494348e177ed685cfeeea140af93bb504986fed695179d32e6",
+    "parallel/test-worker-message-port-receive-message.js": "a2e2e12c1ea0d4fe811d29e86a972000d928ec2cf00751c5e0355bdb949d6d73",
+    "parallel/test-worker-message-port-transfer-closed.js": "d6f7c5754c669a03cb6e1c5b49b5ac29619d7ad9cbe6925b05dad322165840bf",
+    "parallel/test-worker-message-port-transfer-duplicate.js": "2fe74a85809b0bd4cb9f01e1716f152c936a712fe2ea4a9bad3991671d4dbb8b",
+    "parallel/test-worker-message-port-transfer-self.js": "1f5044978ec6bc282417f13ef577930872fba1bc78d337b2ea5c33c85f19854f",
+    "parallel/test-worker-broadcastchannel.js": "efde3703e07c34ed5343b5e3840775a00b969c6b0c0beb5cacbfb36077e67058",
+    "parallel/test-worker-process-env-shared.js": "ca769de0b687c9578fffd631ba29feb4ce51467666b24d29e1774a0615169036",
+    "parallel/test-worker-messaging-errors-handler.js": "385b266f5417c9678c7e323879932467843beaeaade83c2dfafa08acb9a058d3",
+    "parallel/test-worker-messaging-errors-invalid.js": "5366a849290428001a8c575a03e74192e2538f89b52dd6c08ee19fddc32ddca9",
+    "parallel/test-worker-messaging-errors-timeout.js": "a82d358344b5f99c480e23af4128749ead64efd19a92e0054b88a5e098251a4a",
+    "parallel/test-worker-error-primitive.js": "087d35077cb1a9f307782c5e3365cc2796f221b407a28a07e4b120114fe23da0",
+    "parallel/test-worker-nested-uncaught.js": "96232da766691ef09e3ba0340f7e180deeaab5bfdafdb614da5bd910f540039f",
+    "parallel/test-worker-hasref.js": "3ea7d27fce060fa85922c7e32e658a51871c9c9975858c40ef2b88d359bc4e0d",
+    "parallel/test-worker-cjs-workerdata.js": "05b4e7dc1128d611a444e1b40a87ab13de4712a3ee94c8fbdd2ace1b1f95e39e",
+    "parallel/test-worker-mjs-workerdata.js": "8e9cc05833e52e21ee83a10242d87c3b2ab8276f6dc7e74e25cb692fa3f483df"
+  }
+}

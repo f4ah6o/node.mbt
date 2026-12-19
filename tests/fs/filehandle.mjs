@@ -36,4 +36,10 @@ const abort = new AbortController();
 abort.abort();
 try { await writeFile(path, chunks(), { signal: abort.signal }); }
 catch (e) { console.log(e.name, e.code); }
+await writeFile('lines', 'one\r\n\n二\rthree');
+const lines = await open('lines');
+const values = [];
+for await (const line of lines.readLines({ highWaterMark: 2 })) values.push(line);
+console.log(JSON.stringify(values));
+await lines.close();
 console.log('done');

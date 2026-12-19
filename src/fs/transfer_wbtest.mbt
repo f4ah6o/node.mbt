@@ -137,3 +137,35 @@ test "copy decisions precede filesystem mutations" {
   assert_eq(descendant("/tmp/a", "/tmp/a/b"), true)
   assert_eq(descendant("/", "/tmp/a"), true)
 }
+
+///|
+test "globstar keeps short and long paths live without following dot directories" {
+  let matcher = (name, token) => name == token
+  let start = GlobCursor::new(["**", "index.js"])
+  assert_eq(start.advance("index.js", matcher).matched, true)
+  let nested = start.advance("a", matcher)
+  assert_eq(nested.matched, false)
+  assert_eq(nested.subtree, true)
+  assert_eq(nested.advance("index.js", matcher).matched, true)
+  assert_eq(start.advance(".cache", matcher).subtree, false)
+  let all = GlobCursor::new(["**"])
+  assert_eq(all.directory, true)
+  assert_eq(all.advance("leaf", matcher).matched, true)
+}
+
+///|
+test "Utf8Stream preserves a split Unicode character" {
+  assert_eq(written_prefix("abc中def", 4), 3)
+  assert_eq(written_prefix("abc中def", 6), 4)
+  assert_eq(written_prefix("hello🌍world", 8), 5)
+  assert_eq(written_prefix("hello🌍world", 9), 7)
+}
+
+///|
+test "Utf8Stream close and flush order" {
+  assert_eq(writer_step(1, 2, false, false, false, false, false), "idle")
+  assert_eq(writer_step(1, 2, false, false, false, true, false), "write")
+  assert_eq(writer_step(1, 2, false, false, false, false, true), "write")
+  assert_eq(writer_step(1, 2, false, true, false, false, true), "close")
+  assert_eq(writer_step(1, 2, true, true, false, false, true), "wait")
+}

@@ -70,6 +70,15 @@ process.exitCode = 23
 
 
 CASES["esm"] = {
+    "cjs-default-getters": {
+        "run.mjs": """import item from './library.cjs'
+console.log(typeof item,globalThis.ran, item.visible)
+console.log(item.lazy,globalThis.ran)
+""",
+        "library.cjs": """globalThis.ran = 0
+module.exports = {visible:1,get lazy() {return ++globalThis.ran}}
+"""
+    },
     "relative-importers": {
         "main.mjs": """import {a} from './a/load.mjs'
 import {b} from './b/load.mjs'
@@ -366,6 +375,52 @@ console.log(check.test(randomUUID()),check.test(crypto.randomUUID()))
 console.log(randomInt(1),randomInt(-1,0),(await promisify(randomInt)(1)))
 for(const n of [-1,2**32])try {randomBytes(n)} catch(e){console.log(e.name,e.code)}
 """}
+}
+
+
+CASES["vm"] = {
+    "code-generation": {"run.cjs": """
+const vm=require('node:vm')
+const c=vm.createContext({},{codeGeneration:{strings:false,wasm:false}})
+console.log(vm.runInContext('(function(){return {item:42}})().item',c))
+for(const source of ["eval('2+2')", "Function('return 3')()"]) {
+ try {vm.runInContext(source,c)} catch(e){console.log(e.name,e.message)}
+}
+console.log(vm.runInContext('2+2',c))
+"""},
+    "realms": {"run.cjs": """
+const vm = require('node:vm')
+const ctx = {n:3, x:{field:9}, add:(a,b)=>a+b}
+console.log(vm.createContext(ctx) === ctx,vm.isContext(ctx),vm.isContext({}))
+console.log(vm.runInContext("let retained=10; var result=add(n,x.field); result",ctx),ctx.result)
+ctx.n=8
+console.log(vm.runInContext("retained+n",ctx),Object.hasOwn(ctx,'retained'))
+const other=vm.runInContext("x.field++; [n,x.field,typeof process,typeof require]",ctx)
+console.log(Array.isArray(other),other instanceof Array,JSON.stringify(other),ctx.x.field)
+const sb={}
+vm.runInNewContext("this.mark=7; this.me=this",sb)
+console.log(sb.mark,sb.me===sb)
+const a=vm.runInNewContext("new Uint16Array([1,2,3])")
+console.log(ArrayBuffer.isView(a),a instanceof Uint16Array,a.length)
+"""},
+    "script": {"run.mjs": """
+import {Script, createContext, runInThisContext, compileFunction} from 'node:vm'
+const script=new Script('value += 3; value', {filename:'sample.js'})
+const box=createContext({value:7})
+console.log(script.runInContext(box),script.runInContext(box),box.value)
+console.log(script.runInNewContext({value:1}),runInThisContext('Math.pow(2,8)'))
+const fn=compileFunction('return x+value',['x'],{parsingContext:box})
+console.log(fn.name,fn.length,fn(2))
+try {new Script('const =')} catch(e){console.log(e.name)}
+"""},
+    "interrupt": {"run.cjs": """
+const vm=require('vm')
+const c=vm.createContext({seen:false})
+try {vm.runInContext('seen=true;while(true){}',c,{timeout:30})}
+catch(e){console.log(e.code,e.message)}
+console.log(c.seen,vm.runInContext('2+2',c))
+try {vm.runInNewContext('throw new RangeError("hi")')} catch(e){console.log(e.name,e.message,e instanceof RangeError)}
+"""},
 }
 
 

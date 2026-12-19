@@ -16,6 +16,7 @@ fn main {
   @http2.install()
   @zlib.install()
   @readline.install()
+  @diagnostics.install()
   @web.install()
   @worker.install()
   install_resolver()

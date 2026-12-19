@@ -1,5 +1,6 @@
 """Run the same standalone scripts in isolated directories on Node and node.mbt."""
 import argparse
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -15,6 +16,16 @@ ROOT = HERE.parents[1]
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@lru_cache(maxsize=8)
+def _binary_digest(path, device, inode, modified, size):
+    return digest(path)
+
+
+def binary_digest(path):
+    stat = path.stat()
+    return _binary_digest(path, stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
 
 
 def snapshot(root):
@@ -36,6 +47,7 @@ def run(binary, script, timeout, upstream=False):
         env = {'LANG': 'C.UTF-8', 'TZ': 'UTC', 'TMPDIR': directory}
         if upstream:
             env['NODE_TEST_DIR'] = directory
+        binary_hash = binary_digest(binary)
         started = time.monotonic()
         try:
             proc = subprocess.run(cmd, cwd=directory, stdin=subprocess.DEVNULL,
@@ -47,6 +59,7 @@ def run(binary, script, timeout, upstream=False):
             code = None
             stdout, stderr = exc.stdout or b'', exc.stderr or b''
         return {'command': cmd, 'exit': code, 'elapsed_ms': round((time.monotonic()-started)*1000),
+                'binary_sha256': binary_hash, 'binary_unchanged': binary_digest(binary) == binary_hash,
                 'stdout': stdout.decode(errors='backslashreplace'),
                 'stderr': stderr.decode(errors='backslashreplace'),
                 'files': snapshot(Path(directory))}
@@ -82,6 +95,8 @@ def main(here=HERE):
                        if reference[key] != candidate[key]]
         if reference['exit'] != expected or 'done' not in reference['stdout'].splitlines():
             status = 'ORACLE_FAIL'
+        elif not candidate['binary_unchanged']:
+            status = 'RUNTIME_CHANGED'
         elif candidate['exit'] is None:
             status = 'TIMEOUT'
         elif candidate['exit'] < 0:

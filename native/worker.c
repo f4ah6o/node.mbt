@@ -824,10 +824,6 @@ BIND(terminate_worker) {
     return JS_UNDEFINED;
 }
 
-BIND(cancelled_worker) {
-    return JS_NewBool(ctx, nm_worker_cancelled());
-}
-
 // Consume a single event per dispatcher turn. Queuing the continuation lets
 // the same MoonBit checkpoint run ticks and jobs between received packets.
 BIND(poll_worker) {
@@ -994,7 +990,6 @@ int nm_install_worker(JSContext *ctx, JSValueConst host) {
         {"workerPort", change_port, 2}, {"workerSend", send_port, 3},
         {"workerRead", read_port, 1}, {"workerSpawn", spawn_worker, 4},
         {"workerTerminate", terminate_worker, 1}, {"workerPoll", poll_worker, 0},
-        {"workerCancelled", cancelled_worker, 0},
         {"workerSubscribe", subscribe, 1}, {"workerBroadcast", broadcast, 2},
         {"workerPost", post_to_thread, 4}, {"workerAck", acknowledge_thread, 3},
         {"workerEnv", worker_environment, 3},

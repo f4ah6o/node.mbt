@@ -1,0 +1,129 @@
+# path と nodecute、emoon、DeepSeek Harness の検証
+
+Linux x64 でリポジトリ直下から実行する。独立版、生成した JavaScript、
+nodecute で作った Node.js、emoon の各結果は別に数える。Node.js の対照は
+v26.15.0 に固定し、すべてのテストで同じ対照を使う。
+
+## 独立版と生成モジュール
+
+ビルド済みの `dist/node-mbt` を使う。以下の `NODE26` を対照の絶対パスに置き換える。
+
+```sh
+export NODE26=/path/to/node-v26.15.0-linux-x64/bin/node
+export PYTHONDONTWRITEBYTECODE=1
+work=$(mktemp -d)
+moon test --target js src/path --target-dir "$work/moon"
+python3 tests/path/run.py --node "$NODE26" --output "$work/standalone.json"
+python3 tests/integration/path_module.py "$work/path.cjs"
+python3 tests/path/run.py --node "$NODE26" --library "$work/path.cjs" --output "$work/generated.json"
+```
+
+単体の CJS ファイルは独立版と同じ `src/path` と `lib/path.js` を使う。
+独立版のテストでは `require('node:path')` などの組み込み名の同一性も調べる。
+`--library` では組み込み名への登録に関する 1 件を対象にしない。
+`--official /path/to/node-v26.15.0` を独立版のコマンドに追加すると、
+展開済みの配布ソースにある `test/parallel/test-path*.js` を変更せずに実行する。
+`status` は小さな比較、`official_counts` は公式ファイルの内訳、
+`overall_status` は両方を考慮した結果を示す。
+
+## nodecute と emoon
+
+試験に使ったツールは Python 3.12、MoonBit v1.0.0-rc2、moon 0.1.20261207、
+GCC 13、GNU make と binutils、CMake 3.28、Ninja 1.11、git、curl、tar、xz。
+Node.js のビルド要件に加え、emoon のリンクには X11、EGL、GLESv2、
+xkbcommon、Pango、GLib、fontconfig、FreeType、OpenSSL、zstd の開発用ファイルが必要。
+MoonBit の依存は Mooncakes から解決できる環境か、取得済みのキャッシュを使う。
+V8 は 2 回別々にビルドするため、作業用ディスクと時間に余裕を持つ。
+
+```sh
+python3 tests/integration/fetch.py "$work/sources" --dsh
+python3 tests/integration/nodecute.py --work "$work" --node "$NODE26" --jobs 5
+```
+
+`sources.json` にアーカイブ URL と SHA-256 を固定している。ローカルの検証済み
+アーカイブを `--archives DIR` で指定してもよい。
+DSH の実アプリを使わない場合は `fetch.py` の `--dsh` を省略できる。
+`nodecute.py` は既定で次の処理を順番に実行する。
+個別に実行する場合は `--step` を必要な回数だけ指定する。
+
+| 処理 | 実行内容 |
+| --- | --- |
+| `prepare` | nodecute の実 CLI で `cute-emoon` と `replace = ["path"]` 付きプロファイルを作り、同じ機能設定を照合する。生成 JS の比較も実行する |
+| `configure` | 置換なしを `baseline/`、置換ありを `replacement/` に新規展開する。既存ディレクトリを上書きしない |
+| `compile` | それぞれのツリーで `make -j5 V=0` を実行する。ジョブ数は `--jobs` で変えられる |
+| `stage` | emoon のマニフェストを作り、thin archive を通常の静的ライブラリに展開する |
+| `embed` | 実際の libnode で C++ のスモークプログラムと emoon 本体をリンクする |
+| `test` | 3 本の実行ファイルの組み込みソース、呼び出し、公式テスト、IPC、emoon の実エントリーポイントを確認する |
+
+途中から片側のテストを再実行する場合の例を示す。
+
+```sh
+python3 tests/integration/nodecute.py --work "$work" --node "$NODE26" \
+  --variant replacement --step test --output "$work/retest"
+python3 tests/integration/loopback.py --work "$work" --node "$NODE26" \
+  --out "$work/local" --headless
+```
+
+- `config.gypi` の差分は `node_js2c_override_file` だけを許す。
+  `configure` と `make` の PATH を共通にして自動検出の差を避ける。
+  再構成する場合は新しい作業ディレクトリを使う。
+- emoon は gpui 0.10.9 では `set_visible` が不足するため、固定した 0.10.10
+  を `moon.work` に含める。上流の Linux ビルドスクリプトで実行ファイルの
+  出力先にだけワークスペース名を加える。マニフェスト生成には
+  `scripts/build_libnode.mbtx` の本体をそのまま使い、emoon の依存と同じ
+  `moonbitlang/x@0.5.9` でビルドする。
+- `probe.cjs` は `process.binding('natives').path` の SHA-256 と V8 の実際の
+  `path.resolve` 呼び出しスタックを別々に確認する。置換版では生成した MoonBit の
+  `resolve` フレームが必要。スタックを採取した後は直ちに元の `process.cwd` を戻す。
+- `ELECTRON_RUN_AS_NODE=1` と通常の `--app-dir` は別の経路。
+  `emoon-app/` は後者で内蔵の electron モジュール、相対 ESM、createRequire、
+  POSIX と Win32 のパス処理を試す。GUI を使うテストはここには含めない。
+- 上流の `verify_nodecute_libnode.mjs` は 127.0.0.1 の動的ポート、Worker、
+  サブプロセス、IPC を使う。IPC の Gate 2 は模擬ホストとのプロトコル試験。
+  `loopback.py --headless` では上流の `run_suite.mjs`、`main_exit.mjs`、
+  `node_mode_reentry.mjs` も実行する。ソケット作成や子プロセスの制限で
+  `EPERM` となる場合は、ループバックと子プロセスを許可した端末で実行する。
+
+## 無改造の DSH CLI と Desktop ホスト
+
+`prepare` で展開済みの emoon と、`fetch.py --dsh` で取得した DSH と pnpm を使う。
+DSH の依存を取得できる環境で次を実行する。読み取り専用の pnpm ストアから
+復元する場合は、メタデータもある環境で `--offline-store DIR` を追加する。
+
+```sh
+python3 tests/integration/dsh.py --work "$work" --node "$NODE26" \
+  --build --standalone dist/node-mbt --output "$work/dsh-standalone"
+python3 tests/integration/dsh.py --work "$work" --node "$NODE26" \
+  --variant baseline --variant replacement --lifecycle --output "$work/dsh-pair"
+```
+
+`--build` は空の作業先で 1 回だけ指定する。DSH の lockfile を確認し、
+上流の `build:lib:host` と同じ TS エントリー、コンパイラ、Desktop バンドル処理を実行する。
+ビルド後の `apps/cli/lib/bin.js` を各ランタイムへ直接渡し、ヘルプ、版、
+引数不足、6 種の既定プロファイルの YAML 出力、ダミーの追加設定の反映を照合する。
+各回に空の `DSH_HOME` と `DSH_AGENTS_HOME` を作る。出力中のランダムな
+一時ディレクトリ名だけを同じ記号に置き換え、作成ファイルの相対パスと SHA-256 も比較する。
+
+`--lifecycle` は追加の実行試験。ローカルのテスト用プラグインだけを含む
+プロファイルを起動し、ロード完了と終了処理をファイルで確認する。
+単独で再実行するにはビルド後に `--standalone dist/node-mbt --lifecycle` を使う。
+この経路は DSH が Node.js の内部モジュールをネイティブアドオンで読むため、
+QuickJS 版で未対応の `.node` に到達する。設定出力の成否とは分けて記録する。
+`dsh-addon.json` にアドオンのビルド形式、動的依存、DSH が要求する内部モジュールの
+ソース行を保存する。バイナリ中のシンボル名だけでは実行時に使われたかは判定できない。
+
+Desktop ホストの試験は対照、nodecute、emoon で
+`apps/desktop-host/lib/index.js` の実プロセスを起動し、
+認証前の `starting` から `shutdown-complete` と正常終了までの IPC を調べる。
+実行中のユーザーサービス、ログイン、モデル呼び出し、デスクトップには接続しない。
+
+コマンドごとの引数、終了コード、標準出力、標準エラーは
+`--output`（省略時は `$work/results`）に保存する。障害を含む検証は
+終了コード 1 を返す。比較先の初期化で失敗した場合も元の試験結果を保持する。
+両構成の結果をまとめるときは、以下のように出力先を指定する。
+別途実施したループバックの結果は元の実行結果と併記する。
+
+```sh
+python3 tests/integration/status.py --results "$work/results" \
+  --local "$work/local" --dsh "$work/dsh-pair" > "$work/pair.json"
+```

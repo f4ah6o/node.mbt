@@ -23,7 +23,7 @@ ENV = {"PATH": "", "LANG": "C.UTF-8", "TZ": "UTC", "NODE_DISABLE_COMPILE_CACHE":
 PIN = "v26.15.0"
 HOST = "127.0.0.1"
 CASES = ("headers", "binary", "chunked", "expect", "bodyless", "head", "pipeline",
-         "upgrade", "custom", "client", "metadata", "outgoing", "websocket", "url", "drain")
+         "upgrade", "custom", "client", "metadata", "outgoing", "websocket", "url", "drain", "agent")
 TIMEOUT = 8
 
 

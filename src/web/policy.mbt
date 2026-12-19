@@ -68,16 +68,17 @@ extern "js" fn bind(
   request_error : (String, String, String, Bool, Bool, Bool, Bool) -> String,
   mime : (String, Bool) -> String,
   allowed_port : (Int32) -> Bool,
+  integrity : (String, (String) -> Unit) -> String,
 ) -> Unit =
-  #| (method, redirect, drop, body, reason, validOption, requestError, mime, allowedPort) => {
-  #|   globalThis.__nodeMbt.webCore = { method, redirect, drop, body, reason, validOption, requestError, mime, allowedPort };
+  #| (method, redirect, drop, body, reason, validOption, requestError, mime, allowedPort, integrity) => {
+  #|   globalThis.__nodeMbt.webCore = { method, redirect, drop, body, reason, validOption, requestError, mime, allowedPort, integrity };
   #| }
 
 ///|
 pub fn install() -> Unit {
   bind(
     request_method, redirect_method, redirect_drop, allow_body, valid_reason, valid_option,
-    request_error, mime, allowed_port,
+    request_error, mime, allowed_port, integrity,
   )
   install_headers()
   install_forms()

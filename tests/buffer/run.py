@@ -16,18 +16,9 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 CASES = ("binary", "numeric", "encoding", "decoder", "errors", "blob", "clone")
 # Small unmodified upstream tests. Keep these separate from the local cases.
-OFFICIAL = (
-    "test-buffer-ascii",
-    "test-buffer-badhex",
-    "test-buffer-compare",
-    "test-buffer-equals",
-    "test-buffer-isencoding",
-    "test-buffer-iterator",
-    "test-buffer-slice",
-    "test-buffer-tojson",
-    "test-buffer-write-utf8-two-byte",
-    "test-string-decoder-end",
-)
+MANIFEST = json.loads(Path(__file__).with_name("upstream.json").read_text())
+OFFICIAL = {name.removeprefix("parallel/"): digest
+            for name, digest in MANIFEST["files"].items() if name.startswith("parallel/")}
 
 
 def run(executable, args, cwd, timeout=60):
@@ -81,10 +72,12 @@ def main():
         tests = [("differential", HERE / (name + ".cjs")) for name in CASES]
         if args.official:
             directory = args.official.resolve() / "test" / "parallel"
-            tests.extend(("official", directory / (name + ".js")) for name in OFFICIAL)
+            tests.extend(("official", directory / name) for name in OFFICIAL)
         for kind, path in tests:
             if not path.is_file():
                 record = dict(kind=kind, name=path.name, status="NOT_RUN", reason="missing file")
+            elif kind == "official" and hashlib.sha256(path.read_bytes()).hexdigest() != OFFICIAL[path.name]:
+                record = dict(kind=kind, name=path.name, status="NOT_RUN", reason="source hash mismatch")
             else:
                 reference = run(node, [path], cwd)
                 result = run(runtime, [path], cwd)

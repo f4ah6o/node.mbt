@@ -43,6 +43,54 @@ fn body_by_default(verb : String) -> Bool {
 }
 
 ///|
+/// A queued request already owns the next turn on a compatible connection.
+/// The keepAlive option only decides whether an unused socket may stay idle.
+fn release_action(
+  usable : Bool,
+  queued : Bool,
+  keep_alive : Bool,
+  sockets : Double,
+  idle : Double,
+  total : Double,
+  max_sockets : Double,
+  max_idle : Double,
+  max_total : Double,
+) -> String {
+  if !usable {
+    "close"
+  } else if queued {
+    "handoff"
+  } else if !keep_alive ||
+    idle >= max_idle ||
+    sockets + idle > max_sockets ||
+    total > max_total {
+    "close"
+  } else {
+    "idle"
+  }
+}
+
+///|
+/// Server keep-alive hints are seconds. A nonpositive remaining useful
+/// lifetime means that this socket should not be returned to the idle list.
+fn idle_timeout(configured : Int32, hint : String, margin : Int32) -> Int32 {
+  guard hint.has_prefix("timeout=") else { return configured }
+  let first = match hint.split_once(",") {
+    Some((value, _)) => value
+    None => hint[:]
+  }
+  guard size_number(first[8:], 10UL) is Some(seconds) && seconds <= 2147483UL else {
+    return configured
+  }
+  let remaining = seconds.to_int() * 1000 - margin
+  if remaining <= 0 {
+    -1
+  } else {
+    configured.min(remaining)
+  }
+}
+
+///|
 fn connection_header(
   keep : Bool,
   timeout_ms : Int32,
@@ -86,9 +134,21 @@ extern "js" fn install_policy(
   connection : (Bool, Int32, Int32, Bool) -> String,
   fetch_value : (String) -> Bool,
   mask : (Bytes, Bytes, FixedArray[Byte], Int32, Int32, Bool) -> Unit,
+  release_action : (
+    Bool,
+    Bool,
+    Bool,
+    Double,
+    Double,
+    Double,
+    Double,
+    Double,
+    Double,
+  ) -> String,
+  idle_timeout : (Int32, String, Int32) -> Int32,
 ) -> Unit =
-  #| (dispatch, bodyDefault, connection, fetchValue, mask) => {
+  #| (dispatch, bodyDefault, connection, fetchValue, mask, releaseAction, idleTimeout) => {
   #|   Object.assign(globalThis.__nodeMbt.httpCodec, {
-  #|     dispatch, bodyDefault, connection, fetchValue, mask
+  #|     dispatch, bodyDefault, connection, fetchValue, mask, releaseAction, idleTimeout
   #|   });
   #| }

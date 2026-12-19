@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 from quickjs_async import adapt_async
 from quickjs_utilities import adapt_utilities
+from quickjs_worker import adapt_worker
 
 source = Path(sys.argv[1]).read_text()
 
@@ -22,6 +23,31 @@ adapt("            *pvalue = JS_PromiseResult(ctx, promise);", """
             if (ctx->rt->host_promise_rejection_tracker)
                 ctx->rt->host_promise_rejection_tracker(ctx, promise, *pvalue, TRUE,
                     ctx->rt->host_promise_rejection_tracker_opaque);""")
+
+# The engine distinguishes scripts explicitly submitted to a vm context
+# from eval / function constructors inside that realm. Enforce the policy at
+# the common compilation entry, independently of any dynamic JS properties.
+adapt("    JSValue global_obj; /* global object */",
+      "    JS_BOOL nm_no_dynamic_code;\n    JSValue global_obj; /* global object */")
+adapt("/* the indirection is needed to make 'eval' optional */", """
+void nm_qjs_disallow_dynamic_code(JSContext *ctx) {
+    ctx->nm_no_dynamic_code = TRUE;
+}
+
+static JSValue nm_throw_eval_error(JSContext *ctx, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    JSValue ret = JS_ThrowError(ctx, JS_EVAL_ERROR, fmt, ap);
+    va_end(ap);
+    return ret;
+}
+/* the indirection is needed to make 'eval' optional */""")
+adapt("    if (unlikely(!ctx->eval_internal)) {", """
+    int nm_type = flags & JS_EVAL_TYPE_MASK;
+    if (unlikely(ctx->nm_no_dynamic_code) &&
+        (nm_type == JS_EVAL_TYPE_DIRECT || nm_type == JS_EVAL_TYPE_INDIRECT))
+        return nm_throw_eval_error(ctx, "Code generation from strings disallowed for this context");
+    if (unlikely(!ctx->eval_internal)) {""")
 
 # Dynamic import in a Function constructor needs the creating script's
 # referrer even if the function is saved and invoked by a different script.
@@ -60,4 +86,4 @@ int nm_qjs_async_graph(JSModuleDef *m) {
     return nm_visit_async(m, ++before);
 }
 """
-Path(sys.argv[2]).write_text(adapt_utilities(adapt_async(source)))
+Path(sys.argv[2]).write_text(adapt_worker(adapt_utilities(adapt_async(source))))

@@ -96,10 +96,10 @@ extern "js" fn cyclic_fixture(value : Int32) -> JSValue =
 ///|
 test "deep equality matches paired back edges across maps and sets" {
   assert_true(
-    deep_equal(cyclic_fixture(1), cyclic_fixture(1), true, false, true),
+    deep_equal(cyclic_fixture(1), cyclic_fixture(1), true, false, true, tag),
   )
   assert_false(
-    deep_equal(cyclic_fixture(1), cyclic_fixture(2), true, false, true),
+    deep_equal(cyclic_fixture(1), cyclic_fixture(2), true, false, true, tag),
   )
 }
 
@@ -135,4 +135,22 @@ test "todo failures and expected failures do not fail the suite" {
   assert_eq(summary[2], 1)
   assert_eq(summary[3], 1)
   assert_eq(summary[6], 1)
+}
+
+///|
+test "mock timers respect order, intervals and cancellation" {
+  let clock = mock_clock(123.0)
+  let one = clock.schedule(5.0, false)
+  let interval = clock.schedule(3.0, true)
+  let immediate = clock.schedule(0.0, false)
+  assert_eq(clock.pop(), immediate)
+  assert_eq(clock.pop(), 0)
+  assert_eq(clock.last(), 128.0)
+  clock.now = 130.0
+  assert_eq(clock.pop(), interval)
+  assert_eq(clock.pop(), one)
+  assert_eq(clock.pop(), interval)
+  clock.timers.remove(interval)
+  clock.now = 140.0
+  assert_eq(clock.pop(), 0)
 }

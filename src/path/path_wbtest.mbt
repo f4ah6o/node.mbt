@@ -100,3 +100,14 @@ test "brace ranges, padded filenames and bracket classes" {
   assert_true(matches_glob("dir\\b5", "dir/{z..a}[[:digit:]]", true))
   assert_false(matches_glob("aaa", "[[:digit:]]*", false))
 }
+
+///|
+test "filesystem expansion shares ordered nested braces and bounded ranges" {
+  assert_eq(expand_glob("x{a,{b,c}}/{3..1..2}"), [
+    "xa/3", "xa/1", "xb/3", "xb/1", "xc/3", "xc/1",
+  ])
+  assert_eq(expand_glob("a{.js,}"), ["a.js", "a"])
+  assert_eq(expand_glob("a{literal}b"), ["a{literal}b"])
+  assert_eq(expand_glob("{01..03}"), ["01", "02", "03"])
+  assert_eq(expand_glob("{0..4096}").length(), 0)
+}

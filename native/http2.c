@@ -373,6 +373,12 @@ static int operate(Session *s, const char *op, int32_t id, JSValueConst value, u
     }
     if (!strcmp(op, "window"))
         return nghttp2_session_set_local_window_size(h, NGHTTP2_FLAG_NONE, id, flags);
+    if (!strcmp(op, "next")) {
+        int result = nghttp2_session_set_next_stream_id(h, id);
+        // Node ignores unusable or already allocated stream IDs. Other
+        // failures still have to be surfaced to the caller.
+        return result == NGHTTP2_ERR_INVALID_ARGUMENT ? 0 : result;
+    }
     if (!strcmp(op, "close"))
         return nghttp2_session_terminate_session(h, flags);
     uint8_t *bytes;
@@ -466,6 +472,52 @@ done:
     return output;
 }
 
+// A snapshot does not flush the session. Reading .state from a JS handler
+// must not cause pending DATA, PING or SETTINGS operations to run early.
+static JSValue inspect_state(JSContext *ctx, JSValueConst this_val,
+                             int argc, JSValueConst *argv) {
+    int32_t id;
+    if (argc < 2 || !JS_IsNumber(argv[1]) || JS_ToInt32(ctx, &id, argv[1]) < 0)
+        return JS_ThrowTypeError(ctx, "HTTP/2 state requires a numeric stream ID");
+    Session *s = JS_GetOpaque2(ctx, argv[0], session_id);
+    if (!s) return JS_EXCEPTION;
+    if (s->busy) return JS_ThrowInternalError(ctx, "HTTP/2 session is busy");
+    nghttp2_session *h = s->session;
+    JSValue result = JS_NewObject(ctx);
+    if (JS_IsException(result)) return JS_EXCEPTION;
+#define ADD_NAME(key, expression) \
+    do { \
+        JSValue number = JS_NewInt64(ctx, (int64_t)(expression)); \
+        if (JS_DefinePropertyValueStr(ctx, result, key, number, JS_PROP_C_W_E) < 0) \
+            goto fail; \
+    } while (0)
+    if (id) {
+        nghttp2_stream *stream = nghttp2_session_find_stream(h, id);
+        if (!stream) return result;
+        ADD_NAME("state", nghttp2_stream_get_state(stream));
+        ADD_NAME("weight", nghttp2_stream_get_weight(stream));
+        ADD_NAME("sumDependencyWeight", nghttp2_stream_get_sum_dependency_weight(stream));
+        ADD_NAME("localClose", nghttp2_session_get_stream_local_close(h, id));
+        ADD_NAME("remoteClose", nghttp2_session_get_stream_remote_close(h, id));
+        ADD_NAME("localWindowSize", nghttp2_session_get_stream_local_window_size(h, id));
+    } else {
+        ADD_NAME("effectiveLocalWindowSize", nghttp2_session_get_effective_local_window_size(h));
+        ADD_NAME("effectiveRecvDataLength", nghttp2_session_get_effective_recv_data_length(h));
+        ADD_NAME("nextStreamID", nghttp2_session_get_next_stream_id(h));
+        ADD_NAME("localWindowSize", nghttp2_session_get_local_window_size(h));
+        ADD_NAME("lastProcStreamID", nghttp2_session_get_last_proc_stream_id(h));
+        ADD_NAME("remoteWindowSize", nghttp2_session_get_remote_window_size(h));
+        ADD_NAME("outboundQueueSize", nghttp2_session_get_outbound_queue_size(h));
+        ADD_NAME("deflateDynamicTableSize", nghttp2_session_get_hd_deflate_dynamic_table_size(h));
+        ADD_NAME("inflateDynamicTableSize", nghttp2_session_get_hd_inflate_dynamic_table_size(h));
+    }
+#undef ADD_NAME
+    return result;
+fail:
+    JS_FreeValue(ctx, result);
+    return JS_EXCEPTION;
+}
+
 int nm_install_http2(JSContext *ctx, JSValueConst host) {
     uv_once(&initialized, init_class_id);
     JSClassDef def = { .class_name = "Http2Codec", .finalizer = finalize, .gc_mark = mark };
@@ -474,7 +526,8 @@ int nm_install_http2(JSContext *ctx, JSValueConst host) {
         return -1;
     if (nm_bind(ctx, host, "h2Open", open_session, 1) < 0 ||
         nm_bind(ctx, host, "h2Step", step, 5) < 0 ||
+        nm_bind(ctx, host, "h2State", inspect_state, 2) < 0 ||
         nm_bind(ctx, host, "h2Close", close_session, 1) < 0) return -1;
     return JS_SetPropertyStr(ctx, host, "nghttp2Version",
-                             JS_NewString(ctx, nghttp2_version(0)->version_str));
+                             JS_NewString(ctx, nghttp2_version(0)->version_str)) < 0 ? -1 : 0;
 }

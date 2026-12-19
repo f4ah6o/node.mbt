@@ -11,8 +11,10 @@ python3 tests/apps/run.py --out /tmp/real-apps.json
 
 - 最初の試験は Node.js 同梱の semver 7.8.6 を直接実行する。配布版に npm がない場合は、同じ版のソースを展開して `--semver /path/to/node-v26.15.0/deps/npm/node_modules/semver` を付ける。パッケージ全体を相対パス順に並べた SHA-256 一覧のハッシュを照合してから起動する。
 - 他の依存はこのディレクトリの `package-lock.json` で固定している。既存の隔離インストールを使う場合は `--modules /path/to/node_modules` を指定できる。実行時に npm は不要。
-- グループは `semver commander yaml tsc express ws hono prettier acorn marked eslint` から複数指定できる。無指定では全グループを実行する。対照側だけを試す場合は `--reference-only` を付ける。比較未実施の結果は PASS に含めない。
+- グループは `semver commander yaml tsc express ws hono prettier acorn marked eslint webpack fastify` から複数指定できる。無指定では全グループを実行する。対照側だけを試す場合は `--reference-only` を付ける。比較未実施の結果は PASS に含めない。
 - `fixtures` は両ランタイムに共通の利用例と入力。semver、yaml、tsc、Prettier、Acorn、Marked、ESLint の CLI は配布されたエントリーポイントを使う。tsc は生成した JavaScript も各ランタイムで実行し、型エラー時に出力ファイルが生成されなかったことも比較する。Marked は明示した設定で HTML を出力し、ESLint は違反検出と `--fix-dry-run` による修正結果も試す。
 - `express/memory` は HTTP メッセージ、`ws/memory` はフレーム、`hono/fetch` は fetch ハンドラーをメモリ上で試す。`wire` は Duplex 上で HTTP の生バイト列をサーバーに渡す。Hono の `wire` と `tcp` はともに `@hono/node-server` を読み込む。`express/gzip` は圧縮した JSON の POST、`ws/deflate` は圧縮拡張を合意した接続での受信を、それぞれ Duplex 上で試す。
+- webpack と webpack-cli は静的結合、動的 import による分割、依存ファイルの欠落を試す。生成ファイル全体とビルド成功時の実行結果を比較する。依存欠落時の診断文では実行ごとに変わる一時ディレクトリのみ置換する。
+- Fastify は `inject`、`wire`、実 TCP の各経路で GET・POST・404 を比較し、`schema` で必須フィールドがない本文を送って 400 を確認する。
 - `tcp` と `client-tcp` はループバックの動的ポートを使う。別プロセスのクライアントが送受信し、終了まで確認する。HTTP はステータス、本文、Content-Type、ETag を比較する。`ws/tcp` は Node のクライアントを使い、`ws/client-tcp` は Node + ws のサーバーを使って各ランタイムの WebSocket 送受信を比較する。待受ポートは OS が割り当てるため比較時のみ置換し、原文は JSON に残す。ポートの利用が禁止された環境では未実行になる。
 - レポートに実行コマンド、標準入出力、標準エラー、終了コード、生成物、応答を保存する。テストごとの一時ディレクトリは終了後に削除される。全件の比較成功時のみ終了コードが 0 になる。

@@ -12,6 +12,7 @@ import {
   "f4ah6o/node/http2",
   "f4ah6o/node/zlib",
   "f4ah6o/node/readline",
+  "f4ah6o/node/diagnostics",
   "f4ah6o/node/web",
   "f4ah6o/node/worker",
   "f4ah6o/node/stream",

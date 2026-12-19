@@ -12,11 +12,12 @@ extern "js" fn attach(
   format : (String, Bool, String, String, String, Bool) -> String,
   namespaced : (String, String) -> String,
   matches_glob : (String, String, Bool) -> Bool,
+  expand_glob : (String) -> FixedArray[String],
 ) -> Unit =
   #| (normalize, join, resolve, relative, absolute, dirname, basename,
-  #|  extname, parse, format, namespaced, matchesGlob) => {
+  #|  extname, parse, format, namespaced, matchesGlob, expandGlob) => {
   #|   globalThis.__nodeMbt.pathCore = { normalize, join, resolve, relative,
-  #|     absolute, dirname, basename, extname, parse, format, namespaced, matchesGlob };
+  #|     absolute, dirname, basename, extname, parse, format, namespaced, matchesGlob, expandGlob };
   #| }
 
 ///|
@@ -24,6 +25,6 @@ extern "js" fn attach(
 pub fn install() -> Unit {
   attach(
     normalize, join, resolve, relative, absolute, dirname, basename, extname, parse,
-    format, namespaced, matches_glob,
+    format, namespaced, matches_glob, expand_glob,
   )
 }
