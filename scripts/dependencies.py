@@ -1,0 +1,37 @@
+"""Pin the standalone engine sources and the matching libuv headers."""
+import hashlib
+from pathlib import Path
+import subprocess
+import tarfile
+import zipfile
+
+deps = Path(".deps")
+deps.mkdir(exist_ok=True)
+
+
+def acquire(filename, url, sha):
+    path = deps / filename
+    if not path.exists():
+        subprocess.run(["curl", "-fLSs", "--proto", "=https", "--retry", "2",
+                        url, "-o", str(path) + ".part"], check=True)
+        Path(str(path) + ".part").replace(path)
+    if hashlib.sha256(path.read_bytes()).hexdigest() != sha:
+        raise SystemExit(f"SHA-256 mismatch for {path}")
+    print(f"{sha}  {path}")
+    return path
+
+
+engine = acquire("quickjs-0.2.4.zip",
+                 "https://download.mooncakes.io/user/justjavac/quickjs/0.2.4.zip",
+                 "095225082438bd3e643f3c68ffeb9b577b0b487a0fa574a858e0d2c97c3e2287")
+headers = acquire("libuv-v1.48.0.tar.gz",
+                  "https://dist.libuv.org/dist/v1.48.0/libuv-v1.48.0.tar.gz",
+                  "7f1db8ac368d89d1baf163bac1ea5fe5120697a73910c8ae6b2fffb3551d59fb")
+with zipfile.ZipFile(engine) as src:
+    for entry in src.namelist():
+        if entry.startswith("src/native/") or entry == "LICENSE":
+            src.extract(entry, deps / "quickjs")
+with tarfile.open(headers) as src:
+    for entry in src:
+        if entry.name.startswith("libuv-v1.48.0/include/") or entry.name == "libuv-v1.48.0/LICENSE":
+            src.extract(entry, deps, filter="data")

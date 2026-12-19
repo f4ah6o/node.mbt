@@ -1,0 +1,16 @@
+import {
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "moonbitlang/core/encoding/utf8",
+}
+supported_targets = "+native"
+
+pkgtype(kind: "executable")
+options(
+  "link": {
+    "native": {
+      "cc": "cc",
+      "cc-link-flags": "build/host.a -l:libuv.so.1 -lm -lpthread -ldl -Wl,-Map=build/node-mbt.map"
+    }
+  }
+)

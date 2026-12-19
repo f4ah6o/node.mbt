@@ -1,0 +1,50 @@
+# The guest application is always read from disk by the executable.
+# Only the runtime itself is compiled into .rodata.
+SHELL := /bin/sh
+export RUST_LOG := warn
+MOON_HOME ?= $(abspath $(dir $(shell command -v moon))/..)
+QJS := .deps/quickjs/src/native
+CPPFLAGS += -isystem $(QJS) -isystem .deps/libuv-v1.48.0/include -isystem $(MOON_HOME)/include -D_GNU_SOURCE
+CFLAGS ?= -O2 -g -fno-strict-aliasing -fwrapv
+QJS_OBJ := $(addprefix build/qjs-,quickjs.o cutils.o dtoa.o libregexp.o libunicode.o)
+HOST_OBJ := build/host.o build/embedded.o
+JS_LIB := lib/events.js lib/path.js lib/process.js lib/loader.js
+JS_SRC := $(shell find src/runtime src/stream src/path -name '*.mbt' -o -name moon.pkg)
+
+.PHONY: all test deps
+all: dist/node-mbt
+deps: .deps/ready
+
+.deps/ready: scripts/dependencies.py
+	python3 $<
+	touch $@
+
+build dist:
+	mkdir -p $@
+
+build/qjs-%.o: .deps/ready | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $(QJS)/$*.c -o $@
+
+build/%.o: native/%.c native/host.h .deps/ready | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Wall -Wextra -Wno-unused-parameter -Werror=implicit-function-declaration -c $< -o $@
+
+build/runtime.js: moon.mod $(JS_SRC) | build
+	moon build --target js --release src/runtime
+	cp _build/js/release/build/runtime/runtime.js $@
+
+build/bootstrap.js: scripts/bootstrap.py build/runtime.js $(JS_LIB) | build
+	python3 scripts/bootstrap.py $(JS_LIB)
+
+build/embedded.o: native/embedded.S build/bootstrap.js
+	$(CC) -c $< -o $@
+
+build/host.a: $(HOST_OBJ) $(QJS_OBJ)
+	$(AR) rcs $@.new $^
+	mv $@.new $@
+
+dist/node-mbt: build/host.a src/native/moon.pkg $(wildcard src/native/*.mbt) moon.mod | dist
+	moon build --target native --release src/native
+	mv _build/native/release/build/native/native.exe $@
+
+test: all
+	bash tests/scripts_smoke.sh

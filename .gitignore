@@ -1,0 +1,10 @@
+/_build/
+/.mooncakes/
+/.deps/
+/build/
+/dist/
+/target/
+/node_modules/
+__pycache__/
+pkg.generated.mbti
+*.pyc

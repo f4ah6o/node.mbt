@@ -1,0 +1,12 @@
+import {
+  "moonbitlang/core/priority_queue",
+  "moonbitlang/core/queue",
+  "f4ah6o/node/stream",
+  "f4ah6o/node/path",
+}
+supported_targets = "+js"
+
+pkgtype(kind: "executable")
+options(
+  "link": { "js": { "format": "iife" } },
+)
