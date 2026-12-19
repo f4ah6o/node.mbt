@@ -194,3 +194,59 @@ test "snapshot reader accepts escaped data but not expressions or executable cod
   )
   assert_false(snapshot_read("throw new Error()", emit))
 }
+
+///|
+test "URL patterns separate URL punctuation from regexp and parameter syntax" {
+  let values : Map[String, String] = Map([])
+  let set = (k, v) => values[k] = v
+  assert_true(pattern_split("https://:host.example/:id(\\d+)?#tag", false, set))
+  assert_eq(values["hostname"], ":host.example")
+  assert_eq(values["pathname"], "/:id(\\d+)?")
+  assert_eq(values["hash"], "tag")
+  let names : Array[String] = []
+  let mut display = ""
+  let finish = (value, _, _) => display = value
+  assert_true(
+    pattern_compile("pathname", "/:x/:sub?", name => names.push(name), finish),
+  )
+  assert_eq(names, ["x", "sub"])
+  assert_eq(display, "/:x/:sub?")
+  assert_false(pattern_compile("pathname", "/:x/:x", _ => (), finish))
+}
+
+///|
+test "debounce leading calls and a trailing flush open independent windows" {
+  let window = debounce_window(true, true)
+  assert_eq(window.offer(), "invoke")
+  assert_false(window.close(true))
+  assert_eq(window.offer(), "queue")
+  assert_eq(window.offer(), "replace")
+  assert_true(window.close(true))
+  assert_eq(window.offer(), "invoke")
+  assert_false(window.close(false))
+  assert_eq(window.offer(), "invoke")
+}
+
+///|
+test "fixed and rolling throttle windows release slots independently of promises" {
+  let fixed = throttle_window(2, 40, false, 3, 1)
+  let rolling = throttle_window(2, 40, true, 3, 1)
+  for w in [fixed, rolling] {
+    assert_eq(w.offer(0, 0), "invoke")
+    w.begin(0)
+    assert_eq(w.offer(10, 0), "invoke")
+    w.begin(10)
+    assert_eq(w.wait(25), 15.0)
+    assert_eq(w.offer(25, 0), "queue")
+    assert_eq(w.offer(25, 1), "drop")
+    assert_eq(w.wait(40), 0.0)
+    w.begin(40)
+    assert_eq(w.wait(41), -1.0)
+    w.running -= 1
+  }
+  assert_eq(fixed.wait(41), 0.0)
+  assert_eq(rolling.wait(41), 9.0)
+  rolling.reset()
+  assert_eq(rolling.wait(41), 0.0)
+  assert_eq(rolling.running, 2)
+}

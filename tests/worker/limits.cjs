@@ -43,6 +43,10 @@ async function depth(stackSizeMb) {
 }
 
 (async () => {
+  if (process.argv[2] === 'cap') {
+    await probe(Number(process.argv[3]), 64);
+    return;
+  }
   await probe(32, 64);
   await probe(32, 36, true);
   await probe(1, 0);

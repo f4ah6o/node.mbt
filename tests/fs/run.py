@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import resource
 import shutil
 import subprocess
 import tempfile
@@ -41,8 +42,11 @@ def snapshot(root):
     return result
 
 
-def run(binary, script, timeout, upstream=False, argv=()):
+def run(binary, script, timeout, upstream=False, argv=(), fd_limit=None):
     cmd = [str(binary), str(script), *map(str, argv)]
+    def limit_descriptors():
+        resource.setrlimit(resource.RLIMIT_NOFILE, (fd_limit, fd_limit))
+
     with tempfile.TemporaryDirectory(prefix='node-mbt-fs-') as directory:
         env = {'LANG': 'C.UTF-8', 'TZ': 'UTC', 'TMPDIR': directory}
         if upstream:
@@ -52,6 +56,7 @@ def run(binary, script, timeout, upstream=False, argv=()):
         try:
             proc = subprocess.run(cmd, cwd=directory, stdin=subprocess.DEVNULL,
                                   env=env,
+                                  preexec_fn=limit_descriptors if fd_limit else None,
                                   capture_output=True, timeout=timeout)
             code = proc.returncode
             stdout, stderr = proc.stdout, proc.stderr
@@ -71,14 +76,18 @@ def main(here=HERE):
     parser.add_argument('--runtime', type=Path, default=ROOT/'dist/node-mbt')
     parser.add_argument('--out', type=Path)
     parser.add_argument('--timeout', type=float, default=15)
+    parser.add_argument('--fd-limit', type=int, help='Lower RLIMIT_NOFILE for both test children')
     parser.add_argument('cases', nargs='*')
     args = parser.parse_args()
+    if args.fd_limit is not None and not 1 <= args.fd_limit <= resource.getrlimit(resource.RLIMIT_NOFILE)[0]:
+        parser.error('--fd-limit must be positive and no larger than the current soft limit')
     oracle = Path(shutil.which(args.node) or args.node).resolve(strict=True)
     runtime = args.runtime.resolve(strict=True)
     version = subprocess.check_output([oracle, '--version'], env={}, text=True).strip()
     if version != 'v26.15.0':
         parser.error('Specify --node or NODE_ORACLE for Node.js v26.15.0. Got ' + version)
     report = {'node': version, 'node_sha256': digest(oracle), 'runtime_sha256': digest(runtime),
+              'fd_limit': args.fd_limit,
               'environment': {'LANG': 'C.UTF-8', 'TZ': 'UTC', 'TMPDIR': 'per-case cwd'},
               'cases': []}
     scripts = sorted([*here.glob('*.cjs'), *here.glob('*.mjs')])
@@ -89,8 +98,8 @@ def main(here=HERE):
         if args.cases and script.stem not in args.cases:
             continue
         expected = 17 if script.stem == 'shutdown' else 0
-        reference = run(oracle, script, args.timeout)
-        candidate = run(runtime, script, args.timeout)
+        reference = run(oracle, script, args.timeout, fd_limit=args.fd_limit)
+        candidate = run(runtime, script, args.timeout, fd_limit=args.fd_limit)
         differences = [key for key in ('exit', 'stdout', 'stderr', 'files')
                        if reference[key] != candidate[key]]
         if reference['exit'] != expected or 'done' not in reference['stdout'].splitlines():

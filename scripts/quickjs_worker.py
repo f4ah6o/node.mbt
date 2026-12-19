@@ -14,6 +14,7 @@ def _budgets(source: str) -> str:
     replace("    size_t malloc_gc_threshold;", """
     size_t malloc_gc_threshold;
     size_t nm_worker_gc_budget;
+    BOOL nm_worker_exhausted;
     void (*nm_worker_oom)(void);""")
     replace("""        rt->malloc_gc_threshold = rt->malloc_ctx.malloc_state.malloc_size +
             (rt->malloc_ctx.malloc_state.malloc_size >> 1);""", """
@@ -24,10 +25,61 @@ def _budgets(source: str) -> str:
         JS_SetGCThreshold(rt, growth > SIZE_MAX - live ? SIZE_MAX : live + growth);""")
     # The parent must receive ERR_WORKER_OUT_OF_MEMORY even if the child
     # cannot allocate a JS error, serialize it or enqueue another callback.
+    # Parser scratch buffers use the runtime allocator directly. A failed
+    # allocation there may otherwise be reported as a syntax error.
+    replace("void *js_malloc_rt(JSRuntime *rt, size_t size)\n{", """
+static void nm_oom(JSRuntime *rt) {
+    if (rt->nm_worker_oom && !rt->nm_worker_exhausted) {
+        rt->nm_worker_exhausted = TRUE;
+        rt->nm_worker_oom();
+    }
+}
+
+void *js_malloc_rt(JSRuntime *rt, size_t size)
+{""")
+    for call in ("__js_malloc(&rt->malloc_ctx, size)",
+                 "__js_realloc(&rt->malloc_ctx, ptr, size)"):
+        replace("    return " + call + ";", f"""
+    void *result = {call};
+    if (!result && size) nm_oom(rt);
+    return result;""")
     replace('        JS_ThrowInternalError(ctx, "out of memory");', """
-        if (rt->nm_worker_oom) rt->nm_worker_oom();
-        JS_ThrowInternalError(ctx, "out of memory");
-        if (rt->nm_worker_oom) JS_SetUncatchableException(ctx, TRUE);""")
+        if (rt->nm_worker_oom) {
+            nm_oom(rt);
+            JS_Throw(ctx, JS_NULL);
+            JS_SetUncatchableException(ctx, TRUE);
+        } else {
+            JS_ThrowInternalError(ctx, "out of memory");
+        }""")
+    # Building an exception stack can hit the cap itself. Keep the object
+    # alive while adding its properties, since a nested exception replaces
+    # rt->current_exception. Release the partial buffer on all error paths.
+    replace("    js_dbuf_init(ctx, &dbuf);\n    if (filename) {", """
+    if (ctx->rt->nm_worker_exhausted) return;
+    JSValue retained_error = JS_DupValue(ctx, error_obj);
+    js_dbuf_init(ctx, &dbuf);
+    if (filename) {""")
+    replace("""        if (JS_IsException(str))
+            return;
+        /* Note: SpiderMonkey""", """        if (JS_IsException(str))
+            goto end_trace;
+        /* Note: SpiderMonkey""")
+    replace("""            return;
+        }
+    }
+    for(sf = ctx->rt->current_stack_frame;""", """            goto end_trace;
+        }
+    }
+    for(sf = ctx->rt->current_stack_frame;""")
+    replace("""    dbuf_free(&dbuf);
+    JS_DefinePropertyValue(ctx, error_obj, JS_ATOM_stack, str,
+                           JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);""", """
+    if (!JS_IsException(str))
+        JS_DefinePropertyValue(ctx, error_obj, JS_ATOM_stack, str,
+                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+ end_trace:
+    dbuf_free(&dbuf);
+    JS_FreeValue(ctx, retained_error);""")
     return source + """
 void nm_qjs_worker_budget(JSRuntime *rt, size_t growth, size_t limit,
                           void (*oom)(void)) {
@@ -38,7 +90,7 @@ void nm_qjs_worker_budget(JSRuntime *rt, size_t growth, size_t limit,
     if (limit) {
         rt->nm_worker_oom = oom;
         JS_SetMemoryLimit(rt, limit);
-        if (live >= limit) oom();
+        if (live >= limit) nm_oom(rt);
     }
 }
 """

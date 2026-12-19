@@ -3,6 +3,10 @@
 #include "host.h"
 #include <errno.h>
 #include <limits.h>
+#include <link.h>
+#ifdef __GLIBC__
+#include <gnu/libc-version.h>
+#endif
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/ioctl.h>
@@ -214,6 +218,31 @@ HOST(heap_limit) {
     return JS_UNDEFINED;
 }
 
+typedef struct {
+    JSContext *ctx;
+    JSValue entries;
+    uint32_t count;
+} Images;
+
+static int shared_image(struct dl_phdr_info *info, size_t size, void *data) {
+    Images *images = data;
+    if (!info->dlpi_name || !*info->dlpi_name) return 0;
+    JSValue name = JS_NewString(images->ctx, info->dlpi_name);
+    if (JS_IsException(name)) return 1;
+    return JS_DefinePropertyValueUint32(images->ctx, images->entries,
+                                        images->count++, name, JS_PROP_C_W_E) < 0;
+}
+
+HOST(libraries) {
+    Images images = {ctx, JS_NewArray(ctx), 0};
+    if (JS_IsException(images.entries)) return JS_EXCEPTION;
+    if (dl_iterate_phdr(shared_image, &images)) {
+        JS_FreeValue(ctx, images.entries);
+        return JS_EXCEPTION;
+    }
+    return images.entries;
+}
+
 HOST(usage) {
     uv_rusage_t r;
     int rc = uv_getrusage(&r);
@@ -259,7 +288,14 @@ HOST(priority) {
 }
 
 int nm_install_platform(JSContext *ctx, JSValueConst host) {
+#ifdef __GLIBC__
+    if (TEXT(host, "runtimeLibc", gnu_get_libc_version()) < 0) return -1;
+    char version[32];
+    snprintf(version, sizeof(version), "%d.%d", __GLIBC__, __GLIBC_MINOR__);
+    if (TEXT(host, "compilerLibc", version) < 0) return -1;
+#endif
     struct { const char *name; JSCFunction *fn; int arity; } methods[] = {
+        {"libraries", libraries, 0},
         {"systemErrors", errors, 0}, {"chdir", change_directory, 1}, {"umask", mask, 0},
         {"userInfo", user_info, 0}, {"systemInfo", system_info, 0},
         {"cpus", cpus, 0}, {"interfaces", interfaces, 0}, {"systemNumber", sys_number, 1},

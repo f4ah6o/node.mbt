@@ -1,11 +1,15 @@
 /* libuv owns the handles until their close callbacks. No application JS runs
  * inside uv_run: accepted sockets, bytes and completions go on the host queue. */
 #include "net.h"
+#include <errno.h>
 #include <limits.h>
 #include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 
 typedef struct Tcp Tcp;
 struct Tcp {
@@ -272,12 +276,48 @@ static JSValue tcp_read(JSContext *ctx, JSValueConst self, int argc, JSValueCons
     return JS_UNDEFINED;
 }
 
+/* libuv 1.48 exposes keepalive and initial delay. The per-socket probe
+ * interval/count and traffic class use the OS descriptor owned by libuv. */
+static int configure_keepalive(Tcp *s, int enabled, int delay, int interval, int count) {
+    int rc = uv_tcp_keepalive(&s->tcp, enabled, delay > 0 ? (unsigned)delay : 1);
+    if (rc || !enabled || (!interval && !count)) return rc;
+#if defined(TCP_KEEPINTVL) && defined(TCP_KEEPCNT)
+    uv_os_fd_t fd;
+    if ((rc = uv_fileno((uv_handle_t *)&s->tcp, &fd)) < 0) return rc;
+    if (interval > 0 && setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof(interval)) < 0)
+        return uv_translate_sys_error(errno);
+    if (count > 0 && setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof(count)) < 0)
+        return uv_translate_sys_error(errno);
+    return 0;
+#else
+    return UV_ENOTSUP;
+#endif
+}
+
+static int traffic_class(Tcp *s, int write, int *value) {
+    uv_os_fd_t fd;
+    struct sockaddr_storage address;
+    int len = sizeof(address);
+    int rc = uv_fileno((uv_handle_t *)&s->tcp, &fd);
+    if (rc < 0) return rc;
+    rc = uv_tcp_getsockname(&s->tcp, (struct sockaddr *)&address, &len);
+    if (rc < 0) return rc;
+    int ipv6 = address.ss_family == AF_INET6;
+    int level = ipv6 ? IPPROTO_IPV6 : IPPROTO_IP;
+    int option = ipv6 ? IPV6_TCLASS : IP_TOS;
+    socklen_t size = sizeof(*value);
+    rc = write ? setsockopt(fd, level, option, value, size) : getsockopt(fd, level, option, value, &size);
+    return rc < 0 ? uv_translate_sys_error(errno) : 0;
+}
+
 static JSValue tcp_configure(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     if (argc < 3) return JS_ThrowTypeError(ctx, "Incomplete socket options");
     Tcp *s = get_socket(ctx, argv[0]);
     if (!s) return JS_EXCEPTION;
-    int32_t delay = 0;
+    int32_t delay = 0, interval = 0, count = 0;
     if (argc > 3 && JS_ToInt32(ctx, &delay, argv[3]) < 0) return JS_EXCEPTION;
+    if (argc > 4 && JS_ToInt32(ctx, &interval, argv[4]) < 0) return JS_EXCEPTION;
+    if (argc > 5 && JS_ToInt32(ctx, &count, argv[5]) < 0) return JS_EXCEPTION;
     int enabled = JS_ToBool(ctx, argv[2]);
     const char *op = JS_ToCString(ctx, argv[1]);
     if (!op) return JS_EXCEPTION;
@@ -286,7 +326,14 @@ static JSValue tcp_configure(JSContext *ctx, JSValueConst self, int argc, JSValu
         if (enabled) uv_ref((uv_handle_t *)&s->tcp);
         else uv_unref((uv_handle_t *)&s->tcp);
     } else if (!strcmp(op, "noDelay")) rc = uv_tcp_nodelay(&s->tcp, enabled);
-    else if (!strcmp(op, "keepAlive")) rc = uv_tcp_keepalive(&s->tcp, enabled, delay > 0 ? delay : 0);
+    else if (!strcmp(op, "keepAlive")) rc = configure_keepalive(s, enabled, delay, interval, count);
+    else if (!strcmp(op, "tos")) {
+        int value = delay;
+        JS_FreeCString(ctx, op);
+        rc = traffic_class(s, enabled, &value);
+        if (rc < 0) return fail_uv(ctx, rc, enabled ? "setTypeOfService" : "getTypeOfService");
+        return JS_NewInt32(ctx, value);
+    }
     else rc = UV_EINVAL;
     JS_FreeCString(ctx, op);
     if (rc < 0) return fail_uv(ctx, rc, "setsockopt");
@@ -488,7 +535,7 @@ int nm_install_net(JSContext *ctx, JSValueConst host) {
         {"tcpListen", tcp_listen, 5}, {"tcpConnect", tcp_connect, 5},
         {"tcpRead", tcp_read, 2}, {"tcpWrite", tcp_write, 3},
         {"tcpShutdown", tcp_shutdown, 2}, {"tcpClose", tcp_close, 2},
-        {"tcpConfigure", tcp_configure, 4},
+        {"tcpConfigure", tcp_configure, 6},
         {"ipInfo", ip_info, 1}, {"lookup", lookup, 4}, {"lookupService", lookup_service, 3}
     };
     for (size_t i = 0; i < sizeof(methods) / sizeof(*methods); i++)

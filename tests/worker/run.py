@@ -22,6 +22,9 @@ def main():
     if not opts.node or not opts.node.is_file() or not opts.runtime.is_file():
         parser.error("set --node to Node v26.15.0 and --runtime to the standalone binary")
     node, runtime = opts.node.resolve(), opts.runtime.resolve()
+    if node.samefile(runtime):
+        parser.error("reference and candidate must be distinct executables")
+    before = digest(runtime)
     version = subprocess.check_output([node, "--version"], text=True, env={}).strip()
     if version != "v26.15.0":
         parser.error("expected v26.15.0 reference")
@@ -31,13 +34,14 @@ def main():
     ]
     summary = Counter(item["status"] for item in results)
     print(dict(summary))
+    unchanged = digest(runtime) == before
     if opts.out:
         opts.out.parent.mkdir(parents=True, exist_ok=True)
         opts.out.write_text(json.dumps({
-            "reference": version, "runtime_sha256": digest(runtime),
+            "reference": version, "runtime_sha256": before, "runtime_unchanged": unchanged,
             "summary": summary, "tests": results,
         }, ensure_ascii=False, indent=2) + "\n")
-    return int(summary["PASS"] != len(results))
+    return int(not unchanged or summary["PASS"] != len(results))
 
 
 if __name__ == "__main__":

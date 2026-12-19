@@ -28,6 +28,16 @@ test "truncated and concatenated inputs" {
 }
 
 ///|
+test "final queued write combines flush requests" {
+  assert_eq(output_flush(0, 4, false, 0.0), 0)
+  assert_eq(output_flush(2, 4, true, 5.0), 2)
+  assert_eq(output_flush(0, 4, true, 0.0), 4)
+  assert_eq(output_flush(5, 1, true, 0.0), 1)
+  assert_eq(output_flush(3, 5, true, 0.0), 3)
+  assert_eq(output_flush(0, 5, true, 0.0), 5)
+}
+
+///|
 test "Castagnoli supports incremental input" {
   let c = crc32c(b"12345", 0U)
   assert_eq(crc32c(b"6789", c), 0xe3069283U)

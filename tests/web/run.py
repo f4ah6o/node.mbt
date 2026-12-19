@@ -15,6 +15,10 @@ HERE = Path(__file__).resolve().parent
 ENV = {"LANG": "C.UTF-8", "TZ": "UTC", "PATH": "", "NODE_DISABLE_COMPILE_CACHE": "1"}
 
 
+def digest(file):
+    return hashlib.sha256(file.read_bytes()).hexdigest()
+
+
 def invoke(command, cwd):
     try:
         p = subprocess.run(command, cwd=cwd, env={**ENV, "TMPDIR": str(cwd)}, timeout=15,
@@ -33,6 +37,9 @@ def main():
     parser.add_argument("--node", default=os.getenv("NODE26", "node"))
     parser.add_argument("--runtime", type=Path, default=HERE.parents[1] / "dist/node-mbt")
     parser.add_argument("--out", "--output", type=Path)
+    parser.add_argument("--official", type=Path, help="Node.js v26.15.0 source release")
+    parser.add_argument("--official-loopback", action="store_true",
+                        help="also run official tests that listen on a dynamic loopback port")
     opts = parser.parse_args()
     node = shutil.which(opts.node)
     runtime = opts.runtime.resolve()
@@ -41,12 +48,26 @@ def main():
     version = invoke([node, "--version"], HERE)
     if version["stdout"].strip() != "v26.15.0":
         parser.error("set --node or NODE26 to Node v26.15.0")
-    version["sha256"] = hashlib.sha256(Path(node).read_bytes()).hexdigest()
+    version["sha256"] = digest(Path(node))
+    upstream = json.loads((HERE / "upstream.json").read_text())
+    if opts.official_loopback and not opts.official:
+        parser.error("--official-loopback requires --official")
     report = {"mode": "native", "reference": version, "runtime": str(runtime),
-              "runtime_sha256": hashlib.sha256(runtime.read_bytes()).hexdigest(),
+              "runtime_sha256": digest(runtime), "commit": upstream["commit"],
               "normalization": "No transcript rewriting. Compare URL paths without the dynamically assigned port and validate multipart framing against each generated boundary.",
               "env": {**ENV, "TMPDIR": "<cwd>"}, "tests": []}
-    for fixture in sorted([*HERE.glob("*.cjs"), *HERE.glob("*.mjs")]):
+    inputs = [(path, "differential") for path in sorted(HERE.glob("*.[cm]js"))]
+    if opts.official:
+        root = opts.official.resolve() / "test"
+        for name, expected in upstream["files"].items():
+            if name in upstream["loopback"] and not opts.official_loopback:
+                continue
+            path = root / name
+            if not path.is_file() or digest(path) != expected:
+                parser.error(f"missing or modified Node.js test file {name}")
+            if name.startswith("parallel/"):
+                inputs.append((path, "official"))
+    for fixture, kind in inputs:
         with tempfile.TemporaryDirectory(prefix="node-mbt-web-") as temp:
             expected = invoke([node, fixture], temp)
             actual = invoke([runtime, fixture], temp)
@@ -55,6 +76,8 @@ def main():
         if expected["status"] != "PASS":
             if "listen EPERM" in expected["stderr"] or "listen EACCES" in expected["stderr"]:
                 status, reason = "NOT_RUN", "reference cannot bind a dynamic loopback port"
+            elif "uv_interface_addresses returned Unknown system error 1 " in expected["stderr"]:
+                status, reason = "NOT_RUN", "Node test/common could not inspect network interfaces"
             else:
                 status, reason = "REFERENCE_FAIL", expected["status"]
         elif status == "PASS":
@@ -62,12 +85,12 @@ def main():
                 status = "DIFF"
         elif status == "FAIL" and "not implemented in node.mbt" in actual["stderr"]:
             status = "UNSUPPORTED"
-        report["tests"].append({"name": fixture.name, "status": status, "reason": reason,
-                                "input_sha256": hashlib.sha256(fixture.read_bytes()).hexdigest(),
+        report["tests"].append({"name": fixture.name, "kind": kind, "status": status, "reason": reason,
+                                "input_sha256": digest(fixture),
                                 "reference": expected, "candidate": actual})
         print(status, fixture.name, reason, flush=True)
     report["summary"] = dict(Counter(entry["status"] for entry in report["tests"]))
-    if not runtime.is_file() or hashlib.sha256(runtime.read_bytes()).hexdigest() != report["runtime_sha256"]:
+    if not runtime.is_file() or digest(runtime) != report["runtime_sha256"]:
         report["error"] = "runtime changed during this run; repeat with one build"
     print(report["summary"])
     if opts.out:

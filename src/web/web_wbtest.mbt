@@ -17,6 +17,22 @@ test "field ordering is lexical, duplicate cookies survive" {
 }
 
 ///|
+test "inspect preserves spelling and insertion order independently of sorted iteration" {
+  let list = HeaderList::new()
+  assert_true(list.put("X-Name", "a", true))
+  assert_true(list.put("x-name", "b", true))
+  assert_true(list.put("Set-Cookie", "c=1", true))
+  assert_true(list.put("set-cookie", "d=2", true))
+  let lines : Array[String] = []
+  list.original(false, (k, v) => lines.push(k + ": " + v))
+  assert_eq(lines, ["X-Name: a, b", "Set-Cookie: c=1, d=2"])
+  assert_true(list.put("x-NAME", "other", false))
+  let copied : Array[String] = []
+  list.original(true, (k, v) => copied.push(k + ": " + v))
+  assert_eq(copied, ["x-NAME: other", "Set-Cookie: c=1", "Set-Cookie: d=2"])
+}
+
+///|
 test "HTTP method and request restrictions" {
   assert_eq(request_method("post"), "POST")
   assert_eq(request_method("custom"), "custom")
@@ -131,7 +147,9 @@ test "socket parser reassembles fragments and interleaved control frames" {
     let events : Array[(Int32, Bytes)] = []
     for chunk in [wire[:split], wire[split:]] {
       assert_eq(
-        reader.feed(chunk.to_owned(), (kind, data) => events.push((kind, data))),
+        reader.feed(chunk.to_owned(), (kind, data, _) => {
+          events.push((kind, data))
+        }),
         0,
       )
     }
@@ -145,12 +163,14 @@ test "socket parser checks direction, frame types and message bounds" {
     frame in [
       b"\x80\x00", b"\x81\x80", b"\xc1\x00", b"\x09\x00", b"\x88\x01", b"\x82\x7e\x00\x01",
     ] {
-    assert_eq(SocketReader::new().feed(frame, (_, _) => ()), 1002)
+    assert_eq(SocketReader::new().feed(frame, (_, _, _) => ()), 1002)
   }
   assert_eq(
-    SocketReader::new().feed(b"\x82\x7f\x00\x00\x00\x00\x08\x00\x00\x01", (_, _) => {
-      ()
-    }),
+    SocketReader::new().feed(b"\x82\x7f\x00\x00\x00\x00\x08\x00\x00\x01", (
+      _,
+      _,
+      _,
+    ) => ()),
     1009,
   )
   assert_eq(frame_prefix(1, 125), b"\x81\xfd")
@@ -160,4 +180,66 @@ test "socket parser checks direction, frame types and message bounds" {
   assert_true(close_code(1001, true))
   assert_false(close_code(1001, false))
   assert_false(close_code(1006, true))
+}
+
+///|
+test "timeline overflow is delivered after the listener can make space" {
+  let timeline = Timeline::new()
+  timeline.resource_limit = 1.0
+  assert_false(timeline.add("resource", "a", 3.0, 1))
+  assert_true(timeline.add("resource", "b", 2.0, 2))
+  assert_false(timeline.add("resource", "c", 4.0, 3))
+  timeline.clear("resource", false, "")
+  timeline.flush()
+  assert_eq(timeline.resources, 1)
+  assert_eq(timeline.entries[0].3, 2)
+  assert_true(timeline.pending.is_empty())
+  assert_eq(transfer_size("local", 2.0), 0.0)
+  assert_eq(transfer_size("", 20.0), 320.0)
+}
+
+///|
+test "timeline selects in start-time order and resolves the last mark by insertion" {
+  let timeline = Timeline::new()
+  assert_false(timeline.add("mark", "x", 4.0, 1))
+  assert_false(timeline.add("measure", "x", 2.0, 2))
+  assert_false(timeline.add("mark", "x", 2.0, 3))
+  assert_false(timeline.add("mark", "y", 1.0, 4))
+  let values : Array[Int32] = []
+  timeline.select(false, "", true, "x", handle => values.push(handle))
+  assert_eq(values, [2, 3, 1])
+  assert_eq(timeline.last_mark("x"), 2.0)
+  timeline.clear("mark", true, "x")
+  assert_eq(timeline.last_mark("x"), -1.0)
+  assert_eq(timeline.entries.length(), 2)
+}
+
+///|
+test "permessage-deflate options and fragmentation" {
+  let mut settings = (0, false)
+  assert_true(
+    deflate_options(
+      "permessage-deflate; server_no_context_takeover; server_max_window_bits=12",
+      (bits, reset) => settings = (bits, reset),
+    ),
+  )
+  assert_eq(settings, (12, true))
+  for
+    value in [
+      "permessage-deflate; server_max_window_bits=7", "permessage-deflate; server_max_window_bits",
+      "permessage-deflate; server_no_context_takeover=1", "permessage-deflate; client_no_context_takeover; client_no_context_takeover",
+      "permessage-deflate, other",
+    ] {
+    assert_false(deflate_options(value, (_, _) => ()))
+  }
+  let reader = SocketReader::new(compression=true)
+  let events = []
+  assert_eq(
+    reader.feed(b"\x41\x02ab\x89\x01!\x80\x02cd\x82\x00", (op, data, packed) => {
+      events.push((op, data, packed))
+    }),
+    0,
+  )
+  assert_eq(events, [(9, b"!", false), (1, b"abcd", true), (2, b"", false)])
+  assert_eq(reader.feed(b"\xc9\x00", (_, _, _) => ()), 1002)
 }

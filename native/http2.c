@@ -20,7 +20,7 @@ typedef struct {
     nghttp2_session *session;
     Upload *uploads;
     JSValue events, fields;
-    uint32_t nevents, nfields;
+    uint32_t nevents, nfields, max_header_pairs;
     size_t header_bytes;
     int busy;
 } Session;
@@ -113,7 +113,8 @@ static int header(nghttp2_session *session, const nghttp2_frame *frame,
     // Account for the per-field overhead defined in RFC 9113 section 6.5.2.
     const size_t limit = nghttp2_session_get_local_settings(session, NGHTTP2_SETTINGS_MAX_HEADER_LIST_SIZE);
     s->header_bytes += namelen + valuelen + 32;
-    if (s->header_bytes > limit || s->header_bytes > 1024 * 1024) {
+    if (s->nfields / 3 >= s->max_header_pairs ||
+        s->header_bytes > limit || s->header_bytes > 1024 * 1024) {
         nghttp2_submit_rst_stream(session, NGHTTP2_FLAG_NONE, frame->hd.stream_id,
                                  NGHTTP2_ENHANCE_YOUR_CALM);
         return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
@@ -238,9 +239,17 @@ static ssize_t provide(nghttp2_session *session, int32_t id, uint8_t *dest,
 
 static JSValue open_session(JSContext *ctx, JSValueConst this_val,
                             int argc, JSValueConst *argv) {
+    // Numeric limits are captured at session creation. libnghttp2 retains
+    // its defaults for options the caller did not supply.
+    uint32_t limits[6] = { 0 };
+    for (int i = 1; i < argc && i <= 6; ++i) {
+        if (!JS_IsUndefined(argv[i]) && JS_ToUint32(ctx, &limits[i - 1], argv[i]) < 0)
+            return JS_EXCEPTION;
+    }
     Session *s = calloc(1, sizeof(*s));
     if (!s) return JS_ThrowOutOfMemory(ctx);
     s->ctx = ctx;
+    s->max_header_pairs = limits[0] ? limits[0] : 128;
     s->events = s->fields = JS_UNDEFINED;
     nghttp2_session_callbacks *callbacks = NULL;
     nghttp2_option *options = NULL;
@@ -256,6 +265,16 @@ static JSValue open_session(JSContext *ctx, JSValueConst this_val,
     nghttp2_session_callbacks_set_on_data_chunk_recv_callback(callbacks, chunk);
     nghttp2_session_callbacks_set_on_stream_close_callback(callbacks, closed);
     nghttp2_option_set_no_auto_window_update(options, 1);
+    if (argc > 2 && !JS_IsUndefined(argv[2]))
+        nghttp2_option_set_max_settings(options, limits[1]);
+    if (argc > 3 && !JS_IsUndefined(argv[3]))
+        nghttp2_option_set_max_reserved_remote_streams(options, limits[2]);
+    if (argc > 4 && !JS_IsUndefined(argv[4]))
+        nghttp2_option_set_peer_max_concurrent_streams(options, limits[3]);
+    if (argc > 5 && !JS_IsUndefined(argv[5]))
+        nghttp2_option_set_max_deflate_dynamic_table_size(options, limits[4]);
+    if (argc > 6 && !JS_IsUndefined(argv[6]))
+        nghttp2_option_set_max_send_header_block_length(options, limits[5]);
     nghttp2_option_set_builtin_recv_extension_type(options, NGHTTP2_ALTSVC);
     nghttp2_option_set_builtin_recv_extension_type(options, NGHTTP2_ORIGIN);
     int rc = argc && JS_ToBool(ctx, argv[0]) ?
@@ -587,7 +606,7 @@ int nm_install_http2(JSContext *ctx, JSValueConst host) {
     JSRuntime *rt = JS_GetRuntime(ctx);
     if (!JS_IsRegisteredClass(rt, session_id) && JS_NewClass(rt, session_id, &def) < 0)
         return -1;
-    if (nm_bind(ctx, host, "h2Open", open_session, 1) < 0 ||
+    if (nm_bind(ctx, host, "h2Open", open_session, 7) < 0 ||
         nm_bind(ctx, host, "h2Step", step, 5) < 0 ||
         nm_bind(ctx, host, "h2State", inspect_state, 2) < 0 ||
         nm_bind(ctx, host, "h2Close", close_session, 1) < 0) return -1;

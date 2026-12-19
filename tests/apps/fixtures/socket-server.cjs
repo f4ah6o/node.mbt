@@ -11,6 +11,11 @@ const server = createServer((req, res) => {
 });
 const io = new Server(server, { serveClient: false });
 
+io.of('/board').use((socket, next) => {
+  const { role } = socket.handshake.auth;
+  if (role === 'reader') return next();
+  next(Object.assign(new Error('role unavailable'), { data: { role } }));
+});
 io.on('connection', socket => {
   socket.on('join', async (room, ack) => {
     await socket.join(room);

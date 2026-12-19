@@ -79,6 +79,7 @@ def main():
     for case in (
         Case("jest-worker", "parallel", ("jest-worker.cjs",), files=("jest-worker.cjs", "job.cjs")),
         Case("pino", "file", ("pino.cjs",), files=("pino.cjs",)),
+        Case("pino", "multistream", ("pino.cjs", "--multi"), files=("pino.cjs",)),
         Case("eslint", "parallel", (modules / "eslint/bin/eslint.js", "--concurrency", "2",
              "--config", "eslint.config.mjs", "--fix", *sources),
              files=("eslint.config.mjs", "observe.mjs")),

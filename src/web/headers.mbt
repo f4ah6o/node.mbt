@@ -3,11 +3,12 @@
 /// The original field values are retained, including embedded commas.
 priv struct HeaderList {
   values : Map[String, Array[String]]
+  spelling : Map[String, String]
 }
 
 ///|
 fn HeaderList::new() -> HeaderList {
-  { values: {}, }
+  { values: {}, spelling: {}, }
 }
 
 ///|
@@ -28,10 +29,11 @@ fn http_token(text : String) -> Bool {
 ///|
 fn HeaderList::put(
   self : HeaderList,
-  name : String,
+  original : String,
   value : String,
   append : Bool,
 ) -> Bool {
+  let name = original.to_lower()
   let trimmed = value.trim(chars=" \t\r\n")
   for c in trimmed {
     if c == '\u0000' || c == '\r' || c == '\n' || c > '\u00ff' {
@@ -42,8 +44,38 @@ fn HeaderList::put(
     items.push(trimmed.to_owned())
   } else {
     self.values[name] = [trimmed.to_owned()]
+    self.spelling[name] = original
   }
   true
+}
+
+///|
+fn HeaderList::remove(self : HeaderList, name : String) -> Unit {
+  self.values.remove(name)
+  self.spelling.remove(name)
+}
+
+///|
+/// Unlike iteration, inspection and cloning preserve insertion order and
+/// the spelling supplied on the first append or the most recent set.
+fn HeaderList::original(
+  self : HeaderList,
+  split_cookies : Bool,
+  emit : (String, String) -> Unit,
+) -> Unit {
+  for name in self.values.keys() {
+    let key = match self.spelling.get(name) {
+      Some(original) => original
+      None => name
+    }
+    if split_cookies && name == "set-cookie" {
+      for cookie in self.values[name] {
+        emit(key, cookie)
+      }
+    } else {
+      emit(key, self.get(name))
+    }
+  }
 }
 
 ///|
@@ -103,7 +135,7 @@ fn HeaderList::prepare(
   }
   // The HTTP client derives Host from the current URL, including after
   // redirects where the authority may have changed.
-  self.values.remove("host")
+  self.remove("host")
   self.set_default("accept", "*/*")
   self.set_default("accept-language", "*")
   self.set_default("user-agent", "node")
@@ -153,10 +185,11 @@ extern "js" fn bind_headers(
   get : (HeaderList, String) -> String,
   remove : (HeaderList, String) -> Unit,
   each : (HeaderList, (String, String) -> Unit) -> Unit,
+  original : (HeaderList, Bool, (String, String) -> Unit) -> Unit,
   prepare : (HeaderList, String, String, String, String, Bool, Int32) -> String,
 ) -> Unit =
-  #| (make, token, put, has, get, remove, each, prepare) => {
-  #|   globalThis.__nodeMbt.webCore.headers = { make, token, put, has, get, remove, each, prepare };
+  #| (make, token, put, has, get, remove, each, original, prepare) => {
+  #|   globalThis.__nodeMbt.webCore.headers = { make, token, put, has, get, remove, each, original, prepare };
   #| }
 
 ///|
@@ -167,8 +200,9 @@ fn install_headers() -> Unit {
     HeaderList::put,
     (h, k) => h.values.contains(k),
     HeaderList::get,
-    (h, k) => h.values.remove(k),
+    HeaderList::remove,
     HeaderList::each,
+    HeaderList::original,
     HeaderList::prepare,
   )
 }

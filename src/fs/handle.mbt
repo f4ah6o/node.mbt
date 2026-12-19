@@ -5,6 +5,8 @@ priv enum HandlePhase {
   Available
   Draining
   Released
+  Closed
+  Transferred
 }
 
 ///|
@@ -12,19 +14,20 @@ priv struct Handle {
   fd : Int32
   mut phase : HandlePhase
   mut pending : Int32
+  mut streams : Int32
   mut web_locked : Bool
 }
 
 ///|
 fn Handle::new(fd : Int32) -> Handle {
-  { fd, phase: Available, pending: 0, web_locked: false, }
+  { fd, phase: Available, pending: 0, streams: 0, web_locked: false, }
 }
 
 ///|
 fn Handle::number(self : Handle) -> Int32 {
   match self.phase {
-    Released => -1
-    _ => self.fd
+    Available | Draining => self.fd
+    _ => -1
   }
 }
 
@@ -70,8 +73,27 @@ fn Handle::release(self : Handle) -> Int32 {
 fn Handle::web_status(self : Handle) -> String {
   match self.phase {
     Draining => "closing"
-    Released => "closed"
     Available => if self.web_locked { "locked" } else { "" }
+    _ => "closed"
+  }
+}
+
+///|
+fn Handle::transfer_status(self : Handle) -> String {
+  match self.phase {
+    Available if self.pending == 0 && self.streams == 0 => "ready"
+    Closed => "closed"
+    Transferred => "transferred"
+    _ => "busy"
+  }
+}
+
+///|
+fn Handle::stream(self : Handle, attached : Bool) -> Unit {
+  if attached {
+    self.streams += 1
+  } else if self.streams > 0 {
+    self.streams -= 1
   }
 }
 
@@ -85,9 +107,15 @@ extern "js" fn bind_handle(
   release : (Handle) -> Int32,
   web_status : (Handle) -> String,
   web_lock : (Handle) -> Unit,
+  closed : (Handle) -> Unit,
+  stream : (Handle, Bool) -> Unit,
+  transfer_status : (Handle) -> String,
+  detach : (Handle) -> Unit,
 ) -> Unit =
-  #| (create, number, begin, finish, close, release, webStatus, webLock) => {
-  #|   globalThis.__nodeMbt.fsHandleCore = { create, number, begin, finish, close, release, webStatus, webLock };
+  #| (create, number, begin, finish, close, release, webStatus, webLock, closed, stream, transferStatus, detach) => {
+  #|   globalThis.__nodeMbt.fsHandleCore = {
+  #|     create, number, begin, finish, close, release, webStatus, webLock, closed, stream, transferStatus, detach
+  #|   };
   #| }
 
 ///|
@@ -101,5 +129,9 @@ fn install_handle() -> Unit {
     Handle::release,
     Handle::web_status,
     h => h.web_locked = true,
+    h => h.phase = Closed,
+    Handle::stream,
+    Handle::transfer_status,
+    h => h.phase = Transferred,
   )
 }

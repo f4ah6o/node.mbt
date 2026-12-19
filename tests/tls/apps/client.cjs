@@ -2,7 +2,7 @@
 const https = require('node:https')
 const read = require('node:fs').readFileSync
 const WebSocket = require('ws')
-const { compression } = require('./app-settings.json')
+const { compression, keepAlive } = require('./app-settings.json')
 
 async function run(port, agent) {
   const options = {
@@ -13,6 +13,7 @@ async function run(port, agent) {
     if (!socket.encrypted || !socket.authorized || socket.getPeerCertificate().subject.CN !== options.servername ||
         socket.alpnProtocol !== 'http/1.1') throw new Error('incorrect server identity or ALPN')
   }
+  const connections = new Set()
   function request(path, payload) {
     return new Promise((resolve, reject) => {
       const data = payload && Buffer.from(JSON.stringify(payload))
@@ -21,6 +22,7 @@ async function run(port, agent) {
         headers: data ? { 'content-type': 'application/json', 'content-length': data.length } : {},
       }, res => {
         verified(res.socket)
+        connections.add(res.socket)
         const chunks = []
         res.on('error', reject)
         res.on('data', bytes => chunks.push(bytes))
@@ -41,6 +43,8 @@ async function run(port, agent) {
   if (responses[0][0] !== 200 || responses[0][1].value !== 42 || responses[0][1].protocol !== 'https' ||
       responses[1][0] !== 201 || responses[1][1].text !== '分割🌏' || responses[1][1].bytes !== 10 ||
       responses[2][0] !== 404 || responses[2][1].missing !== '/missing') throw new Error('bad routing or body')
+  if (connections.size !== (keepAlive ? 1 : 3)) throw new Error('unexpected HTTPS connection reuse')
+  console.log('connections', connections.size)
   console.log('https', JSON.stringify(responses))
   await new Promise((resolve, reject) => {
     const ws = new WebSocket('wss://127.0.0.1:' + port + '/frames', ['binary'], {
@@ -81,7 +85,7 @@ async function run(port, agent) {
 }
 module.exports = run
 if (require.main === module) {
-  const agent = new https.Agent({ keepAlive: false, maxCachedSessions: 0 })
+  const agent = new https.Agent({ keepAlive, maxCachedSessions: 0 })
   run(Number(process.argv[2]), agent).then(() => console.log('CLIENT_DONE'), err => {
     console.error('client', err.code || err.message)
     process.exitCode = 1

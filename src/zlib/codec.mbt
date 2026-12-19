@@ -57,6 +57,27 @@ fn full_flush(mode : Int32) -> Int32 {
 }
 
 ///|
+/// The final buffered write also owns the end marker. Z_BLOCK ends only
+/// a deflate block, so its numeric value (5) overstates its strength.
+fn output_flush(
+  requested : Int32,
+  finish : Int32,
+  ending : Bool,
+  queued : Double,
+) -> Int32 {
+  if !ending || queued > 0.0 {
+    return requested
+  }
+  if requested == 5 && finish > 0 {
+    return finish
+  }
+  if finish == 5 && requested > 0 {
+    return requested
+  }
+  requested.max(finish)
+}
+
+///|
 /// Decoders that parse their own header accept windowBits=0.
 fn valid_window(mode : Int32, bits : Int32) -> Bool {
   if bits == 0 {
@@ -190,6 +211,7 @@ extern "js" fn bind(
   finish : (Int32) -> Int32,
   full : (Int32) -> Int32,
   max_flush : (Int32) -> Int32,
+  output_flush : (Int32, Int32, Bool, Double) -> Int32,
   pump : (Int32, Int32, Double, Bool) -> Pump,
   advance : (Pump, Int32, Int32, Bool, Bool, Bool) -> String,
   castagnoli : (Bytes, UInt32) -> UInt32,
@@ -198,10 +220,10 @@ extern "js" fn bind(
   complete : (Frame, Int32, Bool) -> Unit,
   reset : (Frame) -> String,
 ) -> Unit =
-  #| (codec, window, validWindow, finish, full, maxFlush, pump, advance, crc32c,
+  #| (codec, window, validWindow, finish, full, maxFlush, outputFlush, pump, advance, crc32c,
   #|  frame, start, complete, reset) => {
   #|   globalThis.__nodeMbt.zlibCore = {
-  #|     codec, window, validWindow, finish, full, maxFlush, pump, advance, crc32c,
+  #|     codec, window, validWindow, finish, full, maxFlush, outputFlush, pump, advance, crc32c,
   #|     frame, start, complete, reset
   #|   };
   #| }
@@ -215,6 +237,7 @@ pub fn install() -> Unit {
     finish_flag,
     full_flush,
     maximum_flush,
+    output_flush,
     Pump::new,
     Pump::advance,
     crc32c,

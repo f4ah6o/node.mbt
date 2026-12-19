@@ -52,7 +52,7 @@ function start(listen = true) {
     ws.on('close', code => {
       if (messages !== 2 || code !== 1000 || count !== 3) throw new Error('incomplete application exchange')
       wss.close(() => {
-        if (!listen) return server.emit('wss-drained', [count, messages, code])
+        if (!listen) return server.emit('drained', [count, messages, code])
         console.log('handled', count, messages, code)
         server.close(() => console.log('CLOSED'))
       })

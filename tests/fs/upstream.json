@@ -94,6 +94,16 @@
     "parallel/test-fs-stream-construct-compat-error-read.js": "8bc872f9c89ed6b035386998467d542fd7ec1b6e7eae9def9885b313e4529e75",
     "parallel/test-fs-stream-construct-compat-error-write.js": "03a740d0adba4e0b2b2877c7ccdb6034370ec494dc06d38d0cec6daa6e9f932b",
     "parallel/test-fs-read-stream-patch-open.js": "0ea84942e77a5229abb2afce68c61f2d4eca9039435cf58ff3074cf3cbcaf480",
-    "parallel/test-fs-write-stream-change-open.js": "0aa73974ae9e9f8c608800402a09d47ccccd509961a85dcf0d8e7a949e90f3f3"
+    "parallel/test-fs-write-stream-change-open.js": "0aa73974ae9e9f8c608800402a09d47ccccd509961a85dcf0d8e7a949e90f3f3",
+    "parallel/test-fs-mkdtempDisposableSync.js": "03a795fba75f9d0494227ce0d00afc52ac7d8dfcc3e2a63d3942b5c2272c9391",
+    "parallel/test-fs-mkstemp.js": "6cfd60f1161a3b516419a078284f2ee2d6dc9fb0a181dfa98e391c2e9ce816fd",
+    "parallel/test-fs-promises-file-handle-dispose.js": "b4183f26af362917ecefe6165394592c35a6bcaefb8b295c92ca7e829f3e1d70",
+    "parallel/test-fs-promises-mkdtempDisposable.js": "52effcd8c678ac75047eb6c8f56b0014a3eafd46339158c92bb67eec79bd4fd3",
+    "parallel/test-fs-watch-close-when-destroyed.js": "e20213c7ecd7d48fa41ed644deeeb20f000dcae9e6b1d2da01db595ae79aef4b",
+    "parallel/test-fs-watch-recursive-prefix-sibling.js": "02de92b5419d4c43253d934a95139abba0f5fa21425bd7cba9048b6993564e0c",
+    "parallel/test-fs-watch-ref-unref.js": "e44ff9c3f1cae6416f4d9705f08a4350eec9476e4e36a7d180253b9feef5c99d",
+    "parallel/test-fs-watchfile-ref-unref.js": "d2d0d655e25f310ce82d5d547926972ad80906291ae30bb1f36678d32a179be8",
+    "parallel/test-worker-message-port-transfer-filehandle.js": "7b209ddec116c44ec7f36e8ca272f98d980dbf6c78d1236866d3ed8e64b45656",
+    "parallel/test-fs-promises-file-handle-read-worker.js": "d2ac9cef8cd12554b134e15ab64f730a4d86a293e9943b6caa7898e9089c66d3"
   }
 }

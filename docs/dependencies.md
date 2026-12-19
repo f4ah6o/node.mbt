@@ -1,0 +1,34 @@
+# 依存ライブラリと帰属表示
+
+## 実行ファイルに含まれるコード
+
+| コンポーネント | 入手先と使い方 | 帰属表示 |
+| --- | --- | --- |
+| MoonBit ランタイムと標準ライブラリ | インストールした MoonBit ツールチェーンから Native および JS にコンパイル | [LICENSE](notices/moonbit-core.txt)、[NOTICE](notices/moonbit-core-notice.txt) |
+| justjavac/quickjs 0.2.4 | [Mooncakes 配布物](https://mooncakes.io/docs/justjavac/quickjs@0.2.4) の QuickJS 2026-06-04 | [パッケージ](notices/justjavac-quickjs.txt)、[QuickJS](notices/quickjs.txt)、[ソース別の表示](notices/quickjs-sources.txt) |
+| nodecute | [31bfd4a](https://github.com/f4ah6o/nodecute/tree/31bfd4ae1d1eb532ad4ada7bce733aae856c8c45/modules) の MoonBit モジュールを移植 | [path](../src/path/NOTICE)、[punycode と querystring](../src/utilities/NOTICE) |
+| Chromium zlib 1.4 | [Node.js v26.15.0 ソース](https://github.com/nodejs/node/tree/v26.15.0/deps/zlib) 内の汎用 C 圧縮ライブラリ | [zlib](notices/zlib.txt)、[Chromium の変更](notices/zlib-chromium.txt)、[Node.js](notices/node.txt) |
+
+入手元と SHA-256 を [scripts/dependencies.py](../scripts/dependencies.py) に固定しています。
+関数、モジュール名前空間、循環参照や共有バイト列の寿命を保つため、QuickJS の C API を直接使用しています。
+`scripts/quickjs*.py` はビルド時に生成するコピーへ変更を加えます。
+主な変更点はモジュールの参照元、トップレベル await、ジョブの非同期コンテキスト、Worker のメモリ上限、明示的なリソース管理、例外スタックです。
+
+Chromium zlib の入力は [scripts/build_zlib.py](../scripts/build_zlib.py) の 8 個の C ファイルとヘッダーに限定しています。
+`build/compat-zlib/manifest.json` に個別の入力ハッシュ、コンパイルフラグ、定義シンボルと静的アーカイブのハッシュを保存します。
+定義シンボルはすべて `z_` で始まり、他のライブラリが参照するシステム zlib との衝突を避けます。
+Node.js 本体、libnode、V8、npm の JavaScript と試験用パッケージは独立実行ファイルに含みません。
+
+## OS 側で用意するもの
+
+libuv 1.48.0 の [ヘッダー](notices/libuv.txt) を使い、実行時に `libuv.so.1` を読み込みます。
+OpenSSL、nghttp2、Brotli、Zstandard、ICU、標準 C、C++ ランタイムなどは OS が提供する共有ライブラリを使用します。
+リンクの指定は [src/native/moon.pkg](../src/native/moon.pkg) にあります。
+実際のバージョンと依存先はビルド環境によって変わります。
+`ldd dist/node-mbt` と `readelf -d dist/node-mbt` で確認できます。
+
+## 比較用のコード
+
+`tests/apps/package-lock.json` に固定された npm 依存、Node.js の配布物、nodecute と emoon の検証用ソースはそれぞれのライセンスに従います。
+試験用の鍵と証明書は試験の一時ディレクトリで生成します。
+リポジトリやビルドしたランタイムに同梱しません。

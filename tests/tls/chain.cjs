@@ -6,6 +6,7 @@ const { X509Certificate } = require('node:crypto')
 const read = require('node:fs').readFileSync
 const [left, right] = require('../http2/duplex.cjs')()
 const mode = process.argv[2]
+const observeMismatch = process.argv[3] === 'observe'
 const root = new X509Certificate(read('ca.pem'))
 const leaf = read('server.pem')
 const cert = mode === 'complete' ? Buffer.concat([leaf, read('intermediate.pem')]) : leaf
@@ -13,16 +14,20 @@ const server = new tls.TLSSocket(left, {
   isServer: true,
   secureContext: tls.createSecureContext({ cert, key: read('server.key') }),
 })
+const identity = mode === 'ip-mismatch' ? { host: '::1' }
+  : { servername: mode === 'dns-mismatch' ? 'other.test.' : 'localhost' }
 let peer, failed, done = false, checked = 0, bytes = 0
-const client = tls.connect({
-  socket: right, servername: 'localhost', ca: read('ca.pem'),
-  checkServerIdentity(host, chain) {
+// The DNS and IP cases exercise the built-in identity checker. The chain
+// cases observe when the additional application check is called.
+if (!mode.endsWith('-mismatch') || observeMismatch) {
+  identity.checkServerIdentity = (host, chain) => {
     checked++
     const issuer = chain.issuerCertificate
     console.log('verify', host, chain.subject.CN, issuer?.subject.CN, issuer?.issuerCertificate?.subject.CN)
     return tls.checkServerIdentity(host, chain)
-  },
-})
+  }
+}
+const client = tls.connect({ socket: right, ...identity, ca: read('ca.pem') })
 server.on('error', err => { if (mode === 'complete') throw err })
 server.on('data', chunk => {
   bytes += chunk.length
@@ -39,7 +44,7 @@ client.on('data', chunk => {
   if (chunk.toString() !== 'ok') throw new Error('invalid application data')
   client.destroy()
 })
-client.on('error', err => { failed = err.code })
+client.on('error', err => { failed = err })
 client.on('close', () => {
   server.destroy()
   if (mode === 'complete') {
@@ -49,8 +54,15 @@ client.on('close', () => {
     if (!peer.verify(issuer.publicKey) || !issuer.verify(root.publicKey)) throw new Error('broken issuer chain')
     console.log('after close', peer.checkIssued(issuer), issuer.checkIssued(root), issuer.issuerCertificate?.subject)
   } else {
-    if (client.authorized || !failed || checked || bytes) throw new Error('verification failure ignored')
-    console.log('rejected', failed, checked, bytes)
+    if (client.authorized || !failed || (!observeMismatch && checked) || bytes) {
+      throw new Error('verification failure ignored')
+    }
+    if (mode.endsWith('-mismatch')) {
+      if (failed.code !== 'ERR_TLS_CERT_ALTNAME_INVALID' || !failed.cert?.raw) throw new Error('missing peer identity')
+      console.log('error', failed.host, failed.reason, failed.message, failed.cert.subject.CN,
+        failed.cert.issuerCertificate?.subject.CN, client.authorizationError)
+    }
+    console.log('rejected', failed.code, checked, bytes)
   }
   done = true
 })

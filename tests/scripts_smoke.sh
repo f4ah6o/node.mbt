@@ -17,6 +17,13 @@ if test -z "$node26"; then
   exit 2
 fi
 status=0
+if test "${1:-}" = --emoon; then
+  emoon_variant=()
+  if test -n "${2:-}"; then emoon_variant=(--variant "$2"); fi
+  python3 tests/integration/loopback.py --work "${EMOON_WORK:-../phase-artifacts/work/path}" \
+    --node "$node26" --out "$results/emoon" --headless "${emoon_variant[@]}"
+  exit $?
+fi
 if test "${1:-}" = --upstream; then
   python3 tests/upstream/run.py --node "$node26" --out "$results/upstream.json"
   exit $?
@@ -43,7 +50,8 @@ python3 tests/engine.py --out "$results/engine.json" || status=1
 python3 tests/compare.py --node "$node26" --out "$results/compare.json" || status=1
 python3 tests/cli/run.py --node "$node26" --out "$results/cli.json" || status=1
 python3 tests/path/run.py --node "$node26" --runtime dist/node-mbt --output "$results/path.json" || status=1
-for suite in buffer utilities diagnostics; do
+python3 tests/utilities/run.py --node "$node26" --runtime dist/node-mbt --ipc --out "$results/utilities.json" || status=1
+for suite in buffer diagnostics; do
   python3 "tests/$suite/run.py" --node "$node26" --runtime dist/node-mbt --out "$results/$suite.json" || status=1
 done
 python3 tests/fs/run.py --node "$node26" --runtime dist/node-mbt --out "$results/fs.json" || status=1
@@ -53,6 +61,8 @@ python3 tests/tls/run.py --node "$node26" --runtime dist/node-mbt --out "$result
 python3 tests/http/run.py --node "$node26" --runtime dist/node-mbt --out "$results/http.json" || status=1
 python3 tests/web/run.py --node "$node26" --runtime dist/node-mbt --out "$results/web.json" || status=1
 python3 tests/stream/run.py --node "$node26" --suite stream --suite async_hooks --suite readline --out "$results/stream.json" || status=1
+python3 tests/apps/npm_offline.py --node "$node26" --out "$results/npm.json" || status=1
+python3 tests/stream/packages.py --node "$node26" --out "$results/stream-apps.json" || status=1
 python3 tests/worker/run.py --node "$node26" --runtime dist/node-mbt --out "$results/worker.json" || status=1
 python3 tests/http2/run.py "${modules[@]}" --node "$node26" --runtime dist/node-mbt --out "$results/http2.json" || status=1
 python3 tests/https/run.py --node "$node26" --runtime dist/node-mbt --out "$results/https.json" || status=1

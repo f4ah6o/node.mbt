@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import tempfile
 
 from nodecute import HERE, SOURCES, Pair, sha256, write_json
@@ -115,6 +116,24 @@ def inspect_addon(pair):
     })
 
 
+def runtime_exports(pair, label, executable):
+    """Compare only public Node-API names. Shared-library exports are not counted."""
+    imports = (pair.output / 'dsh.imports.stdout').read_text()
+    required = set(re.findall(r'\b(?:napi_|node_api_)\w+', imports))
+    command = ['nm', '--dynamic', '--defined-only', '--format=just-symbols', str(executable)]
+    result = subprocess.run(command, capture_output=True, text=True, env=pair.env, timeout=30)
+    exported = {name for name in result.stdout.splitlines()
+                if name.startswith(('napi_', 'node_api_'))}
+    write_json(pair.output / f'{label}.dsh-exports.json', {
+        'command': command, 'code': result.returncode, 'stderr': result.stderr,
+        'executable_sha256': sha256(executable), 'filtered_stdout': sorted(exported),
+        'addon_requires': len(required), 'addon_present': len(required & exported),
+        'addon_missing': sorted(required - exported),
+    })
+    if result.returncode:
+        pair.failures.append(label + '.dsh-exports')
+
+
 def check_cli(pair, label, executable):
     pair.label = label
     cli = pair.work / 'dsh/apps/cli/lib/bin.js'
@@ -187,6 +206,7 @@ def check_cli(pair, label, executable):
 def lifecycle(pair, label, executable):
     """A synthetic, local-only profile through the unmodified DSH CLI."""
     pair.label = label
+    runtime_exports(pair, label, executable)
     with tempfile.TemporaryDirectory(prefix='dsh-lifecycle-', dir=pair.temp) as tmp:
         work = Path(tmp)
         home = work / 'home'

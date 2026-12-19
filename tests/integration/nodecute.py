@@ -9,17 +9,19 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
 SOURCES = json.loads((HERE / 'sources.json').read_text())
 NODE = 'node-v26.15.0.tar.xz'
-STEPS = ('prepare', 'configure', 'compile', 'stage', 'embed', 'test')
+STEPS = ('prepare', 'configure', 'compile', 'stage', 'embed', 'test', 'loader')
 # Keep auto-detected features (e.g. Temporal via a local Rust installation) identical.
 NODE_ENV = {'PATH': '/usr/local/bin:/usr/bin:/bin'}
 EMOON_EXE = 'moon/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe'
 VM_TESTS = ('ipc_send', 'main_loader_ipc', 'main_loader_authority', 'menu_quit',
-            'protocol_load_url_virtual', 'preload_document', 'web_primitives', 'web_request')
+            'protocol_load_url_virtual', 'preload_document', 'web_primitives', 'web_request',
+            'electron_virtual_module', 'svg_parser', 'ws_client', 'ws_owner', 'ws_wire')
 
 
 def sha256(path):
@@ -59,7 +61,7 @@ class Pair:
         self.label = 'common'
 
     def run(self, name, argv, *, cwd=None, env=None, timeout=300, required=True,
-            stdin=None, contains=(), excludes=(), expected_code=0):
+            stdin=None, contains=(), excludes=(), stderr_contains=(), expected_code=0):
         """A command receipt is visible while building, including interrupted runs."""
         directory = cwd or self.work
         prefix = self.label + '.' + name + '.'
@@ -83,9 +85,11 @@ class Pair:
                 record.update(status='TIMEOUT', code=None)
             except OSError as error:
                 record.update(status='NOT_RUN', code=None, reason=str(error))
-        if record['status'] == 'PASS' and (contains or excludes):
+        if record['status'] == 'PASS' and (contains or excludes or stderr_contains):
             result = (self.output / record['stdout']).read_text()
+            errors = (self.output / record['stderr']).read_text()
             missing = [s for s in contains if s not in result]
+            missing += ['stderr: ' + s for s in stderr_contains if s not in errors]
             unexpected = [s for s in excludes if s in result]
             if missing or unexpected:
                 record.update(status='DIFF', missing=missing, unexpected=unexpected)
@@ -276,6 +280,7 @@ class Pair:
                  cwd=self.emoon, env={'EMOON_LIBNODE_DIR': str(self.stage_dir)}, timeout=1800)
 
     def test(self):
+        self.env.pop('HOME', None)
         self.env.update(EMOON_USER_DATA_DIR=str(self.temp / (self.label + '-emoon')),
                         XDG_CONFIG_HOME=str(self.temp / 'config'),
                         XDG_DATA_HOME=str(self.temp / 'data'),
@@ -322,6 +327,63 @@ class Pair:
         self.run('dsh', [sys.executable, HERE / 'loopback.py', '--work', self.work,
                  '--node', self.node, '--out', self.output, '--variant', self.label],
                  required=False)
+
+    def loader(self):
+        """Separate entrypoint failures from app.exit handling and stdout from Node mode."""
+        self.env.pop('HOME', None)
+        # Exercise only the disabled host branch from normal_entry.mjs.
+        # Do not count it as the interactive acceptance test.
+        with tempfile.TemporaryDirectory(prefix='emoon-embedded-', dir=self.temp) as tmp:
+            self.run('app-bundled', [self.binary], cwd=tmp, required=False, timeout=15,
+                     env=dict(EMOON_DISABLE_WINDOW_HOST='1', TMPDIR=tmp, EMOON_USER_DATA_DIR=tmp),
+                     expected_code=1, contains=['emoon: app execution or teardown failed'],
+                     stderr_contains=['emoon: ipcMain.handle registered',
+                                      'emoon: BrowserWindow host unavailable',
+                                      'file:///emoon-app/main.js:'])
+        cases = [
+            ('esm', 'module', None, 0),
+            ('cjs', 'commonjs', None, 0),
+            ('exit0', 'module', 'app.exit(0)', 0),
+            ('exit7', 'module', 'app.exit(7)', 1),
+            ('throw', 'module', "throw Error('failure')", 1),
+        ]
+        results = {}
+        for case, kind, statement, expected in cases:
+            with tempfile.TemporaryDirectory(prefix='emoon-main-', dir=self.temp) as tmp:
+                app = Path(tmp)
+                package = dict(name='entry-test', version='1.0.0', type=kind, main='main.js')
+                write_json(app / 'package.json', package)
+                main = app / 'main.js'
+                marker = 'entrypoint executed'
+                source = f"console.log('{marker}');\n"
+                if statement:
+                    source = "import { app } from 'electron';\n" + source
+                    source += f"setImmediate(() => {{ {statement} }});\n"
+                else:
+                    source += "export default true;\n" if kind == 'module' else "module.exports = true;\n"
+                main.write_text(source)
+                env = dict(EMOON_DISABLE_WINDOW_HOST='1', TMPDIR=tmp, EMOON_USER_DATA_DIR=tmp,
+                           XDG_CONFIG_HOME=tmp, XDG_CACHE_HOME=tmp, XDG_DATA_HOME=tmp)
+                # No dependencies in either control. Each runs the identical file.
+                targets = [('app', [self.binary, '--app-dir', app], env)]
+                if not statement:
+                    targets += [('oracle', [self.node, main], env),
+                                ('node', [self.src / 'out/Release/node', main], env),
+                                ('reentry', [self.binary, main], env | {'ELECTRON_RUN_AS_NODE': '1'})]
+                for name, argv, options in targets:
+                    key = f'{name}-{case}'
+                    stdout = self.run('loader-' + key, argv, cwd=app, env=options, required=False,
+                                      timeout=15, contains=[marker], expected_code=expected)
+                    stderr = stdout.with_suffix('.stderr').read_text()
+                    receipt = json.loads(stdout.with_suffix('.json').read_text())
+                    # A startup failure may also return 1. Never count that
+                    # as evidence of handling the app's nonzero exit.
+                    results[key] = dict(status=receipt['status'], code=receipt['code'],
+                                        source=source, package=package, executed=marker in stdout.read_text(),
+                                        builtin_only_import=all(flag in stderr for flag in (
+                                            'ERR_UNKNOWN_BUILTIN_MODULE', main.as_uri(),
+                                            'importModuleDynamicallyForEmbedder')))
+        write_json(self.output / f'{self.label}.loader.json', results)
 
 
 def main():

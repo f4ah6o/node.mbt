@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from build_zlib import ARCHIVE_SHA256, LIBRARY, SOURCES, verify_symbols
 
 p = argparse.ArgumentParser()
 p.add_argument("--out", required=True, type=Path)
@@ -32,6 +33,22 @@ inputs = link_map.read_text() + (out / "libraries.txt").read_text() + (out / "sy
 report["libnode_or_v8_hits"] = sorted(set(re.findall(
     r"(?:\blibnode(?:\.a|\.so[.0-9]*)|\blibv8(?:\.a|\.so[.0-9]*)|node::Start\(|v8::Isolate::)", inputs)))
 report["quickjs_linked"] = "qjs-quickjs.o" in inputs and "JS_NewRuntime" in inputs
+zlib = root / "build/compat-zlib"
+manifest = json.loads((zlib / "manifest.json").read_text())
+objects = subprocess.check_output(["ar", "t", str(zlib / LIBRARY)], text=True).splitlines()
+archive = hashlib.sha256((zlib / LIBRARY).read_bytes()).hexdigest()
+symbols = verify_symbols(zlib, ["nm"])
+report["zlib"] = dict(objects=objects, archive_sha256=archive, manifest=manifest,
+                      defined_symbols=symbols)
+report["zlib_verified"] = (
+    ARCHIVE_SHA256 == manifest["archive_sha256"] and
+    archive == manifest["library_sha256"] and LIBRARY in inputs and
+    list(SOURCES) == manifest["sources"] and
+    objects == [Path(source).stem + ".o" for source in SOURCES] and
+    symbols == manifest["defined_symbols"]
+)
+report["linked_system_libraries"] = sorted(set(re.findall(
+    r"Shared library: \[([^\]]+)\]", (out / "dynamic.txt").read_text())))
 trace = out / "exec.trace"
 guest = args.guest or ["-e", "Promise.resolve(1).then(console.log);setTimeout(()=>console.log(2),2)"]
 with tempfile.TemporaryDirectory() as temp:
@@ -53,5 +70,6 @@ with tempfile.TemporaryDirectory() as temp:
 (out / "audit.json").write_text(json.dumps(report, indent=2) + "\n")
 print("libnode/v8", report["libnode_or_v8_hits"], "QuickJS", report["quickjs_linked"],
       "trace", report["trace"]["status"])
-if report["libnode_or_v8_hits"] or not report["quickjs_linked"] or report["trace"]["status"] == "FAIL":
+if (report["libnode_or_v8_hits"] or not report["quickjs_linked"] or
+        not report["zlib_verified"] or report["trace"]["status"] == "FAIL"):
     raise SystemExit(1)

@@ -38,8 +38,9 @@ fn socket_step(s : Socket, op : String) -> Bool {
     }
     (Idle | Opening | Open, "destroy") => s.phase = Closing
     (Closing, "close") => s.phase = Closed
+    (Closed, "initialize") => s.phase = Idle
     (Opening, "connecting") | (Open, "open") => return true
-    (Idle | Opening | Closed, "pending") => return true
+    (Idle | Opening | Closing | Closed, "pending") => return true
     _ => return false
   }
   true
@@ -54,6 +55,21 @@ fn ready_state(s : Socket, readable : Bool, writable : Bool) -> String {
     (_, true, false) => "readOnly"
     (_, false, true) => "writeOnly"
     _ => "closed"
+  }
+}
+
+///|
+fn valid_traffic_class(value : Double) -> Bool {
+  value >= 0.0 && value <= 255.0 && value.to_int().to_double() == value
+}
+
+///|
+/// Node accepts milliseconds, while the kernel uses whole seconds.
+fn tcp_seconds(milliseconds : Double) -> Int32 {
+  if milliseconds > 0.0 && milliseconds < 2147483648000.0 {
+    (milliseconds / 1000.0).to_int()
+  } else {
+    0
   }
 }
 

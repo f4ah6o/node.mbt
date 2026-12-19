@@ -71,6 +71,23 @@ int main(void) {
         if (nm_install_async_hooks(ctx, global) < 0) return 1;
         JS_FreeValue(ctx, global);
         if (evaluate(ctx,
+            "{const outer={id:'outer'}, inner={id:'inner'}, receiver={id:'receiver'};"
+            "const events=[];let broken='';asyncFrame(outer);"
+            "const scope=resourceScope(function(fn){if(this!==receiver)throw Error('receiver');"
+            "if(broken==='lookup')throw broken;return inner},"
+            "ctx=>{events.push('before');if(ctx!==inner||asyncFrame()!==inner)throw Error('before');"
+            "if(broken==='before')throw broken},"
+            "ctx=>{events.push('after');if(ctx!==inner)throw Error('after');"
+            "if(broken==='after')throw broken});"
+            "function callback(a,b){if(this!==outer||asyncFrame()!==inner)throw Error('callback');"
+            "asyncFrame({id:'changed'});if(broken==='callback')throw broken;return a+b}"
+            "if(scope.call(receiver,callback,outer,2,3)!==5||asyncFrame()!==outer)throw Error('restore');"
+            "for(broken of ['lookup','before','callback','after']){"
+            "let value;try{scope.call(receiver,callback,outer)}catch(e){value=e}"
+            "if(value!==broken||asyncFrame()!==outer)throw Error('failed restore '+broken)}"
+            "if(events.join()!==Array(4).fill('before,after').join())throw Error('hooks');"
+            "asyncFrame(undefined);}")) return 16;
+        if (evaluate(ctx,
             "let closed=[]; resourceFactory(value => () => closed.push(value.id));")) return 7;
         if (evaluate(ctx,
             "for(let i=0;i<5;i++){using a={id:i}, b={id:-i};a.self=a;if(i===1) continue;}"

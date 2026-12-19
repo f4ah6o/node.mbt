@@ -80,3 +80,13 @@ function constructorStacks() {
   }
 }
 constructorStacks();
+
+class Private {
+  #value;
+  read() { return this.#value; }
+  write(value) { this.#value = value; }
+}
+for (const method of ['read', 'write']) {
+  try { Private.prototype[method].call({}); }
+  catch (error) { print(error.name, error.message); }
+}

@@ -87,6 +87,7 @@ struct FsOwnedFd {
     int fd, live;
     int64_t lease;
     FsOwnedFd *next;
+    void *packet;
 };
 static pthread_mutex_t descriptor_mutex = PTHREAD_MUTEX_INITIALIZER;
 static FsOwnedFd *owned_descriptors;
@@ -125,7 +126,7 @@ static int fs_track_open(JSContext *ctx, int fd, int64_t lease) {
             JS_ThrowOutOfMemory(ctx);
             return -1;
         }
-        *entry = (FsOwnedFd){ctx, fd, 1, lease, owned_descriptors};
+        *entry = (FsOwnedFd){ctx, fd, 1, lease, owned_descriptors, NULL};
         owned_descriptors = entry;
     }
     entry->live = 1;
@@ -173,6 +174,68 @@ static void fs_drain_descriptors(void) {
     }
     pthread_mutex_unlock(&descriptor_mutex);
     draining_owner = NULL;
+}
+
+/* Transfer is transactional with native message delivery. A packet owns its
+ * descriptors until the target adopts them, the send rolls back, or the
+ * packet is discarded. These hooks run without touching a JS runtime. */
+int nm_fs_transfer(JSContext *from, int fd, int64_t lease, void *packet) {
+    if (!from || !packet || !lease) return -1;
+    int result = -1;
+    pthread_mutex_lock(&descriptor_mutex);
+    for (FsOwnedFd *entry = owned_descriptors; entry; entry = entry->next) {
+        if (entry->owner != from || entry->fd != fd || entry->lease != lease || !entry->live)
+            continue;
+        entry->owner = NULL;
+        entry->packet = packet;
+        result = 0;
+        break;
+    }
+    pthread_mutex_unlock(&descriptor_mutex);
+    return result;
+}
+
+void nm_fs_rollback(JSContext *from, void *packet) {
+    if (!from || !packet) return;
+    pthread_mutex_lock(&descriptor_mutex);
+    for (FsOwnedFd *entry = owned_descriptors; entry; entry = entry->next) {
+        if (entry->packet == packet) {
+            entry->owner = from;
+            entry->packet = NULL;
+        }
+    }
+    pthread_mutex_unlock(&descriptor_mutex);
+}
+
+int64_t nm_fs_adopt(JSContext *ctx, int fd, void *packet) {
+    if (!ctx || !packet) return 0;
+    int64_t lease = 0;
+    pthread_mutex_lock(&descriptor_mutex);
+    for (FsOwnedFd *entry = owned_descriptors; entry; entry = entry->next) {
+        if (entry->packet != packet || entry->fd != fd || !entry->live) continue;
+        entry->owner = ctx;
+        entry->packet = NULL;
+        entry->lease = lease = ++lease_sequence;
+        break;
+    }
+    pthread_mutex_unlock(&descriptor_mutex);
+    return lease;
+}
+
+void nm_fs_discard(void *packet) {
+    if (!packet) return;
+    pthread_mutex_lock(&descriptor_mutex);
+    for (FsOwnedFd **slot = &owned_descriptors; *slot; ) {
+        FsOwnedFd *entry = *slot;
+        if (entry->packet != packet) {
+            slot = &entry->next;
+            continue;
+        }
+        *slot = entry->next;
+        if (entry->live) close(entry->fd);
+        free(entry);
+    }
+    pthread_mutex_unlock(&descriptor_mutex);
 }
 
 static int fs_bytes(JSContext *ctx, JSValueConst value, uv_buf_t *out) {

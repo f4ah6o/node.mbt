@@ -25,6 +25,12 @@ CASES = {
     "memory": ["memory.cjs"],
     "memory-sni": ["memory.cjs", "sni"],
     "memory-key": ["memory.cjs", "key"],
+    "chain": ["chain.cjs", "complete"],
+    "chain-incomplete": ["chain.cjs", "incomplete"],
+    "expired": ["chain.cjs", "expired"],
+    "dns-mismatch": ["chain.cjs", "dns-mismatch"],
+    "ip-mismatch": ["chain.cjs", "ip-mismatch"],
+    "timeout": ["timeout.cjs"],
     "pair-12": ["pair.cjs", "TLSv1.2", "server"],
     "pair-13": ["pair.cjs", "TLSv1.3", "server"],
     "mutual": ["pair.cjs", "TLSv1.3", "mutual"],
@@ -37,6 +43,12 @@ CASES = {
     "peer-untrusted": ["peer-reject.cjs"],
     "peer-no-client-cert": ["peer-policy.cjs", "mutual"],
     "peer-no-protocol": ["peer-policy.cjs", "protocol"],
+}
+# The application callback delegates to tls.checkServerIdentity in both
+# runtimes. Retain the observable ordering difference as a separate report.
+POLICY = {
+    "custom-dns-mismatch": ["chain.cjs", "dns-mismatch", "observe"],
+    "custom-ip-mismatch": ["chain.cjs", "ip-mismatch", "observe"],
 }
 
 
@@ -119,7 +131,7 @@ def drive_server(directory, listener):
 
 
 def run(exe, name, directory):
-    script, *params = CASES[name]
+    script, *params = (POLICY if name in POLICY else CASES)[name]
     args = [str(exe), str(HERE / script), *params]
     result = {"argv": args, "side_effects": {}}
     with ExitStack() as context:
@@ -191,7 +203,10 @@ def main():
     p.add_argument("--node", type=Path, default=os.getenv("NODE26") or shutil.which("node"))
     p.add_argument("--runtime", type=Path, default=ROOT / "dist/node-mbt")
     p.add_argument("--out", type=Path)
-    p.add_argument("--only", choices=CASES, nargs="+")
+    select = p.add_mutually_exclusive_group()
+    select.add_argument("--only", choices=CASES, nargs="+")
+    select.add_argument("--policy", action="store_true",
+                        help="Compare application callback timing for rejected peer identities")
     opts = p.parse_args()
     reference = opts.node.resolve()
     runtime = opts.runtime.resolve()
@@ -204,10 +219,11 @@ def main():
         data[name] = {"argv": cmd, "stdout": result.stdout, "stderr": result.stderr, "exit": result.returncode}
     if json.loads(data["reference"]["stdout"])["node"] != "26.15.0":
         p.error("Node.js v26.15.0 is required")
-    for name in opts.only or CASES:
+    for name in POLICY if opts.policy else (opts.only or CASES):
         with tempfile.TemporaryDirectory(prefix="node-mbt-tls-") as path:
             directory = Path(path)
-            make_credentials(directory, names=name == "names")
+            make_credentials(directory, names=name == "names",
+                             intermediate=name in ("chain", "chain-incomplete"), expired=name == "expired")
             baseline = run(reference, name, directory)
             native = run(runtime, name, directory)
         status = classify(baseline, native)

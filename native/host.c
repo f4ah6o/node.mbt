@@ -341,6 +341,11 @@ BINDING(host_read_text) {
     return result;
 }
 
+BINDING(host_gc) {
+    JS_RunGC(JS_GetRuntime(ctx));
+    return JS_UNDEFINED;
+}
+
 static JSValue environment(JSContext *ctx) {
     JSValue obj = JS_NewObject(ctx);
     for (char **entry = environ; *entry; entry++) {
@@ -362,6 +367,7 @@ static int bindings(JSContext *ctx, JSValueConst host) {
     if (nm_install_dns(ctx, host) < 0) return -1;
     if (nm_install_utilities(ctx, host) < 0) return -1;
     if (nm_install_crypto(ctx, host) < 0) return -1;
+    if (nm_install_intl(ctx, host) < 0) return -1;
     if (nm_install_buffer(ctx, host) < 0) return -1;
     if (nm_install_platform(ctx, host) < 0) return -1;
     if (nm_install_worker(ctx, host) < 0) return -1;
@@ -371,7 +377,7 @@ static int bindings(JSContext *ctx, JSValueConst host) {
     e->modules = nm_install_modules(ctx, host);
     if (!e->modules) return -1;
     struct { const char *name; JSCFunction *fn; int arity; } methods[] = {
-        {"now", host_now, 0}, {"cwd", host_cwd, 0}, {"write", host_write, 2},
+        {"gc", host_gc, 0}, {"now", host_now, 0}, {"cwd", host_cwd, 0}, {"write", host_write, 2},
         {"exit", host_exit, 1}, {"readText", host_read_text, 1}, {"eval", host_eval, 2},
         {"kind", host_kind, 1}, {"realpath", host_realpath, 1}
     };

@@ -22,6 +22,7 @@ typedef struct {
     size_t offer_size;
     char servername[256];
     int failure_depth;
+    STACK_OF(X509) *rejected_chain;
 } Session;
 
 typedef struct {
@@ -41,6 +42,7 @@ static void register_ids(void) {
 static void free_session(Session *s) {
     if (!s) return;
     SSL_free(s->ssl);
+    sk_X509_pop_free(s->rejected_chain, X509_free);
     free(s->alpn);
     free(s->offer);
     free(s);
@@ -86,13 +88,20 @@ static JSValue tls_error(JSContext *ctx, const char *code, const char *reason) {
     return err;
 }
 
-/* Preserve OpenSSL's verdict. Record only the failing chain position for
- * Node's distinction between a leaf without an issuer and an incomplete chain. */
-static int record_depth(int ok, X509_STORE_CTX *store) {
+/* This callback never changes OpenSSL's verdict. Keep the failure depth for
+ * issuer errors and, only on a name mismatch, copy the public chain to
+ * populate error.cert. Failed chains never enter the verified-chain path. */
+static int record_verification(int ok, X509_STORE_CTX *store) {
     if (!ok) {
         SSL *ssl = X509_STORE_CTX_get_ex_data(store, SSL_get_ex_data_X509_STORE_CTX_idx());
         Session *s = ssl ? SSL_get_app_data(ssl) : NULL;
-        if (s) s->failure_depth = X509_STORE_CTX_get_error_depth(store);
+        if (s) {
+            int code = X509_STORE_CTX_get_error(store);
+            s->failure_depth = X509_STORE_CTX_get_error_depth(store);
+            if (!s->rejected_chain &&
+                (code == X509_V_ERR_HOSTNAME_MISMATCH || code == X509_V_ERR_IP_ADDRESS_MISMATCH))
+                s->rejected_chain = X509_STORE_CTX_get1_chain(store);
+        }
     }
     return ok;
 }
@@ -274,7 +283,7 @@ static JSValue tls_context(JSContext *ctx, JSValueConst self, int argc, JSValueC
 
 static int verify_peer(SSL *ssl, const char *host, size_t length, int send_sni) {
     if (!length || length != strlen(host) || host[0] == '.' || strchr(host, '*')) return 0;
-    SSL_set_verify(ssl, SSL_VERIFY_PEER, record_depth);
+    SSL_set_verify(ssl, SSL_VERIFY_PEER, record_verification);
     SSL_set_hostflags(ssl, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
     unsigned char bytes[16];
     if (!uv_inet_pton(AF_INET, host, bytes) || !uv_inet_pton(AF_INET6, host, bytes))
@@ -331,7 +340,7 @@ static JSValue tls_session(JSContext *ctx, JSValueConst self, int argc, JSValueC
             s->dynamic_sni = argc > 7 && JS_ToBool(ctx, argv[7]);
             if (s->dynamic_alpn || s->dynamic_sni) s->selection = CHECK_OFFER;
             if (request_cert)
-                SSL_set_verify(s->ssl, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, record_depth);
+                SSL_set_verify(s->ssl, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, record_verification);
         } else {
             SSL_set_connect_state(s->ssl);
             ok = verify_peer(s->ssl, host, length, send_sni);
@@ -496,7 +505,16 @@ complete:
     }
     JS_SetPropertyStr(ctx, out, "secure", JS_NewBool(ctx, SSL_is_init_finished(ssl)));
     JS_SetPropertyStr(ctx, out, "ended", JS_NewBool(ctx, SSL_get_shutdown(ssl) & SSL_RECEIVED_SHUTDOWN));
-    if (!JS_IsUndefined(err)) JS_SetPropertyStr(ctx, out, "error", err);
+    if (!JS_IsUndefined(err)) {
+        JS_SetPropertyStr(ctx, out, "error", err);
+        if (s->rejected_chain) {
+            JSValue rejected = nm_rejected_chain(ctx, s->rejected_chain);
+            if (JS_IsException(rejected) || JS_SetPropertyStr(ctx, out, "rejectedChain", rejected) < 0) {
+                JS_FreeValue(ctx, out);
+                return JS_EXCEPTION;
+            }
+        }
+    }
     return out;
 }
 

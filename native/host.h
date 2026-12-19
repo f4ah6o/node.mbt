@@ -41,4 +41,5 @@ void nm_shutdown_dns(JSContext *ctx);
 int nm_install_utilities(JSContext *ctx, JSValueConst host);
 int nm_install_crypto(JSContext *ctx, JSValueConst host);
 int nm_install_vm(JSContext *ctx, JSValueConst host);
+int nm_install_intl(JSContext *ctx, JSValueConst host);
 #endif

@@ -9,7 +9,7 @@ for (const name of [
   'outside.test', 'exact.test', 'EXACT.TEST.', 'different.test', '127.0.0.1', '127.0.0.2', '::1', '::2',
 ]) {
   const err = tls.checkServerIdentity(name, legacy)
-  console.log(name, err?.code ?? 'ok')
+  console.log(name, err?.code ?? 'ok', err?.host, err?.reason)
 }
 for (const servername of ['127.0.0.1', '::1']) {
   const socket = new Duplex({ read() {}, write(chunk, enc, cb) { cb() } })

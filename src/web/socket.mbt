@@ -12,10 +12,12 @@ priv struct SocketReader {
   mut message_op : Int32
   mut fragments : Int32
   mut final_frame : Bool
+  compression : Bool
+  mut compressed : Bool
 }
 
 ///|
-fn SocketReader::new() -> SocketReader {
+fn SocketReader::new(compression~ : Bool = false) -> SocketReader {
   {
     header: FixedArray::make(10, b'\x00'),
     control: @buffer.Buffer(),
@@ -27,6 +29,8 @@ fn SocketReader::new() -> SocketReader {
     message_op: 0,
     fragments: 0,
     final_frame: false,
+    compression,
+    compressed: false,
   }
 }
 
@@ -45,8 +49,11 @@ fn SocketReader::begin(self : SocketReader) -> Int32 {
   let second = self.header[1].to_int()
   let opcode = first & 15
   let final_frame = (first & 128) != 0
-  // Clients never accept masked input. No extensions are negotiated.
-  if (first & 112) != 0 ||
+  // RFC 7692 signals compression only in the initial data frame. The
+  // continuation and any intervening control frames have all RSV bits clear.
+  let deflated = (first & 64) != 0
+  if (first & 48) != 0 ||
+    (deflated && (!self.compression || !(opcode is (1 | 2)))) ||
     (second & 128) != 0 ||
     !(opcode is (0 | 1 | 2 | 8 | 9 | 10)) {
     return 1002
@@ -83,6 +90,7 @@ fn SocketReader::begin(self : SocketReader) -> Int32 {
     self.fragments += 1
     if opcode != 0 {
       self.message_op = opcode
+      self.compressed = deflated
     }
   }
   self.opcode = opcode
@@ -97,7 +105,7 @@ fn SocketReader::begin(self : SocketReader) -> Int32 {
 fn SocketReader::feed(
   self : SocketReader,
   input : Bytes,
-  emit : (Int32, Bytes) -> Unit,
+  emit : (Int32, Bytes, Bool) -> Unit,
 ) -> Int32 {
   let mut cursor = 0
   while cursor < input.length() {
@@ -136,7 +144,7 @@ fn SocketReader::feed(
         }
         let data = body.to_bytes()
         body.reset()
-        emit(opcode, data)
+        emit(opcode, data, !control && self.compressed)
         if opcode == 8 {
           return 0
         }
@@ -179,24 +187,82 @@ fn upgrade_ok(status : Int32, upgrade : String, connection : String) -> Bool {
 }
 
 ///|
+/// The client offers permessage-deflate with client_max_window_bits. Reject
+/// unsupported extensions and repeated or malformed negotiation parameters.
+fn deflate_options(value : String, accept : (Int32, Bool) -> Unit) -> Bool {
+  let mut first = true
+  let mut bits = 15
+  let mut reset = false
+  let names = Set([])
+  for token in value.split(";") {
+    let item = token.trim()
+    if first {
+      if item != "permessage-deflate" {
+        return false
+      }
+      first = false
+      continue
+    }
+    let (name, number) = match item.split_once("=") {
+      Some((name, arg)) => (name.trim().to_owned(), Some(arg.trim().to_owned()))
+      None => (item.to_owned(), None)
+    }
+    if names.contains(name) {
+      return false
+    }
+    names.insert(name)
+    match (name, number) {
+      ("server_no_context_takeover", None) => reset = true
+      ("client_no_context_takeover", None) => ()
+      ("server_max_window_bits" | "client_max_window_bits", Some(input)) => {
+        let width = match input {
+          "8" | "\"8\"" => 8
+          "9" | "\"9\"" => 9
+          "10" | "\"10\"" => 10
+          "11" | "\"11\"" => 11
+          "12" | "\"12\"" => 12
+          "13" | "\"13\"" => 13
+          "14" | "\"14\"" => 14
+          "15" | "\"15\"" => 15
+          _ => return false
+        }
+        if name == "server_max_window_bits" {
+          bits = width
+        }
+      }
+      _ => return false
+    }
+  }
+  if first {
+    return false
+  }
+  accept(bits, reset)
+  true
+}
+
+///|
 extern "js" fn bind_socket(
-  make : () -> SocketReader,
-  feed : (SocketReader, Bytes, (Int32, Bytes) -> Unit) -> Int32,
+  make : (Bool) -> SocketReader,
+  feed : (SocketReader, Bytes, (Int32, Bytes, Bool) -> Unit) -> Int32,
   frame : (Int32, Int32) -> Bytes,
   valid : (Int32, Bool) -> Bool,
   upgrade : (Int32, String, String) -> Bool,
+  deflate : (String, (Int32, Bool) -> Unit) -> Bool,
+  max_message : Int32,
 ) -> Unit =
-  #| (make, feed, frame, valid, upgrade) => {
-  #|   globalThis.__nodeMbt.webCore.socket = { make, feed, frame, valid, upgrade };
+  #| (make, feed, frame, valid, upgrade, deflate, maxMessage) => {
+  #|   globalThis.__nodeMbt.webCore.socket = { make, feed, frame, valid, upgrade, deflate, maxMessage };
   #| }
 
 ///|
 fn install_socket() -> Unit {
   bind_socket(
-    SocketReader::new,
+    compression => SocketReader::new(compression~),
     SocketReader::feed,
     frame_prefix,
     close_code,
     upgrade_ok,
+    deflate_options,
+    MAX_MESSAGE,
   )
 }

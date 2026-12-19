@@ -11,6 +11,10 @@
 
 void nm_retain_shared(void *bytes);
 void nm_release_shared(void *bytes);
+int nm_fs_transfer(JSContext *from, int fd, int64_t lease, void *packet);
+void nm_fs_rollback(JSContext *from, void *packet);
+int64_t nm_fs_adopt(JSContext *ctx, int fd, void *packet);
+void nm_fs_discard(void *packet);
 void nm_qjs_worker_budget(JSRuntime *rt, size_t growth, size_t limit, void (*oom)(void));
 void nm_qjs_wait_hook(JSRuntime *rt,
     JSValue (*fn)(JSContext *, JSValueConst, void *, int, int64_t, double));
@@ -21,6 +25,22 @@ int nm_qjs_wait_end(JSContext *ctx, void *handle);
 typedef struct Agent Agent;
 typedef struct Port Port;
 typedef struct Worker Worker;
+
+// Only the owner may invoke a lock's callback. Other agents publish grants
+// and revocations by id under the same gate as worker shutdown.
+typedef struct LockRequest {
+    struct LockRequest *next;
+    Agent *owner;
+    int32_t id;
+    bool shared, announced;
+} LockRequest;
+
+typedef struct ResourceLock {
+    struct ResourceLock *next;
+    LockRequest *held, *first, *last;
+    size_t length;
+    char name[];
+} ResourceLock;
 
 typedef struct AsyncWait {
     struct AsyncWait *next;
@@ -44,13 +64,19 @@ typedef struct {
     Variable *first;
 } Environment;
 
+typedef struct {
+    int32_t fd;
+    int64_t lease;
+} FileTicket;
+
 typedef struct Packet {
     struct Packet *next;
-    size_t size, store_count, port_count;
+    size_t size, store_count, port_count, file_count;
     uint32_t sender, sequence;
     int response;
     void **stores;
     Port **ports;
+    FileTicket *files;
     unsigned char data[];
 } Packet;
 
@@ -85,6 +111,7 @@ struct Agent {
     JSContext *ctx;
     JSValue dispatch;
     AsyncWait *first_wait, *last_wait;
+    LockRequest *revoked;
     Worker *workers;
     Port *ports, *inbox;
     Environment *environment;
@@ -98,6 +125,7 @@ static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
 static atomic_uint next_port, next_worker;
 static Agent *agents;
 static Worker *starting;
+static ResourceLock *locks;
 static int32_t (*run_engine)(void *);
 
 void nm_register_worker_runner(int32_t (*run)(void *)) {
@@ -258,6 +286,8 @@ static void update_reference(void) {
 
 static void free_packet(Packet *packet) {
     if (!packet) return;
+    if (packet->file_count) nm_fs_discard(packet);
+    free(packet->files);
     for (size_t i = 0; i < packet->store_count; i++)
         nm_release_shared(packet->stores[i]);
     free(packet->stores);
@@ -487,6 +517,74 @@ static int collect_ports(JSContext *ctx, Packet *packet, JSValueConst ids, uint3
     return 0;
 }
 
+// A descriptor number alone cannot identify the open file after a close.
+// Carry its lease separately from the serialized graph and change ownership
+// only once all the packet's endpoints have passed validation.
+static int collect_files(JSContext *ctx, Packet *packet, JSValueConst files) {
+    if (JS_IsUndefined(files)) return 0;
+    uint32_t count;
+    JSValue length = JS_GetPropertyStr(ctx, files, "length");
+    int rc = JS_ToUint32(ctx, &count, length);
+    JS_FreeValue(ctx, length);
+    if (rc < 0 || !count) return rc;
+    packet->files = calloc(count, sizeof(*packet->files));
+    if (!packet->files) {
+        JS_ThrowOutOfMemory(ctx);
+        return -1;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        JSValue ticket = JS_GetPropertyUint32(ctx, files, i);
+        if (JS_IsException(ticket)) return -1;
+        JSValue fd = JS_GetPropertyUint32(ctx, ticket, 0);
+        JSValue lease = JS_GetPropertyUint32(ctx, ticket, 1);
+        rc = JS_ToInt32(ctx, &packet->files[i].fd, fd);
+        if (!rc) rc = JS_ToInt64(ctx, &packet->files[i].lease, lease);
+        JS_FreeValue(ctx, lease);
+        JS_FreeValue(ctx, fd);
+        JS_FreeValue(ctx, ticket);
+        if (rc < 0) return -1;
+    }
+    packet->file_count = count;
+    return 0;
+}
+
+static bool transfer_files(Packet *packet) {
+    for (size_t i = 0; i < packet->file_count; ++i) {
+        FileTicket file = packet->files[i];
+        if (nm_fs_transfer(local->ctx, file.fd, file.lease, packet) < 0) {
+            nm_fs_rollback(local->ctx, packet);
+            return false;
+        }
+    }
+    return true;
+}
+
+static JSValue adopt_files(JSContext *ctx, Packet *packet) {
+    JSValue files = JS_NewArray(ctx);
+    if (JS_IsException(files)) return files;
+    for (size_t i = 0; i < packet->file_count; ++i) {
+        int fd = packet->files[i].fd;
+        int64_t lease = nm_fs_adopt(ctx, fd, packet);
+        if (!lease) {
+            JS_ThrowTypeError(ctx, "FileHandle became unavailable during transfer");
+            goto fail;
+        }
+        JSValue entry = JS_NewArray(ctx);
+        if (JS_IsException(entry)) goto fail;
+        if (JS_SetPropertyUint32(ctx, entry, 0, JS_NewInt32(ctx, fd)) < 0 ||
+            JS_SetPropertyUint32(ctx, entry, 1, JS_NewInt64(ctx, lease)) < 0) {
+            JS_FreeValue(ctx, entry);
+            goto fail;
+        }
+        if (JS_SetPropertyUint32(ctx, files, i, entry) < 0) goto fail;
+    }
+    packet->file_count = 0;
+    return files;
+fail:
+    JS_FreeValue(ctx, files);
+    return JS_EXCEPTION;
+}
+
 // Validate the complete transfer list before moving any port. The lock also
 // covers enqueue, so another agent cannot move the destination in between.
 static bool transfer_ports(Packet *packet, uint32_t *indices, Port *src, Port *to) {
@@ -499,6 +597,7 @@ static bool transfer_ports(Packet *packet, uint32_t *indices, Port *src, Port *t
             if (packet->ports[j] == p) return false;
         packet->ports[i] = p;
     }
+    if (!transfer_files(packet)) return false;
     for (size_t i = 0; i < packet->port_count; i++) {
         detach(packet->ports[i]);
         packet->ports[i]->in_transit_to = to;
@@ -535,6 +634,17 @@ static JSValue event(JSContext *ctx, const char *kind, uint32_t id, Packet *pack
         }
         for (size_t i = 0; i < packet->port_count; i++)
             JS_SetPropertyUint32(ctx, ids, i, JS_NewUint32(ctx, packet->ports[i]->id));
+        if (packet->file_count) {
+            JSValue files = adopt_files(ctx, packet);
+            if (JS_IsException(files) ||
+                JS_DefinePropertyValueStr(ctx, ids, "files", files, JS_PROP_C_W_E) < 0) {
+                free_packet(packet);
+                JS_FreeValue(ctx, args);
+                JS_FreeValue(ctx, ids);
+                JS_FreeValue(ctx, data);
+                return JS_EXCEPTION;
+            }
+        }
         free_packet(packet);
     }
     JS_SetPropertyUint32(ctx, args, 0, JS_NewString(ctx, kind));
@@ -545,6 +655,246 @@ static JSValue event(JSContext *ctx, const char *kind, uint32_t id, Packet *pack
 }
 
 #define BIND(name) static JSValue name(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv)
+
+// structuredClone changes the lease even within one realm, so a finalizer
+// retained by the old wrapper cannot close the new wrapper's descriptor.
+BIND(move_files) {
+    Packet packet = {0};
+    JSValue result = JS_EXCEPTION;
+    if (collect_files(ctx, &packet, argv[0]) == 0) {
+        if (transfer_files(&packet)) result = adopt_files(ctx, &packet);
+        else JS_ThrowTypeError(ctx, "Invalid FileHandle transfer");
+    }
+    if (packet.file_count) nm_fs_discard(&packet);
+    free(packet.files);
+    return result;
+}
+
+// Web Locks share one FIFO per name across all worker loops. A run of
+// readers can proceed together. A queued writer prevents later readers
+// from bypassing it. Wake only owners whose requests actually changed.
+static void grant_locks(ResourceLock *group) {
+    while (group->first) {
+        LockRequest *r = group->first;
+        if (group->held && !(group->held->shared && r->shared)) break;
+        group->first = r->next;
+        if (!group->first) group->last = NULL;
+        r->next = group->held;
+        group->held = r;
+        notify(r->owner);
+    }
+}
+
+static bool trim_locks(ResourceLock **slot) {
+    ResourceLock *group = *slot;
+    if (!group->held && !group->first) {
+        *slot = group->next;
+        free(group);
+        return true;
+    }
+    grant_locks(group);
+    return false;
+}
+
+static int32_t lock_event(void) {
+    if (local->revoked) {
+        LockRequest *r = local->revoked;
+        local->revoked = r->next;
+        int32_t id = r->id;
+        free(r);
+        return -id;
+    }
+    for (ResourceLock *group = locks; group; group = group->next) {
+        // Held locks are newest first for query(). Notify the oldest newly
+        // granted reader first when several became eligible together.
+        LockRequest *grant = NULL;
+        for (LockRequest *r = group->held; r; r = r->next)
+            if (r->owner == local && !r->announced) grant = r;
+        if (grant) {
+            grant->announced = true;
+            return grant->id;
+        }
+    }
+    return 0;
+}
+
+BIND(next_lock_event) {
+    pthread_mutex_lock(&gate);
+    int32_t id = lock_event();
+    pthread_mutex_unlock(&gate);
+    return JS_NewInt32(ctx, id);
+}
+
+BIND(request_lock) {
+    int32_t id;
+    if (argc < 5 || JS_ToInt32(ctx, &id, argv[1]) < 0 || id <= 0)
+        return JS_ThrowTypeError(ctx, "Invalid lock request");
+    bool shared = JS_ToBool(ctx, argv[2]);
+    bool available_only = JS_ToBool(ctx, argv[3]);
+    bool steal = JS_ToBool(ctx, argv[4]);
+    size_t len;
+    const char *name = JS_ToCStringLen(ctx, &len, argv[0]);
+    if (!name) return JS_EXCEPTION;
+    LockRequest *request = calloc(1, sizeof(*request));
+    if (!request || len > SIZE_MAX - sizeof(ResourceLock)) {
+        JS_FreeCString(ctx, name);
+        free(request);
+        return JS_ThrowOutOfMemory(ctx);
+    }
+    request->id = id;
+    request->owner = local;
+    request->shared = shared;
+    pthread_mutex_lock(&gate);
+    ResourceLock *group = locks;
+    while (group && (group->length != len || memcmp(group->name, name, len)))
+        group = group->next;
+    if (!group) {
+        group = calloc(1, sizeof(*group) + len);
+        if (!group) {
+            pthread_mutex_unlock(&gate);
+            JS_FreeCString(ctx, name);
+            free(request);
+            return JS_ThrowOutOfMemory(ctx);
+        }
+        group->length = len;
+        memcpy(group->name, name, len);
+        group->next = locks;
+        locks = group;
+    }
+    if (steal) {
+        while (group->held) {
+            LockRequest *r = group->held;
+            group->held = r->next;
+            r->next = r->owner->revoked;
+            r->owner->revoked = r;
+            notify(r->owner);
+        }
+    }
+    int status;
+    if (!group->held || (!group->first && shared && group->held->shared)) {
+        request->announced = true;
+        request->next = group->held;
+        group->held = request;
+        status = 1;
+    } else if (available_only) {
+        free(request);
+        status = -1;
+    } else {
+        if (group->last) group->last->next = request;
+        else group->first = request;
+        group->last = request;
+        status = 0;
+    }
+    pthread_mutex_unlock(&gate);
+    JS_FreeCString(ctx, name);
+    return JS_NewInt32(ctx, status);
+}
+
+static bool drop_requests(LockRequest **first, LockRequest **last, int32_t id) {
+    LockRequest *prev = NULL;
+    bool removed = false;
+    for (LockRequest **slot = first; *slot;) {
+        LockRequest *r = *slot;
+        if (r->owner == local && (!id || r->id == id)) {
+            *slot = r->next;
+            if (last && *last == r) *last = prev;
+            free(r);
+            if (id) return true;
+            removed = true;
+        } else {
+            prev = r;
+            slot = &r->next;
+        }
+    }
+    return removed;
+}
+
+// id == 0 removes every request for a departing agent. AbortSignal can only
+// cancel a pending request. A concurrent grant wins if it acquired gate first.
+static int release_locks(int32_t id, bool pending_only) {
+    if (drop_requests(&local->revoked, NULL, id) && id) return -1;
+    for (ResourceLock **slot = &locks; *slot;) {
+        ResourceLock *group = *slot;
+        bool removed = drop_requests(&group->first, &group->last, id);
+        if (!pending_only && drop_requests(&group->held, NULL, id)) removed = true;
+        if (removed) {
+            bool removed_group = trim_locks(slot);
+            if (id) return 1;
+            if (removed_group) continue;
+        }
+        slot = &group->next;
+    }
+    return 0;
+}
+
+BIND(release_lock) {
+    int32_t id;
+    if (argc < 2 || JS_ToInt32(ctx, &id, argv[0]) < 0 || id <= 0)
+        return JS_ThrowTypeError(ctx, "Invalid lock request");
+    bool pending_only = JS_ToBool(ctx, argv[1]);
+    pthread_mutex_lock(&gate);
+    int result = release_locks(id, pending_only);
+    pthread_mutex_unlock(&gate);
+    return JS_NewInt32(ctx, result);
+}
+
+typedef struct LockInfo {
+    struct LockInfo *next;
+    uint32_t owner;
+    bool shared, pending;
+    size_t length;
+    char name[];
+} LockInfo;
+
+BIND(query_locks) {
+    // Snapshot before allocating JS objects so GC and VM hooks never run
+    // while the cross-thread mutex is held.
+    bool failed = false;
+    LockInfo *list = NULL, **end = &list;
+    pthread_mutex_lock(&gate);
+    for (ResourceLock *group = locks; group && !failed; group = group->next) {
+        for (int pending = 0; pending <= 1 && !failed; pending++) {
+            for (LockRequest *r = pending ? group->first : group->held; r; r = r->next) {
+                // Contention is process-wide. Node's query() only exposes
+                // requests belonging to this environment.
+                if (r->owner != local) continue;
+                LockInfo *info = malloc(sizeof(*info) + group->length);
+                if (!info) { failed = true; break; }
+                info->next = NULL;
+                info->owner = r->owner->id;
+                info->shared = r->shared;
+                info->pending = pending;
+                info->length = group->length;
+                memcpy(info->name, group->name, info->length);
+                *end = info;
+                end = &info->next;
+            }
+        }
+    }
+    pthread_mutex_unlock(&gate);
+    JSValue result = failed ? JS_ThrowOutOfMemory(ctx) : JS_NewArray(ctx);
+    uint32_t index = 0;
+    while (list) {
+        LockInfo *info = list;
+        list = info->next;
+        if (!JS_IsException(result)) {
+            JSValue name = JS_NewStringLen(ctx, info->name, info->length);
+            if (JS_IsException(name) ||
+                JS_DefinePropertyValueUint32(ctx, result, index++, name, JS_PROP_C_W_E) < 0 ||
+                JS_DefinePropertyValueUint32(ctx, result, index++, JS_NewBool(ctx, info->shared),
+                                             JS_PROP_C_W_E) < 0 ||
+                JS_DefinePropertyValueUint32(ctx, result, index++, JS_NewBool(ctx, info->pending),
+                                             JS_PROP_C_W_E) < 0 ||
+                JS_DefinePropertyValueUint32(ctx, result, index++, JS_NewUint32(ctx, info->owner),
+                                             JS_PROP_C_W_E) < 0) {
+                JS_FreeValue(ctx, result);
+                result = JS_EXCEPTION;
+            }
+        }
+        free(info);
+    }
+    return result;
+}
 
 BIND(listen_worker) {
     if (!JS_IsFunction(ctx, argv[0])) return JS_ThrowTypeError(ctx, "Expected worker callback");
@@ -636,7 +986,8 @@ BIND(post_to_thread) {
     packet->sender = local->id;
     packet->sequence = sequence;
     uint32_t *ids = NULL;
-    if (collect_ports(ctx, packet, argv[3], &ids) < 0) {
+    if (collect_files(ctx, packet, argv[4]) < 0 ||
+        collect_ports(ctx, packet, argv[3], &ids) < 0) {
         free_packet(packet);
         return JS_EXCEPTION;
     }
@@ -792,7 +1143,8 @@ BIND(send_port) {
     Packet *packet = serialize(ctx, argv[1]);
     if (!packet) return JS_EXCEPTION;
     uint32_t *ids = NULL;
-    if (collect_ports(ctx, packet, argv[2], &ids) < 0) {
+    if (collect_files(ctx, packet, argv[3]) < 0 ||
+        collect_ports(ctx, packet, argv[2], &ids) < 0) {
         free_packet(packet);
         return JS_EXCEPTION;
     }
@@ -904,7 +1256,8 @@ BIND(spawn_worker) {
     w->heap_limit = (size_t)limit;
     w->startup = serialize(ctx, argv[1]);
     uint32_t *ids = NULL;
-    if (!w->startup || collect_ports(ctx, w->startup, argv[2], &ids) < 0) goto fail;
+    if (!w->startup || collect_files(ctx, w->startup, argv[7]) < 0 ||
+        collect_ports(ctx, w->startup, argv[2], &ids) < 0) goto fail;
     w->parent = local;
     w->parent_end = channel();
     if (!w->parent_end) {
@@ -938,6 +1291,7 @@ BIND(spawn_worker) {
     int rc = uv_thread_create_ex(&w->thread, &options, run_worker, w);
     if (rc < 0) {
         release_environment(w->environment);
+        if (w->startup->file_count) nm_fs_rollback(ctx, w->startup);
         for (size_t i = 0; i < w->startup->port_count; i++) attach(w->startup->ports[i]);
         pthread_mutex_unlock(&gate);
         JS_Throw(ctx, nm_error(ctx, rc, "uv_thread_create_ex", NULL));
@@ -989,6 +1343,11 @@ BIND(poll_worker) {
     int status = 0;
     Worker *finished = NULL;
     pthread_mutex_lock(&gate);
+    status = lock_event();
+    if (status) {
+        kind = "lock";
+        goto ready;
+    }
     for (Worker *w = local->workers; w; w = w->next) {
         if (!w->online) continue;
         w->online = false;
@@ -1158,12 +1517,15 @@ int nm_install_worker(JSContext *ctx, JSValueConst host) {
     }
     struct { const char *name; JSCFunction *fn; int arity; } methods[] = {
         {"workerListen", listen_worker, 1}, {"workerChannel", make_channel, 0},
-        {"workerPort", change_port, 2}, {"workerSend", send_port, 3},
-        {"workerRead", read_port, 1}, {"workerSpawn", spawn_worker, 7},
+        {"workerPort", change_port, 2}, {"workerSend", send_port, 4},
+        {"workerRead", read_port, 1}, {"workerSpawn", spawn_worker, 8},
+        {"workerMoveFiles", move_files, 1},
         {"workerTerminate", terminate_worker, 1}, {"workerPoll", poll_worker, 0},
         {"workerSubscribe", subscribe, 1}, {"workerBroadcast", broadcast, 2},
-        {"workerPost", post_to_thread, 4}, {"workerAck", acknowledge_thread, 3},
+        {"workerPost", post_to_thread, 5}, {"workerAck", acknowledge_thread, 3},
         {"workerEnv", worker_environment, 3},
+        {"workerLock", request_lock, 5}, {"workerUnlock", release_lock, 2},
+        {"workerLockEvent", next_lock_event, 0}, {"workerLocks", query_locks, 0},
     };
     for (size_t i = 0; i < sizeof(methods)/sizeof(methods[0]); i++)
         if (nm_bind(ctx, host, methods[i].name, methods[i].fn, methods[i].arity) < 0) return -1;
@@ -1184,6 +1546,7 @@ void nm_shutdown_worker(JSContext *ctx) {
     }
     pthread_mutex_lock(&gate);
     local->closing = true;
+    release_locks(0, false);
     Agent **slot = &agents;
     while (*slot && *slot != local) slot = &(*slot)->next;
     if (*slot) *slot = local->next;

@@ -19,7 +19,7 @@ ENV = {"PATH": "", "LANG": "C.UTF-8", "TZ": "UTC", "NODE_DISABLE_COMPILE_CACHE":
 PIN = "v26.15.0"
 TIMEOUT = 7
 LOCAL = ("settings", "memory", "compat", "multiplex", "state", "file", "negotiation", "cancel", "headers",
-         "diagnostics", "extensions")
+         "diagnostics", "extensions", "pending", "window", "limits")
 APPS = ("hono", "fastify")
 
 
@@ -79,7 +79,7 @@ def exercise(server, client, name, modules):
         for source in HERE.glob("*.cjs"):
             shutil.copyfile(source, cwd / source.name)
         if name in LOCAL:
-            if name in ("negotiation", "extensions"):
+            if name in ("negotiation", "extensions", "pending"):
                 runpy.run_path(str(HERE.parent / "tls" / "fixtures.py"))["make_credentials"](cwd)
             return {name: run([server, name + ".cjs"], cwd)}
         app = name.removesuffix("-memory")
@@ -104,7 +104,7 @@ def classify(reference, candidate):
                 return "FAIL"
             marker = {"memory": "closed", "multiplex": "closed", "state": "closed", "file": "closed", "cancel": "closed",
                       "headers": "closed", "diagnostics": "closed", "extensions": "closed", "compat": "SERVER_DONE",
-                      "negotiation": "negotiated",
+                      "negotiation": "negotiated", "pending": "closed", "window": "closed", "limits": "closed",
                       "application": "APPLICATION_DONE",
                       "client": "CLIENT_DONE",
                       "server": "CLOSED"}.get(key)

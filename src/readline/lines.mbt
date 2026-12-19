@@ -161,4 +161,5 @@ pub fn install() -> Unit {
     following,
     position,
   )
+  install_keys()
 }

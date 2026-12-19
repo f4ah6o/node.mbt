@@ -57,6 +57,14 @@ extern "js" fn is_remove_event(name : Value) -> Bool =
   #| (name) => name === 'removeListener'
 
 ///|
+extern "js" fn watches_removal(emitter : Value) -> Bool =
+  #| emitter => !!emitter._events?.removeListener
+
+///|
+extern "js" fn reset_events(emitter : Value) -> Unit =
+  #| emitter => { emitter._events = Object.create(null); emitter._eventsCount = 0; }
+
+///|
 extern "js" fn is_error_event(name : Value) -> Bool =
   #| (name) => name === 'error'
 
@@ -130,6 +138,10 @@ fn event_remove(emitter : Value, name : Value, callback : Value) -> Unit {
 
 ///|
 fn remove_group(emitter : Value, name : Value) -> Unit {
+  if !watches_removal(emitter) {
+    event_replace(emitter, name, [])
+    return
+  }
   let list = event_list(emitter, name)
   let mut i = list.length()
   while i > 0 {
@@ -144,6 +156,10 @@ fn remove_all(emitter : Value, name : Value, every : Bool) -> Unit {
     remove_group(emitter, name)
     return
   }
+  if !watches_removal(emitter) {
+    reset_events(emitter)
+    return
+  }
   let keys = event_keys(emitter)
   for key in keys {
     if !is_remove_event(key) {
@@ -155,6 +171,8 @@ fn remove_all(emitter : Value, name : Value, every : Bool) -> Unit {
       remove_group(emitter, key)
     }
   }
+  // A removeListener callback may itself add new listeners while iterating.
+  reset_events(emitter)
 }
 
 ///|
@@ -199,4 +217,5 @@ pub fn install() -> Unit {
   bind_events(
     event_add, event_remove, remove_all, event_emit, event_list, event_keys,
   )
+  bind_disposal_stack(disposal_stack)
 }

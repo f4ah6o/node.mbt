@@ -14,11 +14,13 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 CASES = ("util", "args", "assert", "query", "url", "search", "fileurl", "legacy", "metadata",
-         "style", "system", "stack", "types", "runner", "mocks", "warnings", "run-events")
+         "style", "system", "stack", "types", "runner", "mocks", "warnings", "run-events", "pattern", "limits")
 VECTORS = ("urltestdata.json", "urltestdata-javascript-only.json", "setters_tests.json")
 OFFICIAL = (
     "test-util-format",
     "test-util-promisify",
+    "test-util-debounce",
+    "test-util-throttle",
     "test-util-inherits",
     "test-util-isDeepStrictEqual",
     "test-assert",
@@ -31,6 +33,8 @@ OFFICIAL = (
     "test-runner-get-test-context",
     "test-runner-mock-timers-date",
     "test-runner-mock-timers-scheduler",
+    "test-runner-mock-timers",
+    "test-runner-mocking",
     "test-runner-subtest-after-hook",
     "test-runner-test-filepath",
     "test-runner-test-fullname",
@@ -43,6 +47,9 @@ OFFICIAL = (
     "test-querystring-multichar-separator",
     "test-url-pathtofileurl",
     "test-url-urltooptions",
+    "test-urlpattern",
+    "test-urlpattern-invalidthis",
+    "test-urlpattern-types",
     "test-whatwg-url-custom-parsing",
     "test-whatwg-url-custom-searchparams",
     "test-util-isPartialDeepStrictEqual",
@@ -146,8 +153,9 @@ def main():
         directory = args.official.resolve() / "test" / "parallel"
         tests.extend(("official", directory / (name + ".js")) for name in OFFICIAL)
     if args.vectors:
-        fixtures = args.vectors.resolve() / "test" / "fixtures" / "wpt" / "url" / "resources"
-        tests.extend(("url-inputs", fixtures / name) for name in VECTORS)
+        fixtures = args.vectors.resolve() / "test" / "fixtures" / "wpt"
+        tests.extend(("url-inputs", fixtures / "url" / "resources" / name) for name in VECTORS)
+        tests.append(("url-inputs", fixtures / "urlpattern" / "resources" / "urlpatterntestdata.json"))
     results = []
     with tempfile.TemporaryDirectory(prefix="node-mbt-utilities-") as cwd:
         version = run(node, ["--version"], cwd)
@@ -162,7 +170,8 @@ def main():
             if not path.is_file():
                 record.update(status="NOT_RUN", reason="missing file")
             else:
-                argv = [HERE / "url-vectors.cjs", path] if kind == "url-inputs" else [path]
+                vector_driver = "pattern-vectors.cjs" if path.name == "urlpatterntestdata.json" else "url-vectors.cjs"
+                argv = [HERE / vector_driver, path] if kind == "url-inputs" else [path]
                 ref = run(node, argv, cwd)
                 result = run(runtime, argv, cwd)
                 record.update(reference=ref, runtime=result, status=classify(ref, result),

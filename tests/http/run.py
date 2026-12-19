@@ -24,7 +24,7 @@ PIN = "v26.15.0"
 HOST = "127.0.0.1"
 CASES = ("headers", "binary", "chunked", "expect", "bodyless", "head", "pipeline",
          "upgrade", "custom", "client", "metadata", "outgoing", "websocket", "url", "drain", "agent",
-         "diagnostics")
+         "diagnostics", "options", "signals")
 TIMEOUT = 8
 
 

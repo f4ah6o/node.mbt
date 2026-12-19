@@ -67,6 +67,32 @@ test "socket read pressure and one-shot close" {
 }
 
 ///|
+test "a constructor abort can close before a transport exists" {
+  let s = new_socket()
+  assert_true(socket_step(s, "destroy"))
+  assert_true(socket_step(s, "pending"))
+  assert_true(socket_step(s, "close"))
+  assert_true(socket_step(s, "initialize"))
+  assert_eq(ready_state(s, true, true), "open")
+  assert_true(socket_step(s, "start"))
+  assert_false(socket_step(s, "initialize"))
+  assert_true(socket_step(s, "destroy"))
+  assert_true(socket_step(s, "close"))
+}
+
+///|
+test "TCP traffic class and keepalive units" {
+  assert_true(valid_traffic_class(0.0))
+  assert_true(valid_traffic_class(255.0))
+  assert_false(valid_traffic_class(256.0))
+  assert_false(valid_traffic_class(-1.0))
+  assert_false(valid_traffic_class(2.25))
+  assert_eq(tcp_seconds(-1.0), 0)
+  assert_eq(tcp_seconds(999.0), 0)
+  assert_eq(tcp_seconds(5999.9), 5)
+}
+
+///|
 test "listen is limited to ephemeral loopback ports" {
   assert_true(can_listen("::1", 0))
   assert_true(can_listen("127.0.0.1", 0))

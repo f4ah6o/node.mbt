@@ -59,6 +59,11 @@ const h = require('node:v8').getHeapStatistics()
 console.log(h.total_heap_size >= h.used_heap_size, h.heap_size_limit >= 64*1024*1024,
   h.heap_size_limit < 256*1024*1024, h.total_available_size >= 0)
 """}, 0),
+    ("expose-gc", ["--expose-gc", "collector.js"], {"collector.js": """
+const a = {}; a.loop = a
+console.log(typeof gc, gc(), gc.length)
+gc({execution:'async'}).then(()=>console.log(a === a.loop))
+"""}, 0),
     ("test-cjs", ["--test", "a.test.cjs"], {"a.test.cjs":SUITE}, 0),
     ("test-esm", ["--test", "sub/test/shared.mjs"], DISCOVER, 0),
     ("test-discovery", ["--test"], DISCOVER, 0),

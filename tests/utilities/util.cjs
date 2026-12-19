@@ -19,6 +19,8 @@ print(util.formatWithOptions({ numericSeparator: true }, '%d %s %f %i', 12345n, 
 print(util.format('%s', { [Symbol.toPrimitive]: hint => 'hint:' + hint }));
 print(util.inspect({ c: 3, a: 2, b: 1 }, { sorted: true }));
 print(util.inspect({ [util.inspect.custom]: () => 'custom' }));
+const custom = { [util.inspect.custom]: () => 'Thing {\n  x: 1\n}' };
+print(util.inspect([custom]), util.inspect({ x: { a: custom } }));
 print(util.inspect(new Map([[1, new Set([2, 3])]])));
 print(util.inspect([1, , 3]), util.inspect(Object.create(null)));
 print(util.stripVTControlCharacters('\x1b[31mtest\x1b[39m'),
@@ -54,3 +56,8 @@ for (const value of [
   Object.create(null), Object.assign(Object.create(null), { a: 1 }),
   {}, [], [,,], new Set(), new Map(), new Uint8Array(), new Uint8Array([1])
 ]) print(util.inspect(value, { depth: -1 }));
+
+for (const [left, right] of [
+  ['ABCABBA', 'CBABAC'], ['abca', 'acba'], ['abab', 'baba'], ['😀', '🙂'],
+  [['first', 'last'], ['first', 'new', 'last']], [['1'], ['1']], ['same', 'same']
+]) print(util.diff(left, right));

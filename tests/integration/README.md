@@ -59,12 +59,13 @@ DSH の実アプリを使わない場合は `fetch.py` の `--dsh` を省略で�
 | `stage` | emoon のマニフェストを作り、thin archive を通常の静的ライブラリに展開する |
 | `embed` | 実際の libnode で C++ のスモークプログラムと emoon 本体をリンクする |
 | `test` | 3 本の実行ファイルの組み込みソース、呼び出し、公式テスト、IPC、emoon の実エントリーポイントを確認する |
+| `loader` | 依存のない CJS と ESM、最小の `app.exit` と例外で、エントリー実行前の失敗を切り分ける |
 
 途中から片側のテストを再実行する場合の例を示す。
 
 ```sh
 python3 tests/integration/nodecute.py --work "$work" --node "$NODE26" \
-  --variant replacement --step test --output "$work/retest"
+  --variant replacement --step test --step loader --output "$work/retest"
 python3 tests/integration/loopback.py --work "$work" --node "$NODE26" \
   --out "$work/local" --headless
 ```
@@ -80,9 +81,18 @@ python3 tests/integration/loopback.py --work "$work" --node "$NODE26" \
 - `probe.cjs` は `process.binding('natives').path` の SHA-256 と V8 の実際の
   `path.resolve` 呼び出しスタックを別々に確認する。置換版では生成した MoonBit の
   `resolve` フレームが必要。スタックを採取した後は直ちに元の `process.cwd` を戻す。
+  emoon の `native/libnode_shim/src/emoon_node_shim.cpp` には
+  `libnode:24.22.3` という表示が固定されている。実行時のバージョン確認には
+  同じバイナリの Node モードで取得した `process.version` と `process.versions.v8` を使う。
 - `ELECTRON_RUN_AS_NODE=1` と通常の `--app-dir` は別の経路。
   `emoon-app/` は後者で内蔵の electron モジュール、相対 ESM、createRequire、
   POSIX と Win32 のパス処理を試す。GUI を使うテストはここには含めない。
+- `--step loader` の `*.loader.json` に最小のソースと実行マーカーの有無を記録する。
+  `--app-dir` では、emoon の `cmd/emoon/main_loader_dir.mbt` がファイル URL を
+  動的に import する。v26.15.0 の `lib/internal/modules/esm/utils.js` にある
+  `importModuleDynamicallyForEmbedder` は組み込みモジュールのみを扱うため、
+  この経路はファイルの実行前に `ERR_UNKNOWN_BUILTIN_MODULE` で止まる。
+  終了コードが同じ 1 でも、マーカーがなければ `app.exit(7)` や例外の成功と数えない。
 - VM 試験は、同じ emoon の既存テストをまず公式 Node.js で実行する。
   比較時点の `main_loader_ipc` と `main_loader_authority` では組み込み
   ローダーが electron ファクトリの `node:child_process` を拒否する。
@@ -121,6 +131,10 @@ python3 tests/integration/dsh.py --work "$work" --node "$NODE26" \
 QuickJS 版で未対応の `.node` に到達する。設定出力の成否とは分けて記録する。
 `dsh-addon.json` にアドオンのビルド形式、動的依存、DSH が要求する内部モジュールの
 ソース行を保存する。バイナリ中のシンボル名だけでは実行時に使われたかは判定できない。
+`*.dsh-exports.json` は各実行ファイルが直接公開する Node-API 名と、
+アドオンの動的な未定義シンボルの一致数を記録する。共有ライブラリは集計対象外。
+上流の本体は `cmd/emoon/moon.pkg` で `-rdynamic` が指定されており、
+CMake のスモークプログラムとは公開されるシンボルが異なる。
 
 Desktop ホストの試験は対照、nodecute、emoon で
 `apps/desktop-host/lib/index.js` の実プロセスを起動し、

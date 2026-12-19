@@ -102,6 +102,9 @@ def cases(semver, modules):
         entry = server + ".cjs"
         yield Case(server, "tcp", (entry,), files=(entry, *shared), server=server)
     yield Case("ws", "client-tcp", ("ws.cjs",), files=("ws.cjs",), server="ws-client")
+    for mode in ("reuse", "reset"):
+        yield Case("ws", "client-deflate-" + mode, ("ws-deflate-server.cjs", mode),
+                   files=("ws-deflate-server.cjs", "ws-deflate-flow.mjs"), server="ws-" + mode)
 
     yield Case("hono", "fetch", ("hono-fetch.mjs",), files=("hono-fetch.mjs", "hono-app.mjs"))
     yield Case("hono", "wire", ("hono-wire.mjs",),
@@ -185,11 +188,12 @@ def cases(semver, modules):
     yield Case("socketio", "client-load", ("load.cjs", "socket.io-client"), files=("load.cjs",))
     yield Case("socketio", "polling-wire", ("socket-memory.cjs",),
                files=("socket-memory.cjs", "duplex.cjs"))
-    for transport in ("websocket", "polling"):
+    for transport in ("websocket", "polling", "upgrade", "denied"):
         for endpoint in ("server", "client"):
             channel = endpoint + "-" + transport
+            client = "socket-denied.cjs" if transport == "denied" else "socket-client.cjs"
             yield Case("socketio", channel, ("socket-server.cjs",),
-                       files=("socket-server.cjs", "socket-client.cjs"), server=channel)
+                       files=("socket-server.cjs", client), server=channel)
 
 
 def fixture(name):
@@ -294,12 +298,16 @@ def run_server(cmd, cwd, timeout, name, client_runtime):
                 if name in ("ws", "ws-client"):
                     entry = "ws-flow.mjs" if name == "ws-client" else "ws-client.mjs"
                     client = [client_runtime, FIXTURES / entry, str(port)]
+                elif name.startswith("ws-"):
+                    client = [client_runtime, "ws-deflate-flow.mjs", str(port)]
+                elif name.endswith("-denied"):
+                    client = [client_runtime, "socket-denied.cjs", str(port)]
                 else:
                     client = [client_runtime, "socket-client.cjs", str(port), name.split("-")[1]]
                 effects["client"] = run(client, cwd, timeout)
                 if effects["client"]["exit"] != 0:
                     proc.terminate()
-                elif name not in ("ws", "ws-client"):
+                elif not name.startswith("ws"):
                     effects["requests"] = http_exchange(port, timeout, stop_only=True)
         out, err = proc.communicate(timeout=timeout)
     except (TimeoutError, subprocess.TimeoutExpired, OSError, http.client.HTTPException) as exc:
@@ -323,7 +331,7 @@ def execute(case, runtime, opts):
         if case.group != "semver":
             (cwd / "node_modules").symlink_to(opts.modules, target_is_directory=True)
         command = [runtime, *case.args]
-        if case.server == "ws-client" or case.server.startswith("client-"):
+        if case.server.startswith(("ws-", "client-")):
             return run_server([opts.node, *case.args], cwd, timeout, case.server, runtime)
         if case.server:
             return run_server(command, cwd, timeout, case.server, opts.node)
@@ -420,6 +428,13 @@ def reference_failure(case, r):
         client = r.get("client", {})
         if client.get("exit") != 0 or not client.get("stdout", "").endswith("closed 1000 done true\n"):
             return "client framing or close exchange incomplete"
+    if case.server in ("ws-reset", "ws-reuse"):
+        client = r.get("client", {})
+        reset = "true" if case.server == "ws-reset" else "false"
+        expected = (f"extension true {reset}\ntext 4096\nbytes 8192\nbytes 8192\n"
+                    "text 8\nclosed 1000 done true\n")
+        if client.get("exit") != 0 or client.get("stdout") != expected:
+            return "compressed fragments, ping, context mode or close exchange incomplete"
     if case.group == "socketio" and case.name == "polling-wire":
         rows = [json.loads(line) for line in r["stdout"].splitlines()]
         expected = [[200, ["websocket"], 25000, 20000], [[200, "ok"], 200],
@@ -428,7 +443,12 @@ def reference_failure(case, r):
             return "Socket.IO polling setup, acknowledgement or invalid session check failed"
     if case.group == "socketio" and case.server:
         client = r.get("client", {})
-        expected = [case.server.split("-")[1], [True, True], {"size": 4}, ["日本語", 2, 1, 0, 255]]
+        mode = case.server.split("-")[1]
+        if mode == "upgrade":
+            mode = [["polling", "websocket"], ["polling", "websocket"]]
+        expected = [mode, [True, True], {"size": 4}, ["日本語", 2, 1, 0, 255]]
+        if mode == "denied":
+            expected = ["role unavailable", {"role": "visitor"}, False]
         payload = json.dumps(expected, ensure_ascii=False, separators=(",", ":")) + "\n"
         if client.get("exit") != 0 or client.get("stdout") != payload:
             return "Socket.IO transport, binary delivery or acknowledgement incomplete"
@@ -488,9 +508,13 @@ def main():
     parser.add_argument("--semver", type=Path, help="Node's deps/npm/node_modules/semver")
     parser.add_argument("--modules", type=Path, default=HERE / "node_modules")
     parser.add_argument("--reference-only", action="store_true")
+    parser.add_argument("--as-node", action="store_true",
+                        help="run a separate Electron-compatible candidate in Node mode")
     parser.add_argument("--timeout", type=float, default=12)
     parser.add_argument("--out", "--output", type=Path, help="write complete JSON evidence")
     opts = parser.parse_args()
+    if opts.as_node:
+        ENV["ELECTRON_RUN_AS_NODE"] = "1"
     groups = opts.groups or GROUPS
     if set(groups) - set(GROUPS):
         parser.error("unknown group, choose from " + ", ".join(GROUPS))
@@ -524,7 +548,8 @@ def main():
         packages[name] = installed
     if "semver" in groups:
         packages["semver"] = "7.8.6"
-    report = {"mode": "reference-only" if opts.reference_only else "native",
+    mode = "run-as-node" if opts.as_node else "native"
+    report = {"mode": "reference-only" if opts.reference_only else mode,
               "reference": {"version": NODE, "commit": COMMIT, "sha256": sha256(opts.node)},
               "runtime_sha256": sha256(opts.runtime) if opts.runtime.is_file() else None,
               "packages": packages, "package_lock_sha256": sha256(HERE / "package-lock.json"),
@@ -542,7 +567,7 @@ def main():
                  "reference_status": "FAIL" if problem else "PASS", "reference_reason": problem,
                  "input": {"stdin": case.stdin, "files": {n: emitted_text(fixture(n)) for n in case.files}},
                  "reference": reference, "candidate": candidate}
-        if case.group == "ws" and case.server:
+        if case.server in ("ws", "ws-client"):
             filename = "ws-flow.mjs" if case.server == "ws-client" else "ws-client.mjs"
             entry["input"]["files"][filename] = emitted_text(fixture(filename))
         report["tests"].append(entry)

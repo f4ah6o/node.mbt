@@ -4,6 +4,7 @@ fn main {
   @stream.install()
   @path.install()
   install_platform()
+  install_intl()
   install_child()
   install_cli()
   install_crypto()

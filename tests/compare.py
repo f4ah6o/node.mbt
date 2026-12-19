@@ -424,6 +424,17 @@ try {vm.runInNewContext('throw new RangeError("hi")')} catch(e){console.log(e.na
 }
 
 
+CASES["platform"] = {
+    "report": {"run.cjs": r"""
+process.report.excludeEnv=true
+process.report.excludeNetwork=true
+const {header, sharedObjects,environmentVariables,resourceUsage}=process.report.getReport()
+console.log(header.processId===process.pid, header.nodejsVersion===process.version, header.wordSize,
+            header.arch,header.platform,!!header.glibcVersionRuntime,!!header.glibcVersionCompiler)
+console.log(header.networkInterfaces===undefined,environmentVariables===undefined,
+            Array.isArray(sharedObjects),sharedObjects.some(s=>/libc\.so/.test(s)),resourceUsage.rss>0)
+"""}
+}
 CASES["ipc"] = {
     "fork": {"run.cjs": """
 const {fork} = require('node:child_process')
@@ -511,6 +522,85 @@ CASES["ipc"]["child-disconnect"] = {
   "run.cjs": CASES["ipc"]["fork"]["run.cjs"].replace("if (msg.done) child.disconnect()", ""),
   "sub.cjs": CASES["ipc"]["fork"]["sub.cjs"].replace("process.send({done:true})",
                                                    "process.send({done:true},()=>process.disconnect())")
+}
+
+
+CASES["intl"] = {
+    "canonical": {"run.cjs": """
+console.log(Intl.getCanonicalLocales(['en-us','iw','ja-jp','en-US']).join())
+console.log(Intl.NumberFormat.supportedLocalesOf(['en','xx','de','ja']).join())
+for(const tag of ['EN_us','invalid@x','','a','xx-x']) {
+  try {console.log(new Intl.Locale(tag).toString())} catch (e){console.log(e.name)}
+}
+const loc=new Intl.Locale('ja-jp')
+console.log(loc.language,loc.region,loc.baseName,loc.maximize().toString(),loc.minimize().toString())
+console.log('i'.toLocaleUpperCase('tr'), 'I'.toLocaleLowerCase('tr'))
+"""},
+    "decimal": {"run.cjs": """
+for (const [locale,opts] of [['en-US',{}],['fr-FR',{maximumFractionDigits:2}],['de-DE',{useGrouping:false}],
+  ['en',{minimumIntegerDigits:3,signDisplay:'always'}],['ja-JP',{style:'percent'}],
+  ['en',{maximumSignificantDigits:3}],['de',{minimumFractionDigits:1,roundingMode:'halfEven'}]]) {
+  const f=Intl.NumberFormat(locale,opts)
+  console.log([1000.125,1.5,0,-0,-9.999,0.005,NaN,Infinity].map(f.format).join('|'))
+}
+console.log((1234567890123456789012345n).toLocaleString('de'))
+console.log(JSON.stringify(Intl.NumberFormat('en-US').resolvedOptions()))
+"""},
+    "currency": {"run.cjs": """
+for(const currency of ['USD','JPY','EUR','KWD']){
+ const f=new Intl.NumberFormat('en-US',{style:'currency',currency})
+ console.log(currency,f.format(1234.5678),JSON.stringify(f.formatToParts(-1234.56)))
+}
+console.log(new Intl.NumberFormat('ja-JP',{currency:'JPY',style:'currency'}).format(2323))
+console.log(new Intl.NumberFormat('en',{style:'unit',unit:'kilometer-per-hour',unitDisplay:'long'}).format(85))
+console.log(new Intl.NumberFormat('en',{notation:'compact'}).format(11000))
+"""},
+    "calendar": {"run.cjs": """
+const dec=new Date('2020-12-31T16:30:01.001Z')
+console.log(dec.toLocaleString(),new Date(0).toLocaleString(),new Date(NaN).toLocaleDateString('en'))
+for (const tag of ['en-US','ja-JP','de-DE']) {
+ const f=new Intl.DateTimeFormat(tag,{timeZone:'Asia/Tokyo',year:'numeric',month:'long',day:'numeric'})
+ console.log(f.format(dec),JSON.stringify(f.formatToParts(dec)))
+ console.log(dec.toLocaleDateString(tag,{timeZone:'UTC'}),dec.toLocaleTimeString(tag,{timeZone:'UTC'}))
+ console.log(Intl.DateTimeFormat(tag,{dateStyle:'short',timeZone:'UTC'}).format(dec))
+}
+const opts={timeZone:'America/New_York',hourCycle:'h23',hour:'2-digit',minute:'2-digit'}
+console.log(Intl.DateTimeFormat('en-US',opts).format(new Date(0)))
+console.log(JSON.stringify(Intl.DateTimeFormat('en-US',{timeZone:'UTC'}).resolvedOptions()))
+"""},
+    "collator": {"run.cjs": """
+const f=new Intl.Collator('en',{numeric:true,sensitivity:'base'})
+console.log(['a12','A1','a2','b'].sort(f.compare).join(),f.compare('a','á'))
+console.log('ä'.localeCompare('z','sv'),'ö'.localeCompare('z','de'))
+console.log(JSON.stringify(new Intl.Collator('de').resolvedOptions()))
+for(const tag of ['en','ja','ar','fr']) {
+ const p=new Intl.PluralRules(tag)
+ console.log(tag,[0,1,2,3,4,11,22,45].map(n=>p.select(n)).join(),p.resolvedOptions().pluralCategories.join())
+}
+"""},
+    "segments": {"run.cjs": """
+for (const [tag,mode,text] of [['ja','grapheme','a👨‍👩‍👧‍👦が!'],['en','word','One 42.5!'],['en','sentence','Go now. Right?']]) {
+ const segments = new Intl.Segmenter(tag,{granularity:mode}).segment(text)
+ console.log(JSON.stringify([...segments].map(s=>[s.index,s.segment,s.isWordLike])))
+ console.log(segments.containing(2)?.segment,segments.containing(-1))
+}
+"""},
+    "relative": {"run.cjs": """
+for (const tag of ['en','ja','de']) {
+ const f=new Intl.RelativeTimeFormat(tag,{numeric:'auto'})
+ console.log(f.format(-1,'days'), f.format(5,'hour'),JSON.stringify(f.formatToParts(-42,'days')))
+ const list=new Intl.ListFormat(tag,{type:'disjunction'})
+ console.log(list.format(['a','b','c']),JSON.stringify(list.formatToParts(['a','b'])))
+}
+"""},
+    "errors": {"run.cjs": """
+for (const f of [()=>Intl.NumberFormat('en',{style:'currency'}),()=>Intl.NumberFormat('en',{maximumFractionDigits:-1}),
+ ()=>Intl.DateTimeFormat('en',{timeZone:'No/Such'}),()=>Intl.DateTimeFormat('en').format(NaN),
+ ()=>new Intl.ListFormat('en').format(['a',3]),()=>new Intl.Segmenter('en',{granularity:'page'}),
+ ()=>new Intl.RelativeTimeFormat('en').format(1,'yearly')]) {
+  try { console.log(f()) } catch(e) { console.log(e.name) }
+}
+"""},
 }
 
 

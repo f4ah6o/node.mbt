@@ -32,6 +32,11 @@ CASES = {
     "unref": ["unref.cjs"],
     "restart": ["restart.cjs"],
     "reconnect": ["reconnect.cjs"],
+    "abort": ["abort.cjs"],
+    "limits": ["limits.cjs"],
+    "options": ["options.cjs"],
+    "options-v4": ["options.cjs", "127.0.0.1"],
+    "options-v6": ["options.cjs", "::1"],
     "onread": ["onread.cjs"],
     "drain": ["drain.cjs"],
     "refused": ["refused.cjs"],
@@ -52,7 +57,8 @@ OFFICIAL = (
     "test-net-access-byteswritten", "test-net-end-without-connect", "test-net-negative-zero",
     "test-net-timeout-no-handle", "test-dns-promises-exists", "test-dgram-abort-closed",
     "test-dgram-close-signal", "test-dgram-ref", "test-tls-socket-allow-half-open-option",
-    "test-tls-wrap-event-emmiter",
+    "test-tls-wrap-event-emmiter", "test-dns-negative-zero", "test-dns-resolvens-typeerror",
+    "test-dgram-send-invalid-msg-type", "test-net-write-arguments", "test-tls-basic-validations",
 )
 
 

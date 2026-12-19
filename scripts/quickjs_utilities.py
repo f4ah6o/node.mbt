@@ -84,6 +84,13 @@ def adapt_utilities(source: str) -> str:
             """    if (p->class_id == JS_CLASS_OBJECT && p->u.nm_instance.name != JS_ATOM_NULL)
         JS_FreeAtomRT(rt, p->u.nm_instance.name);
     finalizer = rt->class_array[p->class_id].finalizer;""")
+    # Private access still uses QuickJS's brand checks. Only distinguish a
+    # failed read from a failed write in the resulting TypeError diagnostic.
+    replace("private class field '%s' does not exist",
+            "Cannot read private member %s from an object whose class did not declare it")
+    replace("        JS_ThrowTypeErrorPrivateNotFound(ctx, prop);\n    fail:",
+            """        JS_ThrowTypeErrorAtom(ctx, "Cannot write private member %s to an object whose class did not declare it", prop);
+    fail:""")
     # QuickJS keeps function source, but normally drops script and eval
     # source. Retain small scripts for the lifetime of their own bytecode
     # so assert.ok can identify a call without reopening a guest path.

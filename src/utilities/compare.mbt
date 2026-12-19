@@ -66,8 +66,8 @@ extern "js" fn as_list(a : JSValue) -> FixedArray[JSValue] =
   #| a => a
 
 ///|
-extern "js" fn has_index(a : JSValue, i : Int32) -> Bool =
-  #| (a, i) => Object.prototype.hasOwnProperty.call(a, i)
+extern "js" fn array_indices(a : JSValue) -> FixedArray[JSValue] =
+  #| a => Object.getOwnPropertyNames(a).filter(k => (k >>> 0) < 4294967295 && String(k >>> 0) === k)
 
 ///|
 extern "js" fn map_entries(a : JSValue) -> FixedArray[FixedArray[JSValue]] =
@@ -175,6 +175,21 @@ fn Comparison::compare(
       }
       skip_indices = true
     }
+    "Float16Array" | "Float32Array" | "Float64Array" if !self.strict => {
+      // Loose floating-point comparisons use numeric equality (including
+      // +0 == -0 and NaN != NaN), not equality of the stored bit patterns.
+      let left = as_list(actual)
+      let right = as_list(expected)
+      if left.length() != right.length() {
+        return false
+      }
+      for i = 0; i < left.length(); i = i + 1 {
+        if !loose(left[i], right[i]) {
+          return false
+        }
+      }
+      skip_indices = true
+    }
     _ if kind == "ArrayBuffer" ||
       kind == "SharedArrayBuffer" ||
       is_buffer_view(actual) => {
@@ -209,18 +224,26 @@ fn Comparison::compare_array(
   actual : JSValue,
   expected : JSValue,
 ) -> Bool {
-  let left = as_list(actual)
-  let right = as_list(expected)
+  let left_size = as_list(actual).length()
+  let right_size = as_list(expected).length()
+  if left_size < right_size || (!self.partial && left_size != right_size) {
+    return false
+  }
+  // Sparse arrays may have billions of holes. Their own indices are already
+  // enumerated in numeric order. Match present elements as a subsequence in
+  // partial mode and require exact index identity otherwise.
+  let left = array_indices(actual)
+  let right = array_indices(expected)
   if left.length() < right.length() ||
     (!self.partial && left.length() != right.length()) {
     return false
   }
   let mut index = 0
-  for i = 0; i < right.length(); i = i + 1 {
-    let exists = has_index(expected, i)
+  for key in right {
+    let item = value_for(expected, key)
     while index < left.length() {
-      if has_index(actual, index) == exists &&
-        (!exists || self.compare(left[index], right[i])) {
+      if (self.partial || same(left[index], key)) &&
+        self.compare(value_for(actual, left[index]), item) {
         break
       }
       if !self.partial {

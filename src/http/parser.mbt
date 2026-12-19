@@ -141,8 +141,9 @@ fn Parser::finish_headers(self : Parser) -> Unit raise ParseFailure {
   let h = self.head
   self.phase = self.framing()
   let request = self.response_to.is_empty()
-  let connect = h.verb == "CONNECT" ||
-    (self.response_to == "CONNECT" && h.status is (200..<=299))
+  // ClientRequest hands every CONNECT response to the 'connect' handler,
+  // including refusals. The handler sees the status and any bytes already read.
+  let connect = h.verb == "CONNECT" || self.response_to == "CONNECT"
   let upgrade = connect ||
     (h.has_upgrade && h.connection_upgrade && (request || h.status == 101))
   let keep = !h.close &&

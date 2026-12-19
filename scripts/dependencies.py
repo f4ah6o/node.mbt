@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tarfile
+import tempfile
 import zipfile
 
 deps = Path(".deps")
@@ -13,13 +14,22 @@ deps.mkdir(exist_ok=True)
 def acquire(filename, url, sha):
     path = deps / filename
     if not path.exists():
-        subprocess.run(["curl", "-fLSs", "--proto", "=https", "--retry", "2",
-                        url, "-o", str(path) + ".part"], check=True)
-        Path(str(path) + ".part").replace(path)
-    if hashlib.sha256(path.read_bytes()).hexdigest() != sha:
-        raise SystemExit(f"SHA-256 mismatch for {path}")
+        with tempfile.TemporaryDirectory(dir=deps) as work:
+            temp = Path(work) / filename
+            subprocess.run(["curl", "-q", "-fLSs", "--proto", "=https", "--retry", "2",
+                            url, "-o", str(temp)], check=True)
+            verify(temp, sha)
+            temp.replace(path)
+    else:
+        verify(path, sha)
     print(f"{sha}  {path}")
     return path
+
+
+def verify(path, sha):
+    with path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != sha:
+            raise SystemExit(f"SHA-256 mismatch for {path}")
 
 
 if sys.argv[1:] == ["--upstream"]:

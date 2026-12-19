@@ -34,6 +34,8 @@ function created() {
 const cases = {
   agent: require("./agent.cjs"),
   diagnostics: require('./diagnostics.cjs'),
+  options: require('./options.cjs'),
+  signals: require('./signals.cjs'),
   async drain() {
     for (const [asyncWrite, highWaterMark] of [[false, 65536], [true, 65536], [true, 131072]]) {
       const sent = [];
@@ -246,13 +248,38 @@ const cases = {
     const s = http.createServer();
     for (const kind of ['upgrade', 'connect']) {
       s.once(kind, (req, socket, head) => {
-        record(kind, req.method, req.url, req.upgrade, head.toString('hex'));
+        record(kind, req.method, req.url, req.upgrade, req.complete, head.toString('hex'));
         socket.end(Buffer.concat([Buffer.from('echo:'), head]));
       });
       const msg = kind === 'upgrade' ?
         'GET /switch HTTP/1.1\r\nHost: local\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n' :
         'CONNECT local:1234 HTTP/1.1\r\nHost: local\r\n\r\n';
       await send(s, [msg + 'first']);
+    }
+    for (const [method, wire] of [
+      ['GET', 'HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\nxyz'],
+      ['CONNECT', 'HTTP/1.1 200 OK\r\n\r\nabc'],
+      ['CONNECT', 'HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 3\r\n\r\nabc'],
+    ]) {
+      const socket = new Duplex({
+        read() {},
+        write(bytes, encoding, done) { done(); },
+      });
+      socket.setNoDelay = socket.setKeepAlive = socket.setTimeout = () => socket;
+      await new Promise((resolve, reject) => {
+        const req = http.request({ host: '127.0.0.1', method, createConnection: () => socket });
+        for (const name of ['connect', 'upgrade']) {
+          req.on(name, (res, connection, head) => {
+            record(name, res.statusCode, res.upgrade, res.complete, res.req === req,
+              connection === socket, req.upgradeOrConnect, head.toString('hex'));
+            connection.destroy();
+          });
+        }
+        req.on('error', reject);
+        req.on('close', resolve);
+        req.on('finish', () => socket.push(Buffer.from(wire, 'latin1')));
+        req.end();
+      });
     }
   },
   async custom() {

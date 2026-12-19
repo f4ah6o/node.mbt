@@ -222,3 +222,21 @@ test "close waits for all pending requests and authorizes one release" {
   assert_false(handle.close())
   assert_eq(handle.release(), -1)
 }
+
+///|
+test "file handle transfer requires exclusive idle ownership" {
+  let handle = Handle::new(0)
+  assert_eq(handle.transfer_status(), "ready")
+  handle.stream(true)
+  assert_eq(handle.transfer_status(), "busy")
+  handle.stream(false)
+  assert_eq(handle.begin(), 0)
+  assert_eq(handle.transfer_status(), "busy")
+  assert_false(handle.finish())
+  assert_eq(handle.transfer_status(), "ready")
+  handle.phase = Transferred
+  assert_eq(handle.number(), -1)
+  assert_eq(handle.begin(), -1)
+  assert_eq(handle.release(), -1)
+  assert_eq(handle.transfer_status(), "transferred")
+}

@@ -91,13 +91,10 @@ static JSValue decode(JSContext *ctx, JSValueConst self, int argc, JSValueConst 
     return wrap_cert(ctx, cert);
 }
 
-JSValue nm_certificate_chain(JSContext *ctx, SSL *ssl, int local, int verified) {
+static JSValue wrap_chain(JSContext *ctx, X509 *leaf, const STACK_OF(X509) *chain) {
     JSValue out = JS_NewArray(ctx);
-    STACK_OF(X509) *chain = local ? NULL :
-        verified ? SSL_get0_verified_chain(ssl) : SSL_get_peer_cert_chain(ssl);
     int count = chain ? sk_X509_num(chain) : 0;
-    X509 *leaf = local ? SSL_get_certificate(ssl) : SSL_get0_peer_certificate(ssl);
-    if (!leaf) return out;
+    if (JS_IsException(out) || !leaf) return out;
     // SSL_get_peer_cert_chain omits the leaf on server-side connections.
     int skip = count > 0 && X509_cmp(leaf, sk_X509_value(chain, 0)) == 0;
     for (int i = 0; i < count + 1 - skip; i++) {
@@ -113,6 +110,17 @@ JSValue nm_certificate_chain(JSContext *ctx, SSL *ssl, int local, int verified) 
         }
     }
     return out;
+}
+
+JSValue nm_certificate_chain(JSContext *ctx, SSL *ssl, int local, int verified) {
+    STACK_OF(X509) *chain = local ? NULL :
+        verified ? SSL_get0_verified_chain(ssl) : SSL_get_peer_cert_chain(ssl);
+    X509 *leaf = local ? SSL_get_certificate(ssl) : SSL_get0_peer_certificate(ssl);
+    return wrap_chain(ctx, leaf, chain);
+}
+
+JSValue nm_rejected_chain(JSContext *ctx, const STACK_OF(X509) *chain) {
+    return wrap_chain(ctx, sk_X509_value(chain, 0), chain);
 }
 
 static JSValue certificate_name(JSContext *ctx, X509_NAME *name) {

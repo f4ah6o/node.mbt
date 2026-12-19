@@ -31,13 +31,13 @@ fn parse_mask(mask : String) -> Int {
 fn terminal_colors(force : String, disabled : Bool, term : String, color_term : String) -> Int {
   if force != "unset" {
     return match force {
-      "0" | "false" => 1
+      "" | "1" | "true" => 4
       "2" => 8
       "3" => 24
-      _ => 4
+      _ => 1
     }
   }
-  if disabled || (term == "dumb" && color_term == "") {
+  if disabled || term == "dumb" {
     return 1
   }
   if color_term == "truecolor" || color_term == "24bit" {

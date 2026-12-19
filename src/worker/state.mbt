@@ -31,15 +31,23 @@ extern "js" fn expose(
   receive : (String, Int32, Value, Value) -> Unit,
   request : ((Int32) -> Unit) -> Int32,
   acknowledge : (Int32, Int32) -> Unit,
+  flags : (
+    FixedArray[String],
+    Bool,
+    (String) -> Unit,
+    (String) -> Unit,
+    (String) -> Unit,
+  ) -> Unit,
 ) -> Unit =
-  #| (open, changeRef, hasRef, start, listening, release, receive, request, acknowledge) => {
+  #| (open, changeRef, hasRef, start, listening, release, receive, request, acknowledge, flags) => {
   #|   globalThis.__nodeMbt.workerCore = {
-  #|     open, changeRef, hasRef, start, listening, release, receive, request, acknowledge
+  #|     open, changeRef, hasRef, start, listening, release, receive, request, acknowledge, flags
   #|   };
   #| }
 
 ///|
 pub fn install() -> Unit {
+  install_locks()
   let entries : Map[Int32, Entry] = Map([])
   let control = host_control()
   let inbox = inbox_id()
@@ -122,5 +130,6 @@ pub fn install() -> Unit {
         callback(status)
       }
     },
+    worker_flags,
   )
 }

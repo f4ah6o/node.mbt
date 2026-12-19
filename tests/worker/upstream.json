@@ -41,6 +41,23 @@
     "parallel/test-worker-onmessage-not-a-function.js": "9a341acd127f5bd0a02e1f4205154a472396d603fa2ac18bcf7896536efa4c23",
     "parallel/test-worker-message-port-message-port-transferring.js": "6dbbf88c41ca26fafc855219216b8f4c91154b1fb00bf8a76dce457fe7d06d5c",
     "parallel/test-worker-workerdata-messageport.js": "ddc503436e863d4701d06c1d6a7277e41f54ad8c4a965a7ff2c7f9e4654ab877",
-    "parallel/test-worker-messageerror-listener-cleanup.js": "53394f7bd32ccdfd9f4c89de55885c289967a5c6a2ddb9f364b26ab60ae6d2f4"
+    "parallel/test-worker-messageerror-listener-cleanup.js": "53394f7bd32ccdfd9f4c89de55885c289967a5c6a2ddb9f364b26ab60ae6d2f4",
+    "parallel/test-worker-message-port-arraybuffer.js": "adfbc3f393ecc7d2df900bab7cfdb31e5d73c69b6585620ecfb6abd7d010327f",
+    "parallel/test-diagnostics-channel-web-locks.js": "3515acb296cb948d4c8141dc541b76f214db62b931b315f655bae91ab628c7d0",
+    "parallel/test-web-locks-query.js": "d8a00d8ea5c5d0b4d53c1ac2242b31a7889dc6ac7ab02fbd31e8d9b3116aaa73",
+    "parallel/test-web-locks.js": "9ca7189b7c94f34a69687c1dc3a1034ab684de2652f4448b06db7cf8e8c6db22",
+    "parallel/test-worker-message-channel-sharedarraybuffer.js": "f90469f39745a7d6b9a6cb772123e428ab57616424d9c14e968ea4384ed97077",
+    "parallel/test-worker-workerdata-sharedarraybuffer.js": "52c8365205eb0ac3a9c4ce7afaef372d16b7ada6e2736baad095d10a9d2ef2ec"
+  },
+  "flags": {
+    "parallel/test-web-locks.js": [
+      "--expose-gc"
+    ],
+    "parallel/test-worker-workerdata-sharedarraybuffer.js": [
+      "--expose-gc"
+    ],
+    "parallel/test-worker-message-channel-sharedarraybuffer.js": [
+      "--expose-gc"
+    ]
   }
 }

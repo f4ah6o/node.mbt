@@ -1,17 +1,21 @@
 """Execute complete files from a checksum-pinned Node source archive."""
 import argparse
+import errno
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
 from pathlib import Path
+import pty
 import re
 import shutil
 import subprocess
 import tarfile
 import tempfile
+import threading
 import time
+import tty
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -85,24 +89,66 @@ def files(cwd):
     return result
 
 
-def run(binary, source, cwd, timeout):
+def drain_terminal(master, output):
+    try:
+        while block := os.read(master, 16384):
+            output.extend(block)
+    except OSError as error:
+        if error.errno != errno.EIO:
+            raise
+    finally:
+        os.close(master)
+
+
+def run(binary, source, cwd, timeout, flags, terminal):
     env = {"LANG": "C.UTF-8", "PATH": "/nonexistent", "TMPDIR": str(cwd),
            "NODE_TEST_DIR": str(cwd), "NODE_DISABLE_COMPILE_CACHE": "1", "TZ": "UTC"}
-    argv = [str(binary), str(source)]
+    argv = [str(binary), *flags, str(source)]
+    if terminal:
+        master, slave = pty.openpty()
+        tty.setraw(slave)
+        collected = bytearray()
+        reader = threading.Thread(target=drain_terminal, args=(master, collected), daemon=True)
+        reader.start()
     start = time.monotonic()
     try:
-        process = subprocess.run(argv, cwd=cwd, env=env, capture_output=True,
+        process = subprocess.run(argv, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                                 stderr=slave if terminal else subprocess.PIPE,
                                  stdin=subprocess.DEVNULL, timeout=timeout)
         code, out, err = process.returncode, process.stdout, process.stderr
     except subprocess.TimeoutExpired as e:
         code, out, err = None, e.stdout or b"", e.stderr or b""
-    return dict(argv=argv, cwd=str(cwd), env=env, exit=code, stdout=out.decode(errors="replace"),
+    finally:
+        if terminal:
+            os.close(slave)
+            reader.join(timeout=5)
+            if reader.is_alive():
+                raise RuntimeError("Terminal still open")
+            err = bytes(collected)
+    return dict(argv=argv, cwd=str(cwd), env=env, exit=code, stderr_tty=terminal, stdout=out.decode(errors="replace"),
                 stderr=err.decode(errors="replace"), stdout_sha256=hashlib.sha256(out).hexdigest(),
                 stderr_sha256=hashlib.sha256(err).hexdigest(), files=files(cwd),
                 elapsed_ms=round(1000 * (time.monotonic() - start), 3))
 
 
 def normalized(text):
+    # Preserve repeated close operands and identities within a set of log
+    # messages. The two unmanaged-mode warnings originate in separate Workers
+    # with different opens. OS descriptor reuse across Workers is optional.
+    identities = {}
+    def fd(match):
+        number = match.group(2)
+        label = identities.setdefault(number, f"<fd{len(identities)}>")
+        return match.group(1) + label
+    text = re.sub(r"^fs\.close (\d+) \1$", "fs.close <fd> <fd>", text, flags=re.MULTILINE)
+    text = re.sub(r"^(\(node:\d+\) Warning: File descriptor )\d+"
+                  r"(?= (?:opened in unmanaged mode twice|closed but not opened in unmanaged mode)$)",
+                  r"\1<fd>", text, flags=re.MULTILINE)
+    # Compare only default en-US date/time prefixes. A padded single-digit
+    # hour remains a format difference; the seconds themselves vary.
+    text = re.sub(r"^(?:[1-9]|1[0-2])/(?:[1-9]|[12]\d|3[01])/\d{4}, (?:[1-9]|1[0-2]):[0-5]\d:[0-5]\d [AP]M ",
+                  "<time> ", text, flags=re.MULTILINE)
+    text = re.sub(r"^(<time> closed )(\d+)$", fd, text, flags=re.MULTILINE)
     text = re.sub(r"^\(node:\d+\)", "(node:<pid>)", text, flags=re.MULTILINE)
     if re.search(r"^ℹ duration_ms [0-9.]+$", text, re.MULTILINE):
         text = re.sub(r"^(ℹ duration_ms )[0-9.]+$", r"\1<elapsed>", text, flags=re.MULTILINE)
@@ -138,13 +184,18 @@ def exercise(source, spec, opts):
     row = dict(name=name, **spec)
     if name in EXCLUDED:
         return dict(row, status="NOT_RUN", reason=EXCLUDED[name])
+    flags = [arg for line in source.read_text().splitlines() if line.startswith("// Flags:")
+             for arg in line.split()[2:]]
+    if set(flags) - {"--expose-gc", "--expose-internals"}:
+        return dict(row, status="NOT_RUN", reason=f"Unreviewed upstream flags: {flags}")
     with tempfile.TemporaryDirectory(prefix="node-mbt-official-") as work:
         cwd = Path(work) / "cwd"
         cwd.mkdir()
-        left = run(opts.node, source, cwd, opts.timeout)
+        terminal = spec.get("stderr_tty", False)
+        left = run(opts.node, source, cwd, opts.timeout, flags, terminal)
         shutil.rmtree(cwd)
         cwd.mkdir()
-        right = run(opts.runtime, source, cwd, opts.timeout)
+        right = run(opts.runtime, source, cwd, opts.timeout, flags, terminal)
         diff = [key for key in ("exit", "files") if left[key] != right[key]]
         for key in ("stdout", "stderr"):
             if normalized(left[key]) != normalized(right[key]):
@@ -175,7 +226,7 @@ def main():
     opts.out.parent.mkdir(exist_ok=True, parents=True)
     report = dict(reference=VERSION, commit=COMMIT, archive=ARCHIVE, sha256=SHA,
                   reference_sha256=sha(opts.node), runtime_sha256=sha(opts.runtime),
-                  normalization="Only the warning process ID and node:test spec elapsed times may vary.",
+                  normalization="Ignore warning PID, node:test duration, en-US wall time and OS file descriptor IDs only. Keep close operand equality. Separate Worker warnings refer to independent opens.",
                   planned=len(tests), tests=[])
     with tempfile.TemporaryDirectory(prefix="node-mbt-node-source-") as tmp:
         tree = Path(tmp)

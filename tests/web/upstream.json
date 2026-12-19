@@ -1,0 +1,32 @@
+{
+  "version": "v26.15.0",
+  "commit": "d818f1a89471e73fe9d139b743784b7a9d24224c",
+  "loopback": [
+    "parallel/test-perf-hooks-resourcetiming-fetch.mjs",
+    "parallel/test-process-exit-after-fetch-throw.js"
+  ],
+  "files": {
+    "common/index.js": "86ed9ed1eb8bf4f40c49c59f0b7afd79545c7b931ae3793631a6fe9f0c071196",
+    "common/index.mjs": "2a0defdc6ade87fbec891737637f34008d9d839ce309479470ddf60be1ed3b42",
+    "parallel/test-whatwg-headers.js": "5ada292bde8beb1190d40d9a77615f16d60a18d9d21a8f3c4e2faef6e61e371c",
+    "parallel/test-websocket.js": "2fade496475b8e7b2f0046eb8193ed918b5f4595ba456e8896ec8f3ec4d45aa6",
+    "parallel/test-perf-hooks-resourcetiming.js": "1ce42b5a83a949ec851909da63f3dc7dcefbb3c48fe32b8168bd084f51020656",
+    "parallel/test-perf-hooks-resourcetiming-attributes.js": "7002ad55ae3e01cf80c6ab4f725c54563ae77c621d860a6734ac9418988c39b1",
+    "parallel/test-performance-resourcetimingbufferfull.js": "9e47d0a4168bbfdce6c9989781459e731fa93fdad82877db7930168b235003d4",
+    "parallel/test-performance-resourcetimingbuffersize.js": "4da1dfa8466e45b13361da3adeeb5a0e9a53ce2ea0ba166876d8955ea9d3b374",
+    "parallel/test-performance-global.js": "f47ccd34ca7f711931f11cb7ff9556af1d84dcb012e1f71c4064d8fe6f71cd00",
+    "parallel/test-performance-measure-detail.js": "f87939187ab0e972ee368c0c24f68b3b5b4570b2e1ebf80aedb1c84150ff95c8",
+    "parallel/test-performance-measure.js": "4ab713cf832b90adb9428d5a7dc98f2c719f3591cdbfa0caa597af91a27cedbe",
+    "parallel/test-perf-hooks-usertiming.js": "167b4c8232487dca2d6e175a0b70583f625dd0b2c5658751698009342be4f06c",
+    "parallel/test-performance-function-async.js": "bcc73ed6ae41cc21bb6e983c9f19265b45317bd092fa37f24fc96b1943a4b48b",
+    "parallel/test-perf-hooks-timerify-basic.js": "d9509b41f6c7e7408aac61fc9cea57e7cab32903c570215aae7024ab06a7f92e",
+    "parallel/test-perf-hooks-timerify-constructor.js": "137a18527beaa78a346ee77f06c5457fe3079c2a652a3565dfb1408422f0f528",
+    "parallel/test-perf-hooks-timerify-error.js": "c089c3973e8c266401783cfa9128f934a5cc53c4abb67c3e9773adf2233a0706",
+    "parallel/test-perf-hooks-timerify-invalid-args.js": "02c76539616674a917613f557fad3feabd38b8f30bfa512f1cf9d0716b6ebb0e",
+    "parallel/test-perf-hooks-timerify-multiple-wrapping.js": "fbaa202b7b7de43b9ee137861bbfa5ce707d2b0ace210c5f3334282b37cd6d01",
+    "parallel/test-perf-hooks-timerify-return-value.js": "00ade345e8b3eeffb3962c807919c435e6394582adac2dcbdd6ef9cb416ad2ff",
+    "parallel/test-performance-timeline.mjs": "b6b9d304f2ee1862f5059ad5ff5916991913c9b91bf36f24c1235620726bea35",
+    "parallel/test-perf-hooks-resourcetiming-fetch.mjs": "f756d3d32b86bf176b6b1429b326abefeb9ffde303b7cc06337b5422d27f0205",
+    "parallel/test-process-exit-after-fetch-throw.js": "f5a12572fb86b27cdc5fbff1da1c13517ceb63e11c995682de3a581be9f5e53b"
+  }
+}

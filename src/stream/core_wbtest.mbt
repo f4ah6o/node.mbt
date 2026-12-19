@@ -7,6 +7,23 @@ extern "js" fn read_text(value : Value) -> String =
   #| value => String(value)
 
 ///|
+test "resource ownership moves intact and cleanup walks in reverse" {
+  let source : DisposalStack = {
+    entries: [text_value("a"), text_value("b")],
+    disposed: false,
+  }
+  let destination = source.transfer()
+  assert_true(source.disposed)
+  assert_false(source.seal())
+  assert_eq(read_text(source.next()), "null")
+  assert_true(destination.seal())
+  assert_false(destination.seal())
+  assert_eq(read_text(destination.next()), "b")
+  assert_eq(read_text(destination.next()), "a")
+  assert_eq(read_text(destination.next()), "null")
+}
+
+///|
 test "explicit reads span chunks, unshift a prefix and grow the pull budget" {
   let q : ReadQueue = {
     chunks: @deque.Deque([]),

@@ -30,9 +30,10 @@ def collect(results, local, dsh, variant):
                   'smoke-configure', 'smoke-build', 'emoon-build')},
         'sources': read(results / f'{variant}.path-hashes.json'),
         'oracle': {key: command('oracle-' + key) for key in VM_TESTS},
+        'loader': read(results / f'{variant}.loader.json'),
         'programs': {},
         'emoon': {key: command(key) for key in ('smoke', 'acceptance', 'app-exit',
-                  'app-path', 'shim-host-ipc', 'shim-reentry', 'shim-recovery',
+                  'app-path', 'app-bundled', 'shim-host-ipc', 'shim-reentry', 'shim-recovery',
                   'emoon-host-ipc', 'emoon-reentry', 'emoon-recovery', 'audit', 'dsh-loopback')},
     }
     for program in ('node', 'shim', 'emoon'):
@@ -51,11 +52,14 @@ def collect(results, local, dsh, variant):
             entry['observed'] = read(results / (prefix + '-proof.stdout'))
         if dsh:
             report = read(dsh / (prefix + '.dsh-cli.json'))
+            exports = read(dsh / (prefix + '.dsh-exports.json'))
             entry['dsh'] = {
                 'cli': {name: row['status'] for name, row in report.get('cases', {}).items()},
                 'host': status(dsh / (prefix + '.dsh-host.json')),
                 'lifecycle': status(dsh / (prefix + '.dsh-lifecycle.events.json')),
                 'audit': status(dsh / (prefix + '.dsh-audit.json')),
+                'addon_requires': exports.get('addon_requires'),
+                'addon_present': exports.get('addon_present'),
             }
         suite['programs'][program] = entry
     if local:

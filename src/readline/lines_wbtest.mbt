@@ -20,3 +20,16 @@ test "editing uses UTF-16 offsets, display uses cell widths" {
   assert_true(position(text, 3, 8) == [0, 2])
   assert_true(position("a\tb", 0, 8) == [9, 0])
 }
+
+///|
+test "split CSI, meta Unicode, modified navigation and SS3 keys" {
+  assert_eq(key_end("ab\u001b[1;", 2), -1)
+  assert_eq(key_end("ab\u001b[1;5Dx", 2), 8)
+  assert_eq(key_end("\u001b😀a", 0), 3)
+  assert_eq(decode_key("\u001b[1;5D").name, "left")
+  assert_eq(decode_key("\u001b[1;5D").flags, 4)
+  assert_eq(decode_key("\u001bO2A").flags, 1)
+  assert_eq(decode_key("\u001b[[E").name, "f5")
+  assert_eq(decode_key("\u001b[6^").name, "pagedown")
+  assert_eq(decode_key("\u001b[200~").name, "paste-start")
+}

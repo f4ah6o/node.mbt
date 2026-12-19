@@ -4,6 +4,7 @@ from collections import Counter
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -17,6 +18,14 @@ OFFICIAL = {name.removeprefix("parallel/"): digest
             for name, digest in MANIFEST["files"].items() if name.startswith("parallel/")}
 
 
+def normalize(report):
+    # node:test prints elapsed milliseconds next to each passing test and
+    # in the summary. Keep the complete raw transcript in the evidence.
+    text = re.sub(r"(?m)^(\s*✔ .+) \(\d+(?:\.\d+)?ms\)$", r"\1 (<time>ms)", report["stdout"])
+    text = re.sub(r"(?m)^ℹ duration_ms \d+(?:\.\d+)?$", "ℹ duration_ms <time>", text)
+    return {**report, "stdout": text}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--node", type=Path, default=shutil.which("node"))
@@ -27,7 +36,18 @@ def main():
     if not opts.node or not opts.node.is_file() or not opts.runtime.is_file():
         parser.error("set --node to Node v26.15.0 and --runtime to the standalone binary")
     node, runtime = opts.node.resolve(), opts.runtime.resolve()
+    if node.samefile(runtime):
+        parser.error("reference and candidate must be distinct executables")
+    before = hashlib.sha256(runtime.read_bytes()).hexdigest()
     directory = opts.official.resolve() / "test" / "parallel"
+    helpers = {}
+    for name, digest in MANIFEST["files"].items():
+        if name.startswith("parallel/"):
+            continue
+        path = directory.parent / name
+        helpers[name] = path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest
+    if not all(helpers.values()):
+        parser.error("missing or modified test helpers: " + ", ".join(n for n in helpers if not helpers[n]))
     records = []
     with tempfile.TemporaryDirectory(prefix="node-mbt-worker-version-") as cwd:
         version = run(node, ["--version"], cwd)
@@ -41,21 +61,26 @@ def main():
             row = {"name": path.name, "status": "NOT_RUN", "reason": "source hash mismatch"}
         else:
             with tempfile.TemporaryDirectory(prefix="node-mbt-worker-official-") as cwd:
-                left = run(node, [path], cwd, timeout=15)
-                right = run(runtime, [path], cwd, timeout=15)
+                flags = MANIFEST.get("flags", {}).get("parallel/" + name, [])
+                args = [*flags, path]
+                left = run(node, args, cwd, timeout=15)
+                right = run(runtime, args, cwd, timeout=15)
             row = dict(name=path.name, sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
-                       status=classify(left, right), reference=left, runtime=right)
+                       status=classify(normalize(left), normalize(right)), reference=left, runtime=right)
         print(row["status"], path.name, flush=True)
         records.append(row)
     summary = Counter(item["status"] for item in records)
     print(dict(summary))
+    unchanged = before == hashlib.sha256(runtime.read_bytes()).hexdigest()
     if opts.out:
         opts.out.parent.mkdir(parents=True, exist_ok=True)
         opts.out.write_text(json.dumps({
-            "reference": version, "runtime_sha256": hashlib.sha256(runtime.read_bytes()).hexdigest(),
+            "reference": version, "runtime_sha256": before, "runtime_unchanged": unchanged,
+            "normalization": "Only node:test pass durations and summary duration_ms are removed.",
+            "helpers": helpers,
             "summary": summary, "results": records,
         }, ensure_ascii=False, indent=2) + "\n")
-    return int(summary["PASS"] != len(records))
+    return int(not unchanged or summary["PASS"] != len(records))
 
 
 if __name__ == "__main__":

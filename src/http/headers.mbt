@@ -73,6 +73,20 @@ fn single_value(name : String) -> Bool {
 }
 
 ///|
+/// Used for both parsed fields and the incremental IncomingMessage methods.
+fn field_join(name : String, join : Bool) -> String {
+  if name == "set-cookie" {
+    "array"
+  } else if !join && single_value(name) {
+    "first"
+  } else if name == "cookie" {
+    "; "
+  } else {
+    ", "
+  }
+}
+
+///|
 priv struct Fields {
   raw : Array[String]
   distinct : Map[String, Array[String]]
@@ -98,13 +112,10 @@ fn Fields::add(self : Fields, name : String, value : String) -> Unit {
 fn Fields::view(self : Fields, join : Bool) -> Json {
   let merged : Map[String, Json] = Map([])
   for name, values in self.distinct {
-    merged[name] = if name == "set-cookie" {
-      Json(values)
-    } else if !join && single_value(name) {
-      Json(values[0])
-    } else {
-      let sep = if name == "cookie" { "; " } else { ", " }
-      Json(values.join(sep))
+    merged[name] = match field_join(name, join) {
+      "array" => Json(values)
+      "first" => Json(values[0])
+      sep => Json(values.join(sep))
     }
   }
   {

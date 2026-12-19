@@ -43,6 +43,11 @@ def main():
         directory = Path(tmp)
         env = {"PATH": "/nonexistent", "LC_ALL": "C.UTF-8", "NODE_DISABLE_COMPILE_CACHE": "1"}
         check([runtime, HERE / "limits.cjs"], tmp, env)
+        # A limit may be hit during parser scratch allocation, bootstrap
+        # evaluation, startup decoding or guest code. Each run has a fresh
+        # process so a failure in one stage cannot conceal the others.
+        for cap in (0.25, 0.5, 1.5, 2, 3, 4, 5, 6, 7, 8, 10, 12, 16, 24):
+            check([runtime, HERE / "limits.cjs", "cap", cap], tmp, env)
         objects = [archive / f"qjs-{name}.o" for name in ("cutils", "dtoa", "libregexp", "libunicode")]
         if check(["cc", "-D_GNU_SOURCE", "-O0", "-fwrapv", "-fno-strict-aliasing",
                   "-I", archive, "-isystem", ROOT / ".deps/quickjs/src/native",

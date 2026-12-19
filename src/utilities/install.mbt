@@ -26,9 +26,11 @@ pub fn install() -> Unit {
   bind_expression(assertion_expression)
   bind_diff(emit_diff)
   install_urls()
+  bind_pattern(pattern_split, pattern_compile, pattern_escape)
   bind_legacy(legacy_parts, legacy_join_path)
   bind_metadata(parse_env, parse_mime_params, invalid_mime_char, mime_value)
   install_runner()
   install_clock()
+  install_limit()
   bind_snapshots(snapshot_read, snapshot_entry)
 }
