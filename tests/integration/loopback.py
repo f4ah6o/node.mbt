@@ -142,7 +142,7 @@ def dsh_tree(work):
     return tree
 
 
-def standalone_checks(work, out, node, runtime):
+def standalone_checks(work, out, node, runtime, standalone_args=()):
     tree = dsh_tree(work)
     folder = Path(__file__).resolve().parent
     passed = []
@@ -152,12 +152,13 @@ def standalone_checks(work, out, node, runtime):
         passed.append(check(out, name + '.ws',
                       [target, work / 'emoon/tests/acceptance/ws_loopback.mjs'],
                       lambda s: 'WebSocket loopback PASS' in s))
-        passed.append(check(out, name + '.host-ipc', [node, folder / 'dsh_host.mjs', target, tree],
+        extra = list(standalone_args) if name == 'standalone' else []
+        passed.append(check(out, name + '.host-ipc', [node, folder / 'dsh_host.mjs', target, tree, *extra],
                       lambda s: '"messages":["starting","shutdown-complete"]' in s))
     return all(passed)
 
 
-def dsh_ready(work, out, node, labels, standalone=None):
+def dsh_ready(work, out, node, labels, standalone=None, standalone_args=()):
     tree = dsh_tree(work)
     programs = {'oracle': node}
     if standalone:
@@ -179,7 +180,8 @@ def dsh_ready(work, out, node, labels, standalone=None):
         if not target.is_file() or (name not in ('oracle', 'standalone')
                                     and not target.resolve().is_relative_to(work)):
             raise ValueError(f'Missing or external build artifact: {target}')
-        passed.append(check(out, name + '.dsh-ready', [node, script, target, tree], ready))
+        extra = list(standalone_args) if name == 'standalone' else []
+        passed.append(check(out, name + '.dsh-ready', [node, script, target, tree, *extra], ready))
     return all(passed)
 
 
@@ -200,6 +202,8 @@ def main():
                         help='Include the standalone CLI in IPC, WebSocket and Desktop host checks')
     parser.add_argument('--dsh-ready', action='store_true',
                         help='Also run the real DSH Desktop host loopback and IPC test')
+    parser.add_argument('--standalone-arg', action='append', default=[],
+                        help='Extra CLI argument passed only to --standalone/--standalone-only')
     opt = parser.parse_args()
     work = opt.work.resolve()
     out = opt.out.resolve()
@@ -220,12 +224,12 @@ def main():
     if opt.standalone_only:
         labels = []
     if opt.dsh_ready_only:
-        return 0 if dsh_ready(work, out, node, labels, standalone) else 1
+        return 0 if dsh_ready(work, out, node, labels, standalone, opt.standalone_arg) else 1
     passed = [verify(work, out, node, label, opt.headless) for label in labels]
     if standalone:
-        passed.append(standalone_checks(work, out, node, standalone))
+        passed.append(standalone_checks(work, out, node, standalone, opt.standalone_arg))
     if opt.dsh_ready:
-        passed.append(dsh_ready(work, out, node, labels, standalone))
+        passed.append(dsh_ready(work, out, node, labels, standalone, opt.standalone_arg))
     return 0 if all(passed) else 1
 
 

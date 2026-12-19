@@ -2,9 +2,9 @@
 // Connection. There is no UI, account, model provider or user profile here.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -49,6 +49,8 @@ async function request(url) {
 
 const executable = resolve(process.argv[2]);
 const tree = resolve(process.argv[3]);
+const extraArgs = process.argv.slice(4);
+const executable_sha256 = createHash('sha256').update(readFileSync(executable)).digest('hex');
 const runtime = join(tree, 'apps/desktop-host');
 const root = mkdtempSync(join(tmpdir(), 'node-mbt-dsh-ready-'));
 try {
@@ -57,7 +59,7 @@ try {
   // Same private IPC handshake as the DSH shell. Generate a one-use value in
   // memory. Never put it in the command line, environment or evidence.
   const value = randomBytes(32).toString('base64url');
-  const argv = ['--expose-internals', join(runtime, 'lib/index.js'), runtime, project, ''];
+  const argv = [...extraArgs, '--expose-internals', join(runtime, 'lib/index.js'), runtime, project, ''];
   const child = spawn(executable, argv, {
     cwd: root,
     env: {
@@ -90,7 +92,7 @@ try {
   });
   const [code, signal] = await once(child, 'close');
   const clean = parts => Buffer.concat(parts).toString().replaceAll(value, '<redacted>');
-  console.log(JSON.stringify({ executable, argv, messages, http, code, signal,
+  console.log(JSON.stringify({ executable, executable_sha256, argv, messages, http, code, signal,
     stdout: clean(stdout), stderr: clean(stderr) }));
   assert.equal(signal, null);
   assert.equal(code, 0);

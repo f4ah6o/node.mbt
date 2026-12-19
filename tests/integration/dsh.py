@@ -30,9 +30,13 @@ def build(pair, store):
         XDG_CONFIG_HOME=str(pair.work / 'config'),
         XDG_STATE_HOME=str(pair.work / 'state'),
     )
+    for key in ('NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY'):
+        if os.environ.get(key):
+            env[key] = os.environ[key]
     node = ['nice', '-n', '10', pair.node]
+    import_method = 'copy' if store else 'auto'
     command = [*node, pnpm, 'install', '--frozen-lockfile', '--ignore-scripts',
-               '--config.package-import-method=copy', '--reporter', 'append-only']
+               f'--config.package-import-method={import_method}', '--reporter', 'append-only']
     if store:
         # Use the read-only, pre-populated content-addressable store. pnpm
         # also needs cached package metadata for its release-age checks.
@@ -134,7 +138,7 @@ def runtime_exports(pair, label, executable):
         pair.failures.append(label + '.dsh-exports')
 
 
-def check_cli(pair, label, executable):
+def check_cli(pair, label, executable, extra_args=()):
     pair.label = label
     cli = pair.work / 'dsh/apps/cli/lib/bin.js'
     base = {'DSH_TELEMETRY_DISABLED': '1', 'PATH': '/nonexistent'}
@@ -147,8 +151,9 @@ def check_cli(pair, label, executable):
     for profile in ('headless', 'web', 'acp', 'sdk', 'sdk-minimal', 'sdk-preset'):
         cases.append(('dump-' + profile, ['--profile', profile, '--dump-default-config'], 0))
     cases.append(('overlay', ['--profile', 'sdk-minimal', '--dump-config',
-                               '--patch', 'fixture.yml'], 0))
+                              '--patch', 'fixture.yml'], 0))
     summary = {'executable': str(executable), 'sha256': sha256(executable),
+               'runtime_args': list(extra_args),
                'entry': str(cli), 'entry_sha256': sha256(cli), 'cases': {}}
     for name, args, expected in cases:
         with tempfile.TemporaryDirectory(prefix='dsh-cli-', dir=pair.temp) as tmp:
@@ -162,7 +167,7 @@ def check_cli(pair, label, executable):
             if name == 'overlay':
                 (work / 'fixture.yml').write_text(
                     '- insert:\n    - id: fixture-node-mbt\n      name: "example-fixture"\n')
-            path = pair.run('dsh-' + name, [executable, cli, *args], cwd=work, env=env,
+            path = pair.run('dsh-' + name, [executable, *extra_args, cli, *args], cwd=work, env=env,
                             required=False, timeout=30, expected_code=expected)
             effects = {str(file.relative_to(work)): sha256(file)
                        for file in sorted(work.rglob('*')) if file.is_file()}
@@ -203,7 +208,7 @@ def check_cli(pair, label, executable):
     return base
 
 
-def lifecycle(pair, label, executable):
+def lifecycle(pair, label, executable, extra_args=()):
     """A synthetic, local-only profile through the unmodified DSH CLI."""
     pair.label = label
     runtime_exports(pair, label, executable)
@@ -233,7 +238,7 @@ def lifecycle(pair, label, executable):
                'XDG_STATE_HOME': str(work / 'state'), 'XDG_DATA_HOME': str(work / 'data')}
         if label.endswith(('.shim', '.emoon')):
             env['ELECTRON_RUN_AS_NODE'] = '1'
-        path = pair.run('dsh-lifecycle', [executable, pair.work / 'dsh/apps/cli/lib/bin.js',
+        path = pair.run('dsh-lifecycle', [executable, *extra_args, pair.work / 'dsh/apps/cli/lib/bin.js',
                         '--profile', 'example'], cwd=work, env=env, required=False, timeout=30)
         messages = home / 'messages.txt'
         events = messages.read_text().splitlines() if messages.is_file() else []
@@ -243,6 +248,9 @@ def lifecycle(pair, label, executable):
             status = 'DIFF'
             pair.failures.append(label + '.dsh-lifecycle-events')
         write_json(path.with_suffix('.events.json'), {'status': status, 'events': events,
+                                                      'executable': str(executable),
+                                                      'executable_sha256': sha256(executable),
+                                                      'runtime_args': list(extra_args),
                                                       'plugin_sha256': sha256(plugin)})
 
 
@@ -266,6 +274,8 @@ def main():
     parser.add_argument('--offline-store', type=Path, help='Use a populated read-only pnpm store')
     parser.add_argument('--variant', action='append', choices=('baseline', 'replacement'))
     parser.add_argument('--standalone', type=Path, help='Also run the DSH CLI on node.mbt')
+    parser.add_argument('--standalone-arg', action='append', default=[],
+                        help='Extra CLI argument passed only to --standalone')
     parser.add_argument('--lifecycle', action='store_true',
                         help='Also start and stop a local-only DSH profile with a fixture plugin')
     parser.set_defaults(jobs=1)
@@ -285,9 +295,9 @@ def main():
     if opt.lifecycle:
         lifecycle(pair, 'oracle', pair.node)
     if opt.standalone:
-        check_cli(pair, 'standalone', opt.standalone.resolve())
+        check_cli(pair, 'standalone', opt.standalone.resolve(), opt.standalone_arg)
         if opt.lifecycle:
-            lifecycle(pair, 'standalone', opt.standalone.resolve())
+            lifecycle(pair, 'standalone', opt.standalone.resolve(), opt.standalone_arg)
     for variant in opt.variant or []:
         pair.use(variant)
         for name, exe in [('node', pair.src / 'out/Release/node'),
