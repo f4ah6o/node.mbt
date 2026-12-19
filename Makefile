@@ -44,7 +44,8 @@ build/intl.o: native/intl.cc native/host.h .deps/ready | build
 build/compat-zlib/libcompat-z.a: scripts/build_zlib.py .deps/node-v26.15.0.tar.xz | build
 	python3 $< --archive .deps/node-v26.15.0.tar.xz --out build/compat-zlib --cc "$(CC)" --ar "$(AR)"
 
-build/zlib.o: CPPFLAGS += -Ibuild/compat-zlib/include -DZ_PREFIX
+HAVE_BROTLI_SHARED_DICTIONARY := $(shell printf '#include <stddef.h>\n#include <brotli/encode.h>\n#include <brotli/decode.h>\nvoid probe(BrotliEncoderState *e, BrotliDecoderState *d) { BrotliEncoderPreparedDictionary *p = BrotliEncoderPrepareDictionary(BROTLI_SHARED_DICTIONARY_RAW, 0, NULL, BROTLI_MAX_QUALITY, NULL, NULL, NULL); (void)BrotliEncoderAttachPreparedDictionary(e, p); BrotliEncoderDestroyPreparedDictionary(p); (void)BrotliDecoderAttachDictionary(d, BROTLI_SHARED_DICTIONARY_RAW, 0, NULL); }\n' | $(CC) $(CPPFLAGS) -x c -fsyntax-only - 2>/dev/null && echo 1 || echo 0)
+build/zlib.o: CPPFLAGS += -Ibuild/compat-zlib/include -DZ_PREFIX -DHAVE_BROTLI_SHARED_DICTIONARY=$(HAVE_BROTLI_SHARED_DICTIONARY)
 build/zlib.o: build/compat-zlib/libcompat-z.a
 
 # The archive provides SQLite's standalone amalgamation. Compile only sqlite3.c.
