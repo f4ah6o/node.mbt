@@ -1,6 +1,7 @@
 // Each thread owns its QuickJS context and libuv loop. Cross-thread queues
 // contain serialized values and retained shared stores, never JS handles.
 #include "host.h"
+#include <dlfcn.h>
 #include <errno.h>
 #include <math.h>
 #include <pthread.h>
@@ -1448,7 +1449,10 @@ BIND(loop_times) {
 
 BIND(loop_events) {
     uv_metrics_t metrics;
-    int rc = uv_metrics_info(local->loop, &metrics);
+    memset(&metrics, 0, sizeof(metrics));
+    typedef int (*metrics_fn)(uv_loop_t *, uv_metrics_t *);
+    metrics_fn fn = (metrics_fn)dlsym(RTLD_DEFAULT, "uv_metrics_info");
+    int rc = fn ? fn(local->loop, &metrics) : 0;
     if (rc < 0) return JS_Throw(ctx, nm_error(ctx, rc, "uv_metrics_info", NULL));
     bool bigint = argc && JS_ToBool(ctx, argv[0]);
     JSValue result = JS_NewObject(ctx);
