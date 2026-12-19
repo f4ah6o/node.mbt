@@ -4,6 +4,7 @@ from collections import Counter
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -12,6 +13,12 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from compare import compare_case, digest, execute
+
+
+def comparable(result):
+    # process.emitWarning prefixes stderr with the current process ID.
+    err = re.sub(r"^\(node:\d+\)(?= Warning: )", "(node:<pid>)", result["stderr"], flags=re.M)
+    return result["stdout"], err, result["effects"]
 
 
 def official(path, expected, node, runtime):
@@ -28,7 +35,7 @@ def official(path, expected, node, runtime):
         status = candidate["state"]
     elif candidate["exit"] != 0:
         status = "UNSUPPORTED" if "not implemented" in candidate["stderr"] else "FAIL"
-    elif any(reference[key] != candidate[key] for key in ("stdout", "stderr", "effects")):
+    elif comparable(reference) != comparable(candidate):
         status = "DIFF"
     else:
         status = "PASS"
@@ -51,6 +58,7 @@ def main():
         parser.error("expected Node.js v26.15.0")
     results = []
     report = {"mode": "native", "reference": version, "commit": upstream["commit"],
+              "normalization": "Compare warning text verbatim after replacing only the per-process (node:PID) prefix.",
               "node_sha256": digest(node), "runtime_sha256": digest(runtime), "tests": results}
     for path in sorted(HERE.glob("*.[cm]js")):
         result = compare_case("diagnostics/" + path.name, {path.name: path.read_text()}, node, runtime)
@@ -66,11 +74,13 @@ def main():
             print(result["status"], name, flush=True)
             results.append({**result, "kind": "official"})
     report["summary"] = dict(Counter(row["status"] for row in results))
+    if not runtime.is_file() or digest(runtime) != report["runtime_sha256"]:
+        report["error"] = "runtime changed during this run; repeat with one build"
     print(report["summary"])
     if opts.out:
         opts.out.parent.mkdir(exist_ok=True, parents=True)
         opts.out.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
-    return int(any(row["status"] != "PASS" for row in results))
+    return int("error" in report or any(row["status"] != "PASS" for row in results))
 
 
 if __name__ == "__main__":

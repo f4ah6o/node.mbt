@@ -3,17 +3,19 @@
 SHELL := /bin/sh
 export RUST_LOG := warn
 MOON_HOME ?= $(abspath $(dir $(shell command -v moon))/..)
+WASM := .deps/wasmtime-v51.0.2-x86_64-linux-c-api
+WASM_LIB := $(WASM)/lib/libwasmtime.a
 QJS := .deps/quickjs/src/native
 CPPFLAGS += -isystem $(QJS) -isystem .deps/libuv-v1.48.0/include -isystem $(MOON_HOME)/include -D_GNU_SOURCE
 CFLAGS ?= -O2 -g -fno-strict-aliasing -fwrapv
 QJS_OBJ := $(addprefix build/qjs-,quickjs.o cutils.o dtoa.o libregexp.o libunicode.o)
-HOST_OBJ := build/host.o build/signals.o build/intl.o build/vm.o build/crypto.o build/utilities.o build/dns.o build/child.o build/async_hooks.o build/http2.o build/dgram.o build/zlib.o build/modules.o build/platform.o build/fs.o build/net.o build/buffer.o build/worker.o build/tls.o build/x509.o build/embedded.o
-JS_LIB := lib/buffer.js lib/events.js lib/path.js lib/process.js lib/async_hooks.js lib/utilities.js lib/console.js lib/stream.js lib/crypto.js lib/readline.js lib/zlib.js lib/fs.js lib/platform.js lib/intl.js lib/diagnostics.js lib/vm.js lib/repl.js lib/serialization.js lib/child_process.js lib/ipc.js lib/signals.js lib/net.js lib/cluster.js lib/dgram.js lib/dns.js lib/tls.js lib/http.js lib/http2.js lib/https.js lib/web.js lib/histogram.js lib/worker.js lib/websocket.js lib/test.js lib/test_cli.js lib/performance.js lib/loader.js
-JS_SRC := $(shell find src/runtime src/console src/repl src/serialization src/diagnostics src/readline src/stream src/path src/buffer src/fs src/utilities src/net src/http src/web src/tls src/worker src/http2 src/async_hooks src/zlib -name '*.mbt' -o -name moon.pkg)
+HOST_OBJ := build/host.o build/sqlite/sqlite3.o build/sqlite.o build/wasm.o build/signals.o build/intl.o build/vm.o build/crypto.o build/utilities.o build/dns.o build/child.o build/async_hooks.o build/http2.o build/dgram.o build/zlib.o build/modules.o build/platform.o build/fs.o build/net.o build/buffer.o build/worker.o build/tls.o build/x509.o build/embedded.o
+JS_LIB := lib/buffer.js lib/events.js lib/path.js lib/process.js lib/async_hooks.js lib/domain.js lib/utilities.js lib/console.js lib/stream.js lib/crypto.js lib/readline.js lib/zlib.js lib/zlib_iter.js lib/fs.js lib/zip.js lib/platform.js lib/intl.js lib/sqlite.js lib/diagnostics.js lib/vm.js lib/repl.js lib/serialization.js lib/child_process.js lib/ipc.js lib/signals.js lib/net.js lib/cluster.js lib/dgram.js lib/dns.js lib/tls.js lib/http.js lib/http2.js lib/https.js lib/web.js lib/webstorage.js lib/histogram.js lib/wasm.js lib/worker.js lib/websocket.js lib/test.js lib/test_cli.js lib/performance.js lib/loader.js
+JS_SRC := $(shell find src/runtime src/sqlite src/wasm src/console src/repl src/serialization src/diagnostics src/readline src/stream src/path src/buffer src/fs src/utilities src/net src/http src/web src/tls src/worker src/http2 src/async_hooks src/zlib -name '*.mbt' -o -name moon.pkg)
 
 .PHONY: all test deps
 all: dist/node-mbt
-deps: .deps/ready .deps/node-v26.15.0.tar.xz
+deps: $(WASM_LIB) .deps/ready .deps/node-v26.15.0.tar.xz
 
 .deps/ready: scripts/dependencies.py
 	python3 $<
@@ -22,7 +24,7 @@ deps: .deps/ready .deps/node-v26.15.0.tar.xz
 build dist:
 	mkdir -p $@
 
-build/quickjs.c: .deps/ready scripts/quickjs.py scripts/quickjs_async.py scripts/quickjs_utilities.py scripts/quickjs_dispose.py scripts/quickjs_worker.py | build
+build/quickjs.c: .deps/ready scripts/quickjs.py scripts/quickjs_async.py scripts/quickjs_utilities.py scripts/quickjs_dispose.py scripts/quickjs_worker.py scripts/quickjs_wasm.py | build
 	python3 scripts/quickjs.py $(QJS)/quickjs.c $@
 
 build/qjs-quickjs.o: build/quickjs.c
@@ -44,6 +46,20 @@ build/compat-zlib/libcompat-z.a: scripts/build_zlib.py .deps/node-v26.15.0.tar.x
 
 build/zlib.o: CPPFLAGS += -Ibuild/compat-zlib/include -DZ_PREFIX
 build/zlib.o: build/compat-zlib/libcompat-z.a
+
+# The archive provides SQLite's standalone amalgamation. Compile only sqlite3.c.
+build/sqlite/sqlite3.o: scripts/build_sqlite.py .deps/node-v26.15.0.tar.xz | build
+	python3 $< --archive .deps/node-v26.15.0.tar.xz --out build/sqlite --cc "$(CC)"
+
+build/sqlite.o: CPPFLAGS += -Ibuild/sqlite -DSQLITE_ENABLE_SESSION -DSQLITE_ENABLE_PREUPDATE_HOOK
+build/sqlite.o: build/sqlite/sqlite3.o
+
+$(WASM_LIB): scripts/dependencies.py
+	python3 $< --wasmtime
+	touch $@
+
+build/wasm.o: CPPFLAGS += -isystem $(WASM)/include
+build/wasm.o: $(WASM_LIB)
 
 build/net.o build/dgram.o build/child.o: native/net.h
 build/tls.o build/x509.o: native/x509.h
@@ -68,7 +84,7 @@ build/host.a: $(HOST_OBJ) $(QJS_OBJ)
 # The MoonBit cache does not track archives named in cc-link-flags.
 # Re-link after a direct "moon build" as well as after changes to C or JS.
 NATIVE_EXE := _build/native/release/build/native/native.exe
-dist/node-mbt: build/host.a build/compat-zlib/libcompat-z.a src/native/moon.pkg $(wildcard src/native/*.mbt) moon.mod | dist
+dist/node-mbt: build/host.a $(WASM_LIB) build/compat-zlib/libcompat-z.a src/native/moon.pkg $(wildcard src/native/*.mbt) moon.mod | dist
 	if test -f $(NATIVE_EXE); then mv $(NATIVE_EXE) build/previous-native.exe; fi
 	moon build --target native --release src/native
 	mv $(NATIVE_EXE) $@

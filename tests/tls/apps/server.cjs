@@ -2,6 +2,7 @@
 const https = require('node:https')
 const tls = require('node:tls')
 const read = require('node:fs').readFileSync
+const identity = require('./identity.cjs')
 const express = require('express')
 const { WebSocketServer } = require('ws')
 const { compression } = require('./app-settings.json')
@@ -30,11 +31,11 @@ function start(listen = true) {
 
   const ca = read('ca.pem')
   const server = https.createServer({
-    cert: read('server.pem'), key: read('server.key'), ca, requestCert: true,
+    ...identity('server'), ca, requestCert: true,
     ALPNProtocols: ['http/1.1'],
   }, app)
   server.addContext('*.service.test', tls.createSecureContext({
-    cert: read('alternate.pem'), key: read('alternate.key'), ca,
+    ...identity('alternate'), ca,
   }))
   const perMessageDeflate = compression && {
     threshold: 0, serverNoContextTakeover: true, clientNoContextTakeover: true,

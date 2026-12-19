@@ -26,9 +26,9 @@ def exercise(server, client, kind):
             shutil.copyfile(source, cwd / source.name)
         if kind == "tls":
             return runner["exchange"](server, client, kind, cwd)
-        if kind == "memory":
+        if kind in ("memory", "authority"):
             make_credentials(cwd)
-        name = "client" if kind == "memory" else kind
+        name = "client" if kind in ("memory", "authority") else kind
         return {name: runner["run"]([server, kind + ".cjs"], cwd)}
 
 
@@ -53,7 +53,7 @@ def main():
               "cases": []}
     cases = []
     if args.mode != "tcp":
-        cases.extend((name, name, runtime, runtime) for name in ("metadata", "memory"))
+        cases.extend((name, name, runtime, runtime) for name in ("metadata", "memory", "authority"))
     if args.mode != "protocol":
         cases.extend([("tls-server", "tls", runtime, node), ("tls-client", "tls", node, runtime),
                       ("tls-both", "tls", runtime, runtime)])

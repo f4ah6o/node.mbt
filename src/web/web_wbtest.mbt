@@ -183,6 +183,17 @@ test "socket parser checks direction, frame types and message bounds" {
 }
 
 ///|
+test "dispatcher limits apply to a whole WebSocket message" {
+  let wire = b"\x01\x02ab\x89\x01!\x80\x02cd"
+  let ignore_frame = (_, _, _) => ()
+  assert_eq(SocketReader::new(max_message=3).feed(wire, ignore_frame), 1009)
+  assert_eq(SocketReader::new(max_fragments=1).feed(wire, ignore_frame), 1009)
+  let reader = SocketReader::new(max_fragments=2, max_message=4)
+  assert_eq(reader.feed(wire, ignore_frame), 0)
+  assert_eq(reader.feed(wire, ignore_frame), 0)
+}
+
+///|
 test "timeline overflow is delivered after the listener can make space" {
   let timeline = Timeline::new()
   timeline.resource_limit = 1.0
@@ -305,4 +316,32 @@ test "monitor default layout, max 64-bit and zero-valued observations" {
   counts.record(9223372036854775807L, 0L)
   assert_eq(counts.read("max"), 9223372036854775807L)
   assert_eq(counts.percentile(100.0), 9223372036854775807L)
+}
+
+///|
+test "session storage replacements keep quota accounting atomic" {
+  let store = SessionStore::new(capacity=4)
+  assert_true(store.put("a", "💻"))
+  assert_eq(store.used, 3)
+  assert_true(store.put("b", ""))
+  assert_false(store.put("a", "123"))
+  assert_eq(store.values.get("a"), Some("💻"))
+  assert_eq(store.used, 4)
+  assert_true(store.put("a", ""))
+  store.delete("b")
+  store.delete("b")
+  assert_eq(store.used, 1)
+  assert_true(store.put("b", "12"))
+}
+
+///|
+test "session keys follow UTF-16LE byte order including prefixes" {
+  let store = SessionStore::new()
+  for key in ["b", "aa", "☃", "2", "11", "a", ""] {
+    assert_true(store.put(key, ""))
+  }
+  assert_eq(store.keys(), ["", "☃", "11", "2", "a", "aa", "b"])
+  store.delete("2")
+  assert_true(store.put("ab", "value"))
+  assert_eq(store.keys(), ["", "☃", "11", "a", "aa", "ab", "b"])
 }

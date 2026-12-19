@@ -30,6 +30,27 @@ if test "${1:-}" = --tls-framework-client; then
     --out "$results/tls-apps.json" --mode client --app framework --repeat 5
   exit $?
 fi
+if test "${1:-}" = --tls-onread; then
+  python3 tests/tls/run.py --node "$node26" --runtime dist/node-mbt --out "$results/tls.json" \
+    --only onread-static onread-explicit onread-dynamic onread-burst
+  exit $?
+fi
+if test "${1:-}" = --grpc; then
+  python3 tests/http2/grpc.py --node "$node26" --modules "${2:-tests/apps/node_modules}" --out "$results/grpc.json"
+  exit $?
+fi
+if test "${1:-}" = --multiplex-immediate; then
+  python3 tests/http/clients.py --node "$node26" --out "$results/http-clients.json" --app undici-multiplex --immediate-trailers
+  exit $?
+fi
+if test "${1:-}" = --multiplex; then
+  python3 tests/http/clients.py --node "$node26" --out "$results/http-clients.json" --app undici-multiplex
+  exit $?
+fi
+if test "${1:-}" = --http-clients; then
+  python3 tests/http/clients.py --node "$node26" --out "$results/http-clients.json"
+  exit $?
+fi
 if test "${1:-}" = --dsh-standalone; then
   python3 tests/integration/loopback.py --work "${EMOON_WORK:-../phase-artifacts/work/path}" \
     --node "$node26" --out "$results/dsh" --standalone-only dist/node-mbt --dsh-ready
@@ -90,15 +111,22 @@ python3 tests/net/run.py --node "$node26" --runtime dist/node-mbt --out "$result
 python3 tests/tls/run.py --node "$node26" --runtime dist/node-mbt --out "$results/tls.json" || status=1
 python3 tests/http/run.py --node "$node26" --runtime dist/node-mbt --out "$results/http.json" || status=1
 python3 tests/web/run.py --node "$node26" --runtime dist/node-mbt --out "$results/web.json" || status=1
-python3 tests/stream/run.py --node "$node26" --suite stream --suite async_hooks --suite readline --out "$results/stream.json" || status=1
+python3 tests/stream/run.py --node "$node26" --suite stream --suite async_hooks --suite readline \
+  --suite console --suite repl --suite domain --out "$results/stream.json" || status=1
 python3 tests/apps/npm_offline.py --node "$node26" --out "$results/npm.json" || status=1
 python3 tests/stream/packages.py --node "$node26" --out "$results/stream-apps.json" || status=1
 python3 tests/worker/run.py --node "$node26" --runtime dist/node-mbt --out "$results/worker.json" || status=1
 python3 tests/http2/run.py "${modules[@]}" --node "$node26" --runtime dist/node-mbt --out "$results/http2.json" || status=1
 python3 tests/https/run.py --node "$node26" --runtime dist/node-mbt --out "$results/https.json" || status=1
+python3 tests/wasm/run.py "${modules[@]}" --node "$node26" --out "$results/wasm.json" || status=1
+python3 tests/zlib/zip_interop.py --node "$node26" --runtime dist/node-mbt --out "$results/zip-interop.json" || status=1
 python3 tests/zlib/run.py --node "$node26" --runtime dist/node-mbt --out "$results/zlib.json" || status=1
 if test -d tests/apps/node_modules; then
+  python3 tests/apps/program_name.py --node "$node26" --out "$results/program-name.json" || status=1
+  python3 tests/serialization/webpack_cache.py --node "$node26" --hash default --out "$results/webpack-cache.json" || status=1
+  python3 tests/http2/grpc.py --node "$node26" --out "$results/grpc.json" || status=1
   python3 -B tests/serialization/run.py --node "$node26" --out "$results/serialization.json" || status=1
+  python3 tests/http/clients.py --node "$node26" --out "$results/http-clients.json" || status=1
   python3 tests/apps/run.py --node "$node26" --runtime dist/node-mbt --out "$results/apps.json" || status=1
   python3 tests/fs/packages.py --node "$node26" --modules tests/apps/node_modules --out "$results/fs-apps.json" || status=1
   python3 tests/worker/apps.py --node "$node26" --out "$results/worker-apps.json" || status=1

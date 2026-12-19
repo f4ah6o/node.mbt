@@ -20,12 +20,17 @@ ROOT = HERE.parents[1]
 ENV = {"PATH": "/nonexistent", "LANG": "C.UTF-8", "TZ": "UTC"}
 CASES = {
     "api": ["api.cjs"],
+    "peer-end": ["peer-end.cjs"],
     "address": ["address.cjs"],
     "address-parse": ["parse.cjs"],
     "lookup": ["lookup.cjs"],
     "lookup-requests": ["lookup-requests.cjs"],
+    "lookup-performance": ["lookup-performance.cjs"],
     "dns-api": ["dns-api.cjs"],
     "dns-records": ["dns.cjs"],
+    "dns-requests": ["dns.cjs", "requests"],
+    "diagnostics": ["diagnostics.cjs"],
+    "diagnostics-offline": ["diagnostics.cjs", "offline"],
     "dns-tcp": ["dns-tcp.cjs"],
     "dns-failover": ["dns-failover.cjs"],
     "lifecycle": ["lifecycle.cjs"],
@@ -68,6 +73,11 @@ OFFICIAL = (
     "test-dgram-send-invalid-msg-type", "test-net-write-arguments", "test-tls-basic-validations",
     "test-crypto-secret-keygen", "test-global-webcrypto", "test-crypto-hmac-independent-contexts",
     "test-dns-setservers-type-check",
+    "test-crypto-randomuuid", "test-crypto-randomuuidv7", "test-crypto-oneshot-hash-xof",
+    "test-dgram-sendto", "test-net-socket-no-halfopen-enforcer",
+    "test-dns-resolve-null-bytes", "test-net-autoselectfamily-attempt-timeout-default-value",
+    "test-crypto-randomfillsync-regression",
+    "test-diagnostics-channel-udp",
 )
 
 
@@ -204,9 +214,10 @@ def run(exe, name, cwd, source=None):
 
 
 def comparable(record):
-    # Both servers bind port zero. Preserve the raw port in the evidence above.
+    # Preserve the raw port and warning process ID in the evidence above.
     stdout = re.sub(r"^ready \d+\n", "ready <port>\n", record["stdout"])
-    return record["exit"], stdout, record["stderr"], record["side_effects"]
+    stderr = re.sub(r"(?m)^\(node:\d+\)(?= \[DEP\d+\] DeprecationWarning:)", "(node:<pid>)", record["stderr"])
+    return record["exit"], stdout, stderr, record["side_effects"]
 
 
 def classify(baseline, native):
@@ -240,7 +251,8 @@ def main():
     args = p.parse_args()
     reference = args.node.resolve()
     runtime = args.runtime.resolve()
-    data = {"node": str(reference), "runtime": str(runtime), "cases": []}
+    data = {"node": str(reference), "runtime": str(runtime), "cases": [],
+            "normalization": "Only the dynamic listener port and deprecation warning PID."}
     if args.official_only and args.only:
         p.error("--only and --official-only select independent suites")
     data["binary_sha256"] = hashlib.sha256(runtime.read_bytes()).hexdigest()

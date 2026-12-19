@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import build_sqlite
 from build_zlib import ARCHIVE_SHA256, LIBRARY, SOURCES, verify_symbols
 
 p = argparse.ArgumentParser()
@@ -47,6 +48,28 @@ report["zlib_verified"] = (
     objects == [Path(source).stem + ".o" for source in SOURCES] and
     symbols == manifest["defined_symbols"]
 )
+# Verify the actual archive members, not just the successful compiler log.
+sqlite = root / "build/sqlite"
+sql_manifest = json.loads((sqlite / "manifest.json").read_text())
+sql_object = subprocess.check_output(["ar", "p", str(root / "build/host.a"), "sqlite3.o"])
+sql_digest = hashlib.sha256(sql_object).hexdigest()
+report["sqlite"] = dict(object_in_host=sql_digest, manifest=sql_manifest)
+report["sqlite_verified"] = (
+    ARCHIVE_SHA256 == sql_manifest["archive_sha256"] and
+    sql_manifest["inputs"] == build_sqlite.SOURCES and
+    sql_manifest["argv"][-len(build_sqlite.FLAGS) - 4:] ==
+        build_sqlite.FLAGS + ["-c", "sqlite3.c", "-o", "sqlite3.o"] and
+    sql_digest == sql_manifest["object_sha256"] == build_sqlite.sha(sqlite / "sqlite3.o") and
+    "host.a(sqlite3.o)" in inputs and "sqlite3_prepare_v3" in inputs and
+    "sqlite3_load_extension" not in inputs
+)
+wasm = root / ".deps/wasmtime-v51.0.2-x86_64-linux-c-api"
+wasm_digest = build_sqlite.sha(wasm / "lib/libwasmtime.a")
+report["wasmtime"] = dict(version="51.0.2", archive_sha256=wasm_digest)
+report["wasmtime_verified"] = (
+    wasm_digest == "aaa8c1d9ad78f34ae4ec3196854d515e55e9e0ea2b50299358accf279e985e4e" and
+    "libwasmtime.a(" in inputs and "wasm_engine_new" in inputs and "wasmtime_module_new" in inputs
+)
 report["linked_system_libraries"] = sorted(set(re.findall(
     r"Shared library: \[([^\]]+)\]", (out / "dynamic.txt").read_text())))
 trace = out / "exec.trace"
@@ -71,5 +94,6 @@ with tempfile.TemporaryDirectory() as temp:
 print("libnode/v8", report["libnode_or_v8_hits"], "QuickJS", report["quickjs_linked"],
       "trace", report["trace"]["status"])
 if (report["libnode_or_v8_hits"] or not report["quickjs_linked"] or
+        not report["sqlite_verified"] or not report["wasmtime_verified"] or
         not report["zlib_verified"] or report["trace"]["status"] == "FAIL"):
     raise SystemExit(1)

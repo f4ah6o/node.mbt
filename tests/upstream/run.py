@@ -26,6 +26,7 @@ SHA = "b41e7fba2d7ecb25d3a6155bb6a4308023ac1df783e05ae078d3e24340235f4b"
 # These are upstream files, including the test harness. No rewriting, preload,
 # environment flag for skipping checks, or substitutions in the tested code.
 FIXTURES = {
+    "repl-load-multiline.js", "repl-load-multiline-no-trailing-newline.js",
     "empty.txt", "x.txt", "loop.js", "baz.js", "a.js", "path-resolve.js",
     "mime-whatwg.js", "mime-whatwg-generated.js", "url-tests-additional.js",
     "url-searchparams.js", "wpt/url/resources/urltestdata.json",
@@ -41,7 +42,14 @@ FIXTURES = {
     "test-runner/test-id-fixture.js", "test-runner/mock-timers-with-timeout.js",
     "test-runner/diagnostics-channel-bindstore-end.js",
     "test-runner/diagnostics-channel-error-test.js", "test-runner/throws-after-test.mjs",
-    "test-runner/filtered-suite-async-build.mjs",
+    "test-runner/filtered-suite-async-build.mjs", "test-runner/tagged.js", "empty.js",
+    "test-runner/throws_sync_and_async.js", "test-runner/log-events/basic.mjs",
+    "test-runner/reporters.js", "test-runner/default-behavior/index.test.js",
+    "test-runner/custom_reporters/custom.mjs", "test-runner/custom_reporters/custom.js",
+    "test-runner/custom_reporters/custom.cjs", "test-runner/custom_reporters/throwing.js",
+    "test-runner/custom_reporters/throwing-async.js",
+    "test-runner/node_modules/reporter-cjs/package.json", "test-runner/node_modules/reporter-cjs/index.js",
+    "test-runner/node_modules/reporter-esm/package.json", "test-runner/node_modules/reporter-esm/index.mjs",
 }
 EXCLUDED = {
     "test-fs-promises-file-handle-readFile.js":
@@ -160,6 +168,7 @@ def normalized(text):
     # Preserve repeated close operands and identities within a set of log
     # messages. The two unmanaged-mode warnings originate in separate Workers
     # with different opens. OS descriptor reuse across Workers is optional.
+    text = re.sub(r"(?<=\.removeme-fs-readfile-)\d+(?=-)", "<pid>", text)
     identities = {}
     def fd(match):
         number = match.group(2)
@@ -200,6 +209,11 @@ def classify(a, b, diff):
     if re.search(skipped, a["stdout"], re.I):
         return "SKIP" if re.search(skipped, b["stdout"], re.I) else "REFERENCE_SKIP"
     if re.search(skipped, b["stdout"], re.I):
+        return "CANDIDATE_SKIP"
+    count_skips = r"^ℹ skipped ([0-9]+)$"
+    skipped_a = re.search(count_skips, a["stdout"], re.MULTILINE)
+    skipped_b = re.search(count_skips, b["stdout"], re.MULTILINE)
+    if skipped_a and skipped_b and int(skipped_a.group(1)) < int(skipped_b.group(1)):
         return "CANDIDATE_SKIP"
     if diff:
         return "DIFF"
@@ -264,7 +278,7 @@ def main():
     opts.out.parent.mkdir(exist_ok=True, parents=True)
     report = dict(reference=VERSION, commit=COMMIT, archive=ARCHIVE, sha256=SHA,
                   reference_sha256=sha(opts.node), runtime_sha256=sha(opts.runtime),
-                  normalization="Ignore warning PID, node:test duration, en-US wall time and OS file descriptor IDs only. Keep close operand equality. Separate Worker warnings refer to independent opens.",
+                  normalization="Ignore warning and temporary readFile filename PIDs, node:test duration, en-US wall time and OS file descriptor IDs only. Keep close operand equality. Separate Worker warnings refer to independent opens.",
                   planned=len(tests), tests=[])
     with tempfile.TemporaryDirectory(prefix="node-mbt-node-source-") as tmp:
         tree = Path(tmp)

@@ -605,6 +605,17 @@ for (const f of [()=>Intl.NumberFormat('en',{style:'currency'}),()=>Intl.NumberF
 }
 
 
+CASES["inline"] = {
+    "combined": {"__entry__":"-pe", "__args__":["process.execArgv.join('|')"]},
+    "print-eval": {"__entry__":"-p", "__args__":["-e","8+5"]},
+    "eval-option": {"__entry__":"--eval=console.log(process.argv.slice(1).join('|'))",
+                    "__args__":["--","-x","y"]},
+    "after-source": {"__entry__":"-e", "__args__":["console.log(process.execArgv.length)", "--no-warnings"]},
+    "escape-negative": {"__entry__":"-p", "__args__":[r"\-1"]},
+    "stdin-print": {"__entry__":"--print", "__stdin__":"6 * 7"},
+    "repeat-eval": {"__entry__":"-p", "__args__":["1+2","-e","2+3"]},
+}
+CASES["sqlite"] = runpy.run_path(str(ROOT / "tests/sqlite/cases.py"))["CASES"]
 CASES["resolution"] = runpy.run_path(str(ROOT / "tests/loader/cases.py"))["CASES"]
 CASES["signals"] = runpy.run_path(str(ROOT / "tests/loader/signals.py"))["CASES"]
 CASES["cluster"] = runpy.run_path(str(ROOT / "tests/loader/cluster.py"))["CASES"]
@@ -617,6 +628,7 @@ def digest(path):
 
 
 def write_sources(cwd, files):
+    cwd.mkdir(parents=True, exist_ok=True)
     for filename, content in files.items():
         if filename.startswith("__"):
             continue
@@ -626,7 +638,7 @@ def write_sources(cwd, files):
 
 
 def execute(binary, cwd, files):
-    entry = next(iter(files))
+    entry = files.get("__entry__", next(iter(files)))
     argv = [str(binary), *files.get("__flags__", []), entry, *files.get("__args__", [])]
     env = {"TEST_VALUE": "dummy", "PATH": "/nonexistent", "LANG": "C.UTF-8",
            "TZ": "UTC", "TMPDIR": str(cwd), "NODE_DISABLE_COMPILE_CACHE": "1"}

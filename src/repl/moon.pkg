@@ -1,1 +1,5 @@
+import {
+  "moonbitlang/core/deque",
+}
+
 supported_targets = "+js"

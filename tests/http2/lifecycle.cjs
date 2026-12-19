@@ -88,10 +88,36 @@ async function active(fail) {
   b.destroy();
 }
 
+async function pausedAtEnd() {
+  const [a, b] = pair();
+  const events = [];
+  const server = http2.performServerHandshake(a);
+  const client = http2.connect('http://127.0.0.1', { createConnection: () => b });
+  server.once('stream', stream => {
+    stream.resume();
+    stream.respond({}, { waitForTrailers: true });
+    stream.on('wantTrailers', () => stream.sendTrailers({ 'x-end': 'yes' }));
+    stream.end('last');
+  });
+  await once(client, 'connect');
+  const request = client.request({});
+  request.on('data', chunk => {
+    events.push(['data', chunk.toString()]);
+    request.pause();
+  });
+  request.on('trailers', fields => events.push(['trailers', fields['x-end'], request.readableFlowing]));
+  request.on('end', () => events.push(['end', request.readableLength, request.readableFlowing]));
+  await once(request, 'close');
+  record('paused', events, request.rstCode);
+  await new Promise(resolve => client.close(resolve));
+  server.close();
+}
+
 async function main() {
   for (const mode of ['close', 'ping', 'destroy']) await pending(mode);
   await active(false);
   await active(true);
+  await pausedAtEnd();
   clearTimeout(watchdog);
   console.log('closed');
 }

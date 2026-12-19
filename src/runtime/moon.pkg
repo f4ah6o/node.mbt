@@ -16,6 +16,8 @@ import {
   "f4ah6o/node/serialization",
   "f4ah6o/node/repl",
   "f4ah6o/node/console",
+  "f4ah6o/node/wasm",
+  "f4ah6o/node/sqlite",
   "f4ah6o/node/web",
   "f4ah6o/node/worker",
   "f4ah6o/node/stream",

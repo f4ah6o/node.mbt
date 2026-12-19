@@ -178,6 +178,7 @@ int nm_qjs_wait_end(JSContext *ctx, void *handle) {
 
 
 def adapt_worker(source: str) -> str:
+    source = _shared_growth(source)
     start = "static JSValue js_atomics_wait(JSContext *ctx,"
     end = "static JSValue js_atomics_notify(JSContext *ctx,"
     if source.count(start) != 1 or source.count(end) != 1:
@@ -291,5 +292,138 @@ int nm_qjs_view_flags(JSValueConst value)
     JSArrayBuffer *buffer = view->buffer->u.array_buffer;
     int rab = !buffer->shared && array_buffer_is_resizable(buffer);
     return (view->track_rab ? 1 : 0) | (rab ? 2 : 0);
+}
+"""
+
+
+def _shared_growth(source: str) -> str:
+    """Track growable SAB length across QuickJS contexts and native threads."""
+    def replace(old: str, new: str) -> None:
+        nonlocal source
+        if source.count(old) != 1:
+            raise SystemExit("QuickJS growable SharedArrayBuffer changed; review " + old)
+        source = source.replace(old, new)
+
+    # All wrappers keep the same stable pointer, backed by the existing SAB
+    # allocation hooks. The length hook atomically accesses just the header.
+    # A context never follows a JSObject pointer owned by another thread.
+    callback = "    int (*nm_shared_length)(void *, int);"
+    field = "    JSSharedArrayBufferFunctions sab_funcs;"
+    replace(field, field + "\n" + callback)
+    field = "    int byte_length; /* 0 if detached */"
+    replace(field, field + "\n" + callback)
+    # shared_allocate returns zeroed storage. Repeating the memset over a
+    # growable buffer's full maximum would commit even its unused tail.
+    replace("            memset(abuf->data, 0, sab_alloc_len);",
+            "            if (!rt->nm_shared_length) memset(abuf->data, 0, sab_alloc_len);")
+    init = "    abuf->shared = (class_id == JS_CLASS_SHARED_ARRAY_BUFFER);"
+    replace(init, init + """
+    abuf->nm_shared_length = abuf->shared && max_len ? rt->nm_shared_length : NULL;
+    if (abuf->nm_shared_length)
+        abuf->byte_length = abuf->nm_shared_length(abuf->data, alloc_flag ? (int)len : -1);""")
+    decl = "static BOOL typed_array_is_oob(JSObject *p);"
+    replace(decl, decl + """
+static void js_array_buffer_update_typed_arrays(JSArrayBuffer *abuf);
+
+static inline void nm_refresh_shared(JSArrayBuffer *abuf)
+{
+    if (unlikely(abuf && abuf->nm_shared_length != NULL)) {
+        int len = abuf->nm_shared_length(abuf->data, -1);
+        if (len > abuf->byte_length) {
+            abuf->byte_length = len;
+            js_array_buffer_update_typed_arrays(abuf);
+        }
+    }
+}
+
+static inline void nm_refresh_view(JSObject *p)
+{
+    if (p->class_id >= JS_CLASS_UINT8C_ARRAY && p->class_id <= JS_CLASS_FLOAT64_ARRAY &&
+        p->u.typed_array)
+        nm_refresh_shared(p->u.typed_array->buffer->u.array_buffer);
+}
+""")
+    # The original engine serializes the maximum size, but supplies a null
+    # deallocator when reading it back. Shared stores always use sab_free.
+    replace("""                                       JS_CLASS_SHARED_ARRAY_BUFFER,
+                                       data_ptr,
+                                       NULL, NULL, FALSE);""", """                                       JS_CLASS_SHARED_ARRAY_BUFFER,
+                                       data_ptr,
+                                       ctx->rt->nm_shared_length ? js_array_buffer_free : NULL,
+                                       NULL, FALSE);""")
+    replace("static BOOL typed_array_is_oob(JSObject *p);",
+            "static BOOL typed_array_is_oob(JSObject *p);\n"
+            "static void js_array_buffer_free(JSRuntime *, void *, void *);")
+    # The original resize path uses a length field local to one wrapper.
+    anchor = "    // TODO(bnoordhuis) support externally managed RABs\n    if (abuf->free_func != js_array_buffer_free)"
+    replace(anchor, """    if (abuf->nm_shared_length) {
+        if (len < 0 || len > abuf->max_byte_length ||
+            abuf->nm_shared_length(abuf->data, (int)len) < 0)
+            return JS_ThrowRangeError(ctx, "invalid array buffer length");
+        nm_refresh_shared(abuf);
+        return JS_UNDEFINED;
+    }
+""" + anchor)
+    # Refresh before observing the logical size or attaching a new view.
+    def before(line: str, call: str) -> None:
+        indent = line[:len(line) - len(line.lstrip())]
+        replace(line, indent + call + "\n" + line)
+
+    for line in (
+        "    /* return 0 if detached */\n    return JS_NewUint32(ctx, abuf->byte_length);",
+        "    len = abuf->byte_length;\n\n    if (JS_ToInt64Clamp(ctx, &start, argv[0], 0, len, len))",
+        "    if (offset > abuf->byte_length)\n        return JS_ThrowRangeError(ctx, \"invalid byteOffset\");",
+        "    // RAB could have been resized in js_create_from_ctor()",
+        "    old_len = p->u.array.count;\n    \n    if (JS_ToIndex(ctx, &idx, idx_val))",
+        "    bc_put_u8(s, BC_TAG_SHARED_ARRAY_BUFFER);",
+        "                if ((offset + (len << size_log2)) > abuf->byte_length) {",
+    ):
+        before(line, "nm_refresh_shared(abuf);")
+    before("    return p->u.array_buffer;\n}\n\n/* return NULL if exception.",
+           "nm_refresh_shared(p->u.array_buffer);")
+    replace("            abuf = p->u.array_buffer;\n            if (JS_IsUndefined(argv[2])) {",
+            "            abuf = p->u.array_buffer;\n            nm_refresh_shared(abuf);\n"
+            "            if (JS_IsUndefined(argv[2])) {")
+    for typ in ("typed_array", "dataview"):
+        index = source.index("static BOOL " + typ + "_is_oob(JSObject *p)\n{")
+        pos = source.index("    if (abuf->detached)", index)
+        if pos > index + 600:
+            raise SystemExit("Review QuickJS view bounds")
+        source = source[:pos] + "    nm_refresh_shared(abuf);\n" + source[pos:]
+    # The fast path for direct access remains valid for existing indices.
+    # A miss goes to GetPropertyInternal. SetPropertyValue can instead
+    # return immediately, so it needs its own check for newly valid indices.
+    for line in (
+        "                    if (idx < p->u.array.count) {\n                        /* we avoid duplicating the code */",
+        "                num_keys_count += p->u.array.count;",
+        "                if (idx < p->u.array.count) {\n                    if (desc) {",
+        "            if (JS_AtomIsArrayIndex(ctx, &idx, atom) &&\n                idx < p->u.array.count) {",
+        "            /* if the typed array is detached, p->u.array.count = 0 */",
+        "        it->atom_count = p->u.array.count;",
+        "                return js_typed_array_constructor_ta(ctx, new_target, argv[0],",
+        "    return p;\n}\n\n// is the typed array detached or out of bounds relative to its RAB?",
+    ):
+        before(line, "nm_refresh_view(p);")
+    before("                    if (idx < p1->u.array.count) {", "nm_refresh_view(p1);")
+    before("        idx = JS_VALUE_GET_INT(prop);\n        switch(p->class_id) {\n        case JS_CLASS_ARRAY:\n"
+           "            if (unlikely(idx >= (uint32_t)p->u.array.count)) {",
+           "nm_refresh_view(p);")
+    return source + """
+void nm_qjs_shared_length(JSRuntime *rt, int (*length)(void *, int))
+{
+    rt->nm_shared_length = length;
+}
+
+JSValue nm_qjs_clone_shared(JSContext *ctx, JSValueConst self,
+                            int argc, JSValueConst *argv)
+{
+    JSArrayBuffer *abuf = JS_GetOpaque2(ctx, argv[0], JS_CLASS_SHARED_ARRAY_BUFFER);
+    if (!abuf) return JS_EXCEPTION;
+    nm_refresh_shared(abuf);
+    uint64_t maximum = abuf->max_byte_length;
+    return js_array_buffer_constructor3(ctx, JS_UNDEFINED, abuf->byte_length,
+                                       abuf->max_byte_length >= 0 ? &maximum : NULL,
+                                       JS_CLASS_SHARED_ARRAY_BUFFER, abuf->data,
+                                       js_array_buffer_free, NULL, FALSE);
 }
 """

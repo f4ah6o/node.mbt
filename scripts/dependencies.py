@@ -37,8 +37,28 @@ if sys.argv[1:] == ["--upstream"]:
             "https://nodejs.org/dist/v26.15.0/node-v26.15.0.tar.xz",
             "b41e7fba2d7ecb25d3a6155bb6a4308023ac1df783e05ae078d3e24340235f4b")
     raise SystemExit(0)
+if sys.argv[1:] == ["--wasmtime"]:
+    prefix = "wasmtime-v51.0.2-x86_64-linux-c-api"
+    source = acquire(prefix + ".tar.xz",
+                     "https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.2/" +
+                     prefix + ".tar.xz",
+                     "f3ba9833ebf8de262d21e1fa0c3ad584911d4525719d17c4ad912edf3efdfd72")
+    with tarfile.open(source) as tar:
+        for entry in tar:
+            if not entry.isfile():
+                continue
+            if entry.name.startswith(prefix + "/include/") or entry.name in (
+                prefix + "/lib/libwasmtime.a", prefix + "/LICENSE"
+            ):
+                tar.extract(entry, deps, filter="data")
+    verify(deps / prefix / "lib/libwasmtime.a",
+           "aaa8c1d9ad78f34ae4ec3196854d515e55e9e0ea2b50299358accf279e985e4e")
+    for path in ("include/wasmtime.h", "lib/libwasmtime.a", "LICENSE"):
+        if not (deps / prefix / path).is_file():
+            raise SystemExit(f"Missing Wasmtime component: {path}")
+    raise SystemExit(0)
 if sys.argv[1:]:
-    raise SystemExit("usage: dependencies.py [--upstream]")
+    raise SystemExit("usage: dependencies.py [--upstream|--wasmtime]")
 
 engine = acquire("quickjs-0.2.4.zip",
                  "https://download.mooncakes.io/user/justjavac/quickjs/0.2.4.zip",

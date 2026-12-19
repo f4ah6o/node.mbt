@@ -11,13 +11,19 @@ priv struct SocketReader {
   mut opcode : Int32
   mut message_op : Int32
   mut fragments : Int32
+  max_fragments : Int32
+  max_message : Int32
   mut final_frame : Bool
   compression : Bool
   mut compressed : Bool
 }
 
 ///|
-fn SocketReader::new(compression~ : Bool = false) -> SocketReader {
+fn SocketReader::new(
+  compression~ : Bool = false,
+  max_message~ : Int32 = MAX_MESSAGE,
+  max_fragments~ : Int32 = MAX_FRAGMENTS,
+) -> SocketReader {
   {
     header: FixedArray::make(10, b'\x00'),
     control: @buffer.Buffer(),
@@ -28,6 +34,8 @@ fn SocketReader::new(compression~ : Bool = false) -> SocketReader {
     opcode: 0,
     message_op: 0,
     fragments: 0,
+    max_fragments,
+    max_message,
     final_frame: false,
     compression,
     compressed: false,
@@ -83,8 +91,8 @@ fn SocketReader::begin(self : SocketReader) -> Int32 {
     }
   }
   if opcode < 8 {
-    if length > MAX_MESSAGE - self.message.length() ||
-      self.fragments >= MAX_FRAGMENTS {
+    if length > self.max_message - self.message.length() ||
+      self.fragments >= self.max_fragments {
       return 1009
     }
     self.fragments += 1
@@ -242,27 +250,30 @@ fn deflate_options(value : String, accept : (Int32, Bool) -> Unit) -> Bool {
 
 ///|
 extern "js" fn bind_socket(
-  make : (Bool) -> SocketReader,
+  make : (Bool, Int32, Int32) -> SocketReader,
   feed : (SocketReader, Bytes, (Int32, Bytes, Bool) -> Unit) -> Int32,
   frame : (Int32, Int32) -> Bytes,
   valid : (Int32, Bool) -> Bool,
   upgrade : (Int32, String, String) -> Bool,
   deflate : (String, (Int32, Bool) -> Unit) -> Bool,
   max_message : Int32,
+  max_fragments : Int32,
 ) -> Unit =
-  #| (make, feed, frame, valid, upgrade, deflate, maxMessage) => {
-  #|   globalThis.__nodeMbt.webCore.socket = { make, feed, frame, valid, upgrade, deflate, maxMessage };
+  #| (make, feed, frame, valid, upgrade, deflate, maxMessage, maxFragments) => {
+  #|   globalThis.__nodeMbt.webCore.socket = { make, feed, frame, valid, upgrade, deflate, maxMessage, maxFragments };
   #| }
 
 ///|
 fn install_socket() -> Unit {
   bind_socket(
-    compression => SocketReader::new(compression~),
+    (compression, max_message, max_fragments) =>
+      SocketReader::new(compression~, max_message~, max_fragments~),
     SocketReader::feed,
     frame_prefix,
     close_code,
     upgrade_ok,
     deflate_options,
     MAX_MESSAGE,
+    MAX_FRAGMENTS,
   )
 }

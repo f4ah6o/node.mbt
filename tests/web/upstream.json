@@ -45,6 +45,9 @@
     "parallel/test-perf-hooks-monitor-event-loop-delay-resolution.js": "7f73a0aa2e4f9ede5055c7caa20b7e0a5fece784b272e75bb532b372d905803f",
     "parallel/test-perf-hooks-histogram.js": "1ebc11653f228b52cbad5b49aa369424ea3bb77b72393e6d6fa80a66777e30fd",
     "parallel/test-perf-hooks-timerify-histogram-sync.mjs": "4f47b37cea6bf611f19a8c980bd51514d5f55c8dc65d32256ff8aea22ba2f60e",
-    "parallel/test-perf-hooks-timerify-histogram-async.mjs": "1fecd865e536ceaa3c1683033bafd893f1a91768120caf98c067058fcde5e884"
+    "parallel/test-perf-hooks-timerify-histogram-async.mjs": "1fecd865e536ceaa3c1683033bafd893f1a91768120caf98c067058fcde5e884",
+    "common/tmpdir.js": "b59ceadb44175081bc39f264a2190e07240136483e126337aed5782a4e044ef8",
+    "parallel/test-quotaexceedederror.js": "0c58854d6642e9297898ea86f55b15cd7558ff089569c30f1f92d09978ac6d71",
+    "parallel/test-webstorage.js": "005ea42ca8a06dc754ad705eaaefa35a3745c33d7b84152824340d06913880c4"
   }
 }

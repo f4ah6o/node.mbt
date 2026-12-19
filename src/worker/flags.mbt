@@ -21,7 +21,11 @@ fn worker_flags(
       None => (flag, None)
     }
     match key {
-      "--no-warnings" | "--no-deprecation" | "--no-addons" =>
+      "--no-warnings"
+      | "--no-deprecation"
+      | "--no-addons"
+      | "--webstorage"
+      | "--no-webstorage" =>
         if inline is None {
           apply(flag)
         } else {
@@ -31,6 +35,7 @@ fn worker_flags(
       | "-r"
       | "--import"
       | "--conditions"
+      | "--localstorage-file"
       | "-C"
       | "--input-type" =>
         if inline is Some(_) {

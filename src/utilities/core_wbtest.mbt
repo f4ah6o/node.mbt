@@ -19,6 +19,27 @@ test "ANSI closing codes are local to an attribute" {
 }
 
 ///|
+test "RegExp rendering keeps escapes together and rotates group colors" {
+  let starts : FixedArray[String] = ["0", "1", "2", "3", "4"]
+  let ends : FixedArray[String] = [" ", " ", " ", " ", " "]
+  assert_eq(
+    highlight_regexp("/(\\d{2})[a-z]/iu", starts, ends),
+    "0/ 1( 3\\d 2{ 42 2} 1) 1[ 2a 3- 2z 1] 0/ 1iu ",
+  )
+  assert_eq(highlight_regexp("/a/", [], []), "/a/")
+}
+
+///|
+test "an expected timeout reports a pass but cancels the run" {
+  let status = test_outcome(false, false, false, true, true)
+  let totals : FixedArray[Int32] = [0, 0, 0, 0, 0, 0, 0]
+  assert_eq(test_marker(status), "✔")
+  assert_true(record_test(totals, false, status))
+  assert_eq(totals[4], 1)
+  assert_eq(totals[3], 0)
+}
+
+///|
 test "clustered flags preserve raw token indices" {
   let tokens = []
   scan_args(
@@ -309,4 +330,34 @@ test "test ids are per run and exclusive selection keeps parents visible" {
   assert_true(selection.visible(false, false, true, false))
   assert_false(selection.visible(false, true, true, false))
   assert_eq(test_selection().allocate_id(false), 1)
+}
+
+///|
+test "tag predicates bind not, and, or with literal dots and wildcard runs" {
+  let program = compile_tag_filter("db OR (Node.* && !!FAST) and not slow")
+  assert_eq(program.error, "")
+  assert_true(program.accept(["db"]))
+  assert_true(program.accept(["node.js", "fast"]))
+  assert_false(program.accept(["node-js", "fast"]))
+  assert_false(program.accept(["node.js", "fast", "slow"]))
+  assert_true(compile_tag_filter("not *").accept([]))
+  assert_true(compile_tag_filter("!not d**b").accept(["db"]))
+  assert_true(compile_tag_filter("İ*").accept(["i\u0307dev"]))
+  assert_false(compile_tag_filter("DB").accept(["DB"]))
+  assert_true(tag_validation("u\u00a0v") != "")
+  assert_true(tag_validation("aNd") != "")
+  assert_eq(tag_validation("file$🔖"), "")
+}
+
+///|
+test "tag parser reports UTF-16 positions and malformed group boundaries" {
+  for expr in ["a b", "a & b", "(a", "()", "a)", "!", "a or not", "a or (b"] {
+    assert_true(compile_tag_filter(expr).error != "")
+  }
+  assert_eq(
+    compile_tag_filter("🔖 &&").error,
+    "unexpected token 'EOF' at position 5",
+  )
+  assert_eq(compile_tag_filter("((x)").error, "expected ')' at position 4")
+  assert_eq(compile_tag_filter("x y").error, "unexpected token at position 2")
 }

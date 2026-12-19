@@ -89,7 +89,11 @@ fn test_outcome(
       "todo-failed"
     }
   } else if cancelled {
-    "cancelled"
+    if expected {
+      "expected-cancellation"
+    } else {
+      "cancelled"
+    }
   } else if expected {
     if ok {
       "unexpected-pass"
@@ -114,7 +118,7 @@ fn record_test(
   let bucket = match status {
     "pass" | "expected-failure" => 2
     "fail" | "unexpected-pass" => 3
-    "cancelled" => 4
+    "cancelled" | "expected-cancellation" => 4
     "skipped" => 5
     _ => 6
   }

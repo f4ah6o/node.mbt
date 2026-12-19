@@ -110,10 +110,10 @@ JSValue nm_error(JSContext *ctx, int rc, const char *syscall, const char *path) 
                                   JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
         free(message);
     }
+    JS_SetPropertyStr(ctx, err, "errno", JS_NewInt32(ctx, rc));
     setstr(ctx, err, "code", code);
     setstr(ctx, err, "syscall", syscall);
     if (path) setstr(ctx, err, "path", path);
-    JS_SetPropertyStr(ctx, err, "errno", JS_NewInt32(ctx, rc));
     return err;
 }
 
@@ -171,6 +171,19 @@ static void track_rejection(JSContext *ctx, JSValueConst promise, JSValueConst r
 }
 
 static void report(JSContext *ctx, JSValueConst value) {
+    Engine *e = JS_GetContextOpaque(ctx);
+    if (e && JS_IsObject(e->runtime) && JS_IsError(ctx, value)) {
+        JSValue rendered = call_runtime(e, "formatUncaught", 1, &value);
+        const char *formatted = JS_IsString(rendered) ? JS_ToCString(ctx, rendered) : NULL;
+        if (formatted) {
+            fprintf(stderr, "%s\n", formatted);
+            JS_FreeCString(ctx, formatted);
+            JS_FreeValue(ctx, rendered);
+            return;
+        }
+        JS_FreeValue(ctx, rendered);
+        if (JS_HasException(ctx)) JS_FreeValue(ctx, JS_GetException(ctx));
+    }
     const char *text = JS_ToCString(ctx, value);
     fprintf(stderr, "%s\n", text ? text : "Uncaught JavaScript exception");
     if (JS_IsObject(value)) {
@@ -395,6 +408,8 @@ static int bindings(JSContext *ctx, JSValueConst host) {
     if (nm_install_crypto(ctx, host) < 0) return -1;
     if (nm_install_intl(ctx, host) < 0) return -1;
     if (nm_install_signals(ctx, host) < 0) return -1;
+    if (nm_install_wasm(ctx, host) < 0) return -1;
+    if (nm_install_sqlite(ctx, host) < 0) return -1;
     if (nm_install_buffer(ctx, host) < 0) return -1;
     if (nm_install_platform(ctx, host) < 0) return -1;
     if (nm_install_worker(ctx, host) < 0) return -1;

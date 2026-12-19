@@ -22,4 +22,4 @@ python3 -B tests/buffer/run.py --node "$NODE26" --official "$NODE_SOURCE" --out 
 
 共有メモリ、ファイル、Web Streams をスレッド間で転送する試験は
 [Worker の試験](../worker/README.md)に含めています。
-伸長可能な SharedArrayBuffer の複製は未対応です。
+伸長可能な `SharedArrayBuffer` は複製先でも同じデータと現在の長さを参照します。

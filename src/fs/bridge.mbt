@@ -26,6 +26,7 @@ pub fn install() -> Unit {
   install_writer()
   install_stream()
   install_handle()
+  install_file_iter()
   bind(
     flags,
     file_type,

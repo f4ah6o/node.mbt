@@ -45,4 +45,6 @@ int nm_install_vm(JSContext *ctx, JSValueConst host);
 int nm_install_intl(JSContext *ctx, JSValueConst host);
 int nm_install_signals(JSContext *ctx, JSValueConst host);
 void nm_shutdown_signals(JSContext *ctx);
+int nm_install_wasm(JSContext *ctx, JSValueConst host);
+int nm_install_sqlite(JSContext *ctx, JSValueConst host);
 #endif

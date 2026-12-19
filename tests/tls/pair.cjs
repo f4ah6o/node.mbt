@@ -1,8 +1,12 @@
 const tls = require('node:tls')
+const dc = require('node:diagnostics_channel')
 const read = require('node:fs').readFileSync
 const version = process.argv[2]
 const mutual = process.argv[3] === 'mutual'
 const report = {}
+const clients = [], accepted = []
+dc.subscribe('net.client.socket', ({ socket }) => clients.push(socket))
+dc.subscribe('net.server.socket', ({ socket }) => accepted.push(socket))
 const config = { minVersion: version, maxVersion: version, ca: read('ca.pem') }
 const server = tls.createServer({
   ...config, key: read('server.key'), cert: read('server.pem'), requestCert: mutual, allowHalfOpen: true,
@@ -35,6 +39,8 @@ server.listen(0, '127.0.0.1', () => {
   const input = []
   client.on('data', chunk => input.push(chunk))
   client.on('close', () => server.close(() => {
+    if (clients.length !== 1 || clients[0] !== client || !(clients[0] instanceof tls.TLSSocket) ||
+        accepted.length !== 1) throw new Error('incorrect TLS socket diagnostics')
     const value = Buffer.concat(input)
     if (!value.equals(Buffer.concat([Buffer.from('response:'), Buffer.from([255, 128, 127, 0]), Buffer.from('tsrif')]))) {
       throw new Error('incorrect payload')

@@ -21,6 +21,7 @@ typedef struct {
     Upload *uploads;
     JSValue events, fields;
     uint32_t nevents, nfields, max_header_pairs, local_header_limit;
+    uint64_t bytes_in, bytes_out, frames_in, frames_out;
     size_t header_bytes;
     int busy;
 } Session;
@@ -129,6 +130,7 @@ static int header(nghttp2_session *session, const nghttp2_frame *frame,
 
 static int received(nghttp2_session *session, const nghttp2_frame *frame, void *ptr) {
     Session *s = ptr;
+    s->frames_in++;
     JSContext *ctx = s->ctx;
     int32_t id = frame->hd.stream_id;
     uint8_t flags = frame->hd.flags;
@@ -198,6 +200,12 @@ static int received(nghttp2_session *session, const nghttp2_frame *frame, void *
     return 0;
 }
 
+static int sent(nghttp2_session *session, const nghttp2_frame *frame, void *ptr) {
+    Session *s = ptr;
+    s->frames_out++;
+    return 0;
+}
+
 static int chunk(nghttp2_session *session, uint8_t flags, int32_t id,
                  const uint8_t *bytes, size_t length, void *ptr) {
     Session *s = ptr;
@@ -232,7 +240,7 @@ static ssize_t provide(nghttp2_session *session, int32_t id, uint8_t *dest,
             *flags |= NGHTTP2_DATA_FLAG_EOF;
             if (u->final == 2) *flags |= NGHTTP2_DATA_FLAG_NO_END_STREAM;
         }
-        if (event(s, "sent", id, u->final, JS_UNDEFINED) < 0)
+        if (event(s, "sent", id, u->final, JS_NewInt64(s->ctx, (int64_t)u->length)) < 0)
             return NGHTTP2_ERR_CALLBACK_FAILURE;
     }
     return (ssize_t)n;
@@ -266,6 +274,7 @@ static JSValue open_session(JSContext *ctx, JSValueConst this_val,
     nghttp2_session_callbacks_set_on_begin_headers_callback(callbacks, begin_headers);
     nghttp2_session_callbacks_set_on_header_callback(callbacks, header);
     nghttp2_session_callbacks_set_on_frame_recv_callback(callbacks, received);
+    nghttp2_session_callbacks_set_on_frame_send_callback(callbacks, sent);
     nghttp2_session_callbacks_set_on_data_chunk_recv_callback(callbacks, chunk);
     nghttp2_session_callbacks_set_on_stream_close_callback(callbacks, closed);
     nghttp2_option_set_no_auto_window_update(options, 1);
@@ -475,6 +484,7 @@ static int operate(Session *s, const char *op, int32_t id, JSValueConst value, u
             ssize_t n = nghttp2_session_mem_recv(h, bytes, length);
             if (n < 0) return (int)n;
             if (!n) return NGHTTP2_ERR_PROTO;
+            s->bytes_in += (size_t)n;
             bytes += n;
             length -= (size_t)n;
         }
@@ -539,6 +549,7 @@ static JSValue step(JSContext *ctx, JSValueConst this_val, int argc, JSValueCons
         ssize_t length = nghttp2_session_mem_send(s->session, &wire);
         if (length < 0) { rc = (int)length; goto done; }
         if (length == 0) break;
+        s->bytes_out += (size_t)length;
         if (put(ctx, frames, i, JS_NewArrayBufferCopy(ctx, wire, length)) < 0) goto done;
     }
     output = JS_NewArray(ctx);
@@ -582,7 +593,13 @@ static JSValue inspect_state(JSContext *ctx, JSValueConst this_val,
         if (JS_DefinePropertyValueStr(ctx, result, key, number, JS_PROP_C_W_E) < 0) \
             goto fail; \
     } while (0)
-    if (id) {
+    if (id == -1) {
+        // This private snapshot is separate from Http2Session.state.
+        ADD_NAME("bytesWritten", s->bytes_out);
+        ADD_NAME("bytesRead", s->bytes_in);
+        ADD_NAME("framesReceived", s->frames_in);
+        ADD_NAME("framesSent", s->frames_out);
+    } else if (id) {
         nghttp2_stream *stream = nghttp2_session_find_stream(h, id);
         if (!stream) return result;
         ADD_NAME("state", nghttp2_stream_get_state(stream));

@@ -155,3 +155,44 @@ test "EOF and finish are claimed once, and both sides must complete" {
   w.set("finished", true)
   assert_true(should_destroy(r, w))
 }
+
+///|
+test "iter queues keep closing requests ordered until end is acknowledged" {
+  let queue = IterQueue::new(3, "strict")
+  let value = empty_read()
+  inspect(queue.capacity(), content="1")
+  inspect(queue.offer(value, 4, 0, false), content="accept")
+  inspect(queue.offer(value, 3, 0, false), content="wait")
+  inspect(queue.offer(value, 2, 1, false), content="overflow")
+  inspect(queue.finish(1, false), content="-1")
+  inspect(queue.capacity(), content="-1")
+  ignore(queue.take())
+  inspect(queue.offer(value, 3, 0, true), content="accept")
+  inspect(queue.offer(value, 1, 0, false), content="closed")
+  ignore(queue.take())
+  inspect(queue.finish(0, false), content="-1")
+  inspect(queue.finish(0, true), content="7")
+  inspect(queue.fail(), content="false")
+}
+
+///|
+test "iter byte limits, batch slicing, drop policies, and cancellation" {
+  inspect(iter_batch_end(0, 129), content="128")
+  inspect(iter_batch_end(128, 129), content="129")
+  let add = iter_limit(4)
+  inspect(add(3), content="3")
+  inspect(add(1), content="4")
+  inspect(add(2), content="-6")
+  let newest = IterQueue::new(1, "drop-newest")
+  let value = empty_read()
+  inspect(newest.offer(value, 1, 0, false), content="accept")
+  inspect(newest.offer(value, 3, 0, false), content="drop")
+  inspect(newest.used, content="1")
+  let oldest = IterQueue::new(1, "drop-oldest")
+  inspect(oldest.offer(value, 1, 0, false), content="accept")
+  inspect(oldest.offer(value, 3, 0, false), content="accept")
+  inspect(oldest.used, content="3")
+  inspect(oldest.fail(), content="true")
+  inspect(oldest.used, content="0")
+  inspect(oldest.finish(0, true), content="-1")
+}

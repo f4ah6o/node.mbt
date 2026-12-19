@@ -24,6 +24,10 @@ const revoked = Proxy.revocable({}, {});
 revoked.revoke();
 print(util.inspect(revoked), util.inspect(revoked.proxy, { colors:true }),
   util.inspect(revoked.proxy, { showProxy:true }), util.format('%s', revoked.proxy));
+for (const pattern of [/^(?<word>[a-z]+)\s+\k<word>$/iu, /(\d{2,5})(?:x|z)/g, /[\x41-\x5a]/]) {
+  const colored = util.inspect(pattern, { colors: true });
+  print(colored, util.stripVTControlCharacters(colored));
+}
 print(util.inspect([custom]), util.inspect({ x: { a: custom } }));
 print(util.inspect(new Map([[1, new Set([2, 3])]])));
 print(util.inspect([1, , 3]), util.inspect(Object.create(null)));

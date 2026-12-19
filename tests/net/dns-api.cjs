@@ -4,6 +4,11 @@ const cb = new dns.Resolver({ timeout: 100, tries: 1, maxTimeout: 500 })
 const promise = new promises.Resolver()
 console.log('callbacks', typeof cb.resolve4, typeof cb.resolveTlsa, typeof cb.cancel)
 console.log('promises', typeof promise.resolveSoa, typeof promise.reverse)
+for (const target of [cb, promise, dns, promises]) {
+  console.log('resolver', target.constructor.name,
+    ...['resolve', 'resolve4', 'resolveAny', 'resolveTlsa', 'reverse'].map(key =>
+      target[key].name + '/' + target[key].length))
+}
 for (const list of [[], ['[::1]'], ['127.0.0.1:53', '[::1]:53'], ['127.0.0.1:0'],
   ['127.0.0.1:5153', '127.0.0.1:5153'], ['[::1]:5153', '127.0.0.1']]) {
   cb.setServers(list)
@@ -33,6 +38,9 @@ for (const fn of [
   () => cb.setServers(['127.0.0.1:65536']),
   () => cb.setLocalAddress('localhost'),
   () => cb.resolve('dns.test', 'INVALID', () => {}),
+  () => cb.resolveTxt('name\0.test', () => {}),
+  () => promise.resolve4('name\0.test'),
+  () => promise.reverse('name\0.test'),
   () => promise.resolve4(null),
   () => cb.reverse('invalid', () => {}),
 ]) {

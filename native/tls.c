@@ -441,6 +441,11 @@ static JSValue tls_identity(JSContext *ctx, JSValueConst self, int argc, JSValue
     if (!s) return JS_EXCEPTION;
     SSL_CTX *config = JS_GetOpaque2(ctx, argv[1], context_class);
     if (!config) return JS_EXCEPTION;
+    SSL_CTX *trust = NULL;
+    if (!JS_IsNull(argv[2])) {
+        trust = JS_GetOpaque2(ctx, argv[2], context_class);
+        if (!trust) return JS_EXCEPTION;
+    }
     SSL *ssl = s->ssl;
     if (!SSL_is_server(ssl) || SSL_is_init_finished(ssl))
         return JS_Throw(ctx, tls_error(ctx, "ERR_TLS_INVALID_STATE", "Identity selection requires a pending server handshake"));
@@ -451,8 +456,8 @@ static JSValue tls_identity(JSContext *ctx, JSValueConst self, int argc, JSValue
     SSL_CTX_get0_chain_certs(config, &chain);
     SSL_certs_clear(ssl);
     int ok = cert && key && SSL_use_cert_and_key(ssl, cert, key, chain, 1) == 1 && SSL_check_private_key(ssl) == 1;
-    if (ok && JS_ToBool(ctx, argv[2]))
-        ok = SSL_set1_verify_cert_store(ssl, SSL_CTX_get_cert_store(config)) == 1;
+    if (ok && trust)
+        ok = SSL_set1_verify_cert_store(ssl, SSL_CTX_get_cert_store(trust)) == 1;
     if (!ok) return JS_Throw(ctx, tls_error(ctx, "ERR_TLS_INVALID_CONTEXT", "Invalid TLS server identity"));
     return JS_UNDEFINED;
 }

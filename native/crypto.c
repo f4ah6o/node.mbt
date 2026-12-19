@@ -193,7 +193,7 @@ static JSValue digest_step(JSContext *ctx, JSValueConst self, int argc, JSValueC
             return fail(ctx, "ERR_OSSL_EVP_NOT_XOF_OR_INVALID_LENGTH", "Invalid digest length");
         capacity = (size_t)requested;
     }
-    if (op == 3) return JS_UNDEFINED;
+    if (op == 3) return JS_NewBool(ctx, xof);
     if (capacity > INT_MAX) return JS_ThrowRangeError(ctx, "Digest too large");
     unsigned char *output = js_malloc(ctx, capacity ? capacity : 1);
     if (!output) return JS_EXCEPTION;

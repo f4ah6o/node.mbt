@@ -242,6 +242,8 @@ extern "js" fn bind(
 
 ///|
 pub fn install() -> Unit {
+  install_zip()
+  install_batches()
   bind(
     codec,
     window_bits,

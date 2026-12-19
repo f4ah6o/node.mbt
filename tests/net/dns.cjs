@@ -77,6 +77,7 @@ async function run() {
   resolver.setLocalAddress('127.0.0.1')
   const ordinary = new dns.Resolver(settings)
   ordinary.setServers(endpoints)
+  if (process.argv[2] === 'requests') return require('./dns-requests.cjs')(ordinary, resolver)
   const direct = await new Promise((resolve, reject) => {
     ordinary.resolve('dns.test', (err, addresses) => err ? reject(err) : resolve(addresses))
   })

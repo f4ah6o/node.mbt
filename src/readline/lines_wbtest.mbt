@@ -33,3 +33,10 @@ test "split CSI, meta Unicode, modified navigation and SS3 keys" {
   assert_eq(decode_key("\u001b[6^").name, "pagedown")
   assert_eq(decode_key("\u001b[200~").name, "paste-start")
 }
+
+///|
+test "terminal cells count emoji presentations and unpainted marks" {
+  assert_true(position("❌✅🇯🇵", 0, 8) == [8, 0])
+  assert_true(position("0️⃣☺️", 0, 8) == [2, 0])
+  assert_true(position("￥¥", 0, 8) == [3, 0])
+}

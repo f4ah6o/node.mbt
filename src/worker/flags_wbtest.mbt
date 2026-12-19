@@ -36,3 +36,22 @@ test "explicit worker options reject process settings and missing values" {
     "--max_old_space_size=32", "--title=x", "--require requires an argument",
   ])
 }
+
+///|
+test "worker web storage flags preserve the file and enable switch" {
+  let args = []
+  let bad = []
+  worker_flags(
+    [
+      "--webstorage", "--localstorage-file=store.db", "--no-webstorage", "--localstorage-file",
+    ],
+    false,
+    value => args.push(value),
+    value => bad.push(value),
+    _ => (),
+  )
+  assert_eq(args, [
+    "--webstorage", "--localstorage-file=store.db", "--no-webstorage",
+  ])
+  assert_eq(bad, ["--localstorage-file requires an argument"])
+}

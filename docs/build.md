@@ -13,13 +13,15 @@ Ubuntu 24.04 で使った MoonBit は `moon 0.1.20261207`、`moonc v1.0.0-rc2+ca
 | TLS、HTTP/2、圧縮、国際化 | `libssl-dev`、`libnghttp2-dev`、`libbrotli-dev`、`libzstd-dev`、`libicu-dev` |
 | 回帰試験 | `openssl`、`strace`、Google Chrome または Chromium、npm 同梱の Node.js v26.15.0 |
 
-`make deps` が HTTPS で取得するファイルは次の 3 個です。
+`make deps` が HTTPS で取得するファイルは次の 4 個です。
 オフラインで再ビルドする場合は、空のチェックアウトの `.deps/` に同名で置いてください。
 ダウンロード元と照合する SHA-256 は [scripts/dependencies.py](../scripts/dependencies.py) に固定しています。
 
 - `quickjs-0.2.4.zip` から QuickJS の C ソースを取り出します。
 - `libuv-v1.48.0.tar.gz` からヘッダーを取り出し、実行時にはシステムの `libuv.so.1` を使います。
-- `node-v26.15.0.tar.xz` から Chromium zlib のファイルを選び、圧縮ライブラリだけをビルドします。
+- `wasmtime-v51.0.2-x86_64-linux-c-api.tar.xz` から Wasmtime のヘッダーと静的ライブラリを取り出します。
+  アーカイブと `libwasmtime.a` の SHA-256 をそれぞれ照合します。
+- `node-v26.15.0.tar.xz` から Chromium zlib と SQLite の C ソースとヘッダーを選んでビルドします。
   同じアーカイブから比較試験用の npm と公式のテストファイルも取り出します。
 
 ## 独立版の作成

@@ -27,14 +27,17 @@ def exercise(server, client, modules, fixture, settings):
             shutil.copyfile(HERE.parent / "apps/fixtures/hono-app.mjs", directory / "hono-app.mjs")
             shutil.copyfile(HERE.parent / "http2/app-client.cjs", directory / "app-client.cjs")
         (directory / "app-settings.json").write_text(json.dumps(settings))
+        if settings.get("upload"):
+            (directory / "fixture.bin").write_bytes(bytes(range(256)) * 512 + "送信".encode("utf-8"))
         (directory / "node_modules").symlink_to(modules, target_is_directory=True)
+        credentials = {"pfx": settings.get("pfx", False)}
         if client is None:
             if not (directory / "memory.cjs").exists():
                 shutil.copyfile(HERE / "apps/memory.cjs", directory / "memory.cjs")
             shutil.copyfile(HERE.parent / "http2" / "duplex.cjs", directory / "duplex.cjs")
-            make_credentials(directory)
+            make_credentials(directory, **credentials)
             return {"application": runner["run"]([server, "memory.cjs"], directory)}
-        return runner["exchange"](server, client, "tls", directory)
+        return runner["exchange"](server, client, "tls", directory, credentials=credentials)
 
 
 def main():
@@ -45,7 +48,8 @@ def main():
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--mode", choices=["all", "memory", "tcp", "client"], default="all",
                    help="client uses the independent runtime against a Node.js TCP server")
-    p.add_argument("--app", choices=["all", "express-ws", "socketio", "framework"], default="all")
+    p.add_argument("--app", choices=["all", "express-ws", "socketio", "framework", "pfx", "signed", "upload"],
+                   default="all")
     p.add_argument("--repeat", type=int, default=1, help="repeat each comparison with fresh credentials")
     args = p.parse_args()
     if args.repeat < 1:
@@ -58,16 +62,20 @@ def main():
     report = {"node": version, "runtime_sha256": hashlib.sha256(runtime.read_bytes()).hexdigest(),
               "normalization": "Only the dynamically assigned LISTEN port. "
                                "The fixtures check mTLS, all 65537 WSS or 32769 Socket.IO response bytes, "
-                               "HTTPS connection reuse, ALPN and the selected transport.",
+                               "HTTPS connection reuse, ALPN and the selected transport. "
+                               "The upload profile compares the parsed multipart data and all downloaded bytes.",
               "packages": {}, "cases": []}
     packages, profiles = [], []
-    if args.app in ("all", "express-ws"):
+    if args.app in ("all", "express-ws", "pfx"):
         packages.extend(("express", "ws"))
+    if args.app in ("all", "express-ws"):
         profiles.extend([
             ("", "apps", {"compression": False, "keepAlive": False}),
             ("compressed-", "apps", {"compression": True, "keepAlive": False}),
             ("keepalive-compressed-", "apps", {"compression": True, "keepAlive": True}),
         ])
+    if args.app in ("all", "pfx"):
+        profiles.append(("pfx-", "apps", {"compression": True, "keepAlive": True, "pfx": True}))
     if args.app in ("all", "socketio"):
         packages.extend(("socket.io", "socket.io-client"))
         profiles.extend(("socketio-" + mode + "-", "socketio", {"transport": mode, "keepAlive": False})
@@ -76,7 +84,13 @@ def main():
         packages.extend(("fastify", "hono", "@hono/node-server", "axios"))
         profiles.extend((name + "-", "framework", {"framework": name})
                         for name in ("fastify", "hono"))
-    for name in packages:
+    if args.app in ("all", "signed"):
+        packages.extend(("hono", "@hono/node-server"))
+        profiles.append(("hono-signed-", "signed", {"keepAlive": True}))
+    if args.app in ("all", "upload"):
+        packages.extend(("hono", "@hono/node-server", "node-fetch"))
+        profiles.append(("hono-upload-", "signed", {"keepAlive": True, "upload": True}))
+    for name in dict.fromkeys(packages):
         manifest = modules / name / "package.json"
         if not manifest.is_file() or json.loads(manifest.read_text())["version"] != pinned[name]:
             p.error(f"Expected {name}@{pinned[name]} under --modules")

@@ -213,6 +213,7 @@ extern "js" fn bind_events(
 pub fn install() -> Unit {
   install_streams()
   install_lifecycle()
+  install_iter()
   bind_web_queue(web_queue)
   bind_web_transfer(web_transfer)
   bind_events(

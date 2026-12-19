@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare Fetch API behavior in the native CLI and a pinned Node release."""
+"""Compare Web API behavior in the native CLI and a pinned Node release."""
 
 import argparse
 import hashlib
@@ -22,7 +22,7 @@ def digest(file):
 
 def comparable(fixture, result):
     out = result["stdout"]
-    if fixture.name == "test-fetch-mock.js":
+    if fixture.name in ("test-fetch-mock.js", "test-webstorage.js"):
         # The node:test reporter prints individual and total durations.
         out = re.sub(r"\([0-9.]+ms\)$", "(<duration>ms)", out, flags=re.MULTILINE)
         out = re.sub(r"^ℹ duration_ms [0-9.]+$", "ℹ duration_ms <duration>", out, flags=re.MULTILINE)
@@ -31,7 +31,8 @@ def comparable(fixture, result):
 
 def invoke(command, cwd):
     try:
-        p = subprocess.run(command, cwd=cwd, env={**ENV, "TMPDIR": str(cwd)}, timeout=15,
+        p = subprocess.run(command, cwd=cwd, env={**ENV, "TMPDIR": str(cwd), "NODE_TEST_DIR": str(cwd)},
+                           timeout=60 if Path(command[-1]).name == "test-webstorage.js" else 20,
                            stdin=subprocess.DEVNULL, capture_output=True)
         code, out, err = p.returncode, p.stdout, p.stderr
         status = "PASS" if not code else "CRASH" if code < 0 else "FAIL"
@@ -40,6 +41,47 @@ def invoke(command, cwd):
         out, err = exc.stdout or b"", exc.stderr or b""
     return {"command": list(map(str, command)), "cwd": str(cwd), "code": code, "status": status,
             "stdout": out.decode("utf-8", "backslashreplace"), "stderr": err.decode("utf-8", "backslashreplace")}
+
+
+def record(report, name, kind, fixture, expected, actual):
+    status = actual["status"]
+    reason = ""
+    if expected["status"] != "PASS":
+        if "listen EPERM" in expected["stderr"] or "listen EACCES" in expected["stderr"]:
+            status, reason = "NOT_RUN", "reference cannot bind a dynamic loopback port"
+        elif "uv_interface_addresses returned Unknown system error 1 " in expected["stderr"]:
+            status, reason = "NOT_RUN", "Node test/common could not inspect network interfaces"
+        else:
+            status, reason = "REFERENCE_FAIL", expected["status"]
+    elif status == "PASS":
+        if comparable(fixture, expected) != comparable(fixture, actual):
+            status = "DIFF"
+    elif status == "FAIL" and "not implemented in node.mbt" in actual["stderr"]:
+        status = "UNSUPPORTED"
+    report["tests"].append({"name": name, "kind": kind, "status": status, "reason": reason,
+                            "input_sha256": digest(fixture),
+                            "reference": expected, "candidate": actual})
+    print(status, name, reason, flush=True)
+
+
+def storage_pairs(report, node, runtime):
+    """Read the other implementation's file on each subsequent invocation."""
+    fixture = HERE / "fixtures/storage-file.cjs"
+    with tempfile.TemporaryDirectory(prefix="node-storage-a-") as left, \
+            tempfile.TemporaryDirectory(prefix="node-storage-b-") as right:
+        for mode in ("disabled", "unconfigured", "lazy", "write", "read", "change",
+                     "worker", "quota", "clear", "empty"):
+            flags = ["--localstorage-file=storage.db"]
+            if mode == "disabled":
+                flags.insert(0, "--no-webstorage")
+            elif mode == "unconfigured":
+                flags = ["--no-warnings"]
+            elif mode in ("write", "change"):
+                flags = ["--localstorage-file", "storage.db"]
+            expected = invoke([node, *flags, fixture, mode], left)
+            actual = invoke([runtime, *flags, fixture, mode], right)
+            record(report, "storage/" + mode, "storage", fixture, expected, actual)
+            left, right = right, left
 
 
 def main():
@@ -64,8 +106,8 @@ def main():
         parser.error("--official-loopback requires --official")
     report = {"mode": "native", "reference": version, "runtime": str(runtime),
               "runtime_sha256": digest(runtime), "commit": upstream["commit"],
-              "normalization": "Mask only node:test durations in the official fetch mock. Fixtures compare URL paths without assigned ports and validate each generated multipart boundary.",
-              "env": {**ENV, "TMPDIR": "<cwd>"}, "tests": []}
+              "normalization": "Mask only node:test durations in official Fetch and Web Storage tests. Fixtures compare URL paths without assigned ports and validate each generated multipart boundary.",
+              "env": {**ENV, "TMPDIR": "<cwd>", "NODE_TEST_DIR": "<cwd>"}, "tests": []}
     inputs = [(path, "differential") for path in sorted(HERE.glob("*.[cm]js"))]
     if opts.official:
         root = opts.official.resolve() / "test"
@@ -81,24 +123,8 @@ def main():
         with tempfile.TemporaryDirectory(prefix="node-mbt-web-") as temp:
             expected = invoke([node, fixture], temp)
             actual = invoke([runtime, fixture], temp)
-        status = actual["status"]
-        reason = ""
-        if expected["status"] != "PASS":
-            if "listen EPERM" in expected["stderr"] or "listen EACCES" in expected["stderr"]:
-                status, reason = "NOT_RUN", "reference cannot bind a dynamic loopback port"
-            elif "uv_interface_addresses returned Unknown system error 1 " in expected["stderr"]:
-                status, reason = "NOT_RUN", "Node test/common could not inspect network interfaces"
-            else:
-                status, reason = "REFERENCE_FAIL", expected["status"]
-        elif status == "PASS":
-            if comparable(fixture, expected) != comparable(fixture, actual):
-                status = "DIFF"
-        elif status == "FAIL" and "not implemented in node.mbt" in actual["stderr"]:
-            status = "UNSUPPORTED"
-        report["tests"].append({"name": fixture.name, "kind": kind, "status": status, "reason": reason,
-                                "input_sha256": digest(fixture),
-                                "reference": expected, "candidate": actual})
-        print(status, fixture.name, reason, flush=True)
+        record(report, fixture.name, kind, fixture, expected, actual)
+    storage_pairs(report, node, runtime)
     report["summary"] = dict(Counter(entry["status"] for entry in report["tests"]))
     if not runtime.is_file() or digest(runtime) != report["runtime_sha256"]:
         report["error"] = "runtime changed during this run; repeat with one build"

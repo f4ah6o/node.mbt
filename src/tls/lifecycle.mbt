@@ -146,6 +146,26 @@ fn peer_name(host : String) -> String {
 }
 
 ///|
+/// Select a trust store for an SNI identity. A shared context may supply
+/// its own CA set, but it cannot remove the listener's revocation checks.
+fn select_trust(
+  verify_client : Bool,
+  original : Int32,
+  selected : Int32,
+  same : Bool,
+) -> String {
+  if !verify_client {
+    "identity"
+  } else if original == 0 || same {
+    "selected"
+  } else if selected == 0 {
+    "retain"
+  } else {
+    "reject"
+  }
+}
+
+///|
 extern "js" fn expose(
   session : (Bool, Bool) -> Session,
   step : (Session, String) -> Bool,
@@ -156,15 +176,16 @@ extern "js" fn expose(
   identity : (String) -> String,
   account : (Session, Bool, Int32) -> Double,
   fragment : (Int32) -> Bool,
+  trust : (Bool, Int32, Int32, Bool) -> String,
 ) -> Unit =
-  #| (session, step, ready, version, protocols, matches, identity, account, fragment) => {
-  #|   globalThis.__nodeMbt.tls = { session, step, ready, version, protocols, matches, identity, account, fragment }
+  #| (session, step, ready, version, protocols, matches, identity, account, fragment, trust) => {
+  #|   globalThis.__nodeMbt.tls = { session, step, ready, version, protocols, matches, identity, account, fragment, trust }
   #| }
 
 ///|
 pub fn install() -> Unit {
   expose(
     create, advance, negotiate, version, valid_protocols, match_context, peer_name,
-    application_bytes, fragment_size,
+    application_bytes, fragment_size, select_trust,
   )
 }

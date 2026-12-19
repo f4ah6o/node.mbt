@@ -20,6 +20,8 @@ python3 -B tests/worker/limits.py --out "$out/limits.json"
 
 - `cases/` は転送元の無効化、失敗時の巻き戻し、共有メモリ、非同期待機、中断、ロック、CPU 時間を検証します。
   `filehandle.cjs` は同じファイルを親、子、親の順に書き込み、Worker 終了後にも親が操作できることを確認します。
+  `resizable.cjs` と `shared-growth.cjs` では、伸長可能なバッファの複製・転送後に
+  固定長ビューと長さに追従するビューの違い、Worker 間の拡張と `Atomics` の読み書きを検証します。
 - `apps.py` は Jest Worker、Pino と thread-stream、ESLint、Prettier を実行します。
   CLI の生成物やログの内容を比較します。ESLint の警告に付くプロセス ID は比較時のみ正規化します。
 - `limits.py` は独立版専用です。起動、初期データの読み込み、実行中のメモリ不足とスタック上限を調べます。
@@ -33,6 +35,8 @@ python3 -B tests/worker/limits.py --out "$out/limits.json"
   ネイティブの全割り当てやプロセス全体の常駐メモリに対する制限は提供しません。
   `getHeapStatistics()` は `node:v8` と共通の 5 項目を返します。
   `codeRangeSizeMb` の正の指定、`getHeapSnapshot()`、`startCpuProfile()`、`startHeapProfile()` は未対応です。
+- 伸長可能な `SharedArrayBuffer` は作成時に最大長までアドレス空間を確保します。
+  各バッファの長さは符号付き 32 ビット整数の範囲に制限されます。
 - [broadcast.cjs](cases/broadcast.cjs) では NUL 以降も含めた名前で宛先を区別します。
   Node.js v26.15.0 では NUL より前の名前が同じチャネルにもメッセージが届きました。
 - [locks.cjs](cases/locks.cjs) では待ち要求の `AsyncLocalStorage` を維持します。

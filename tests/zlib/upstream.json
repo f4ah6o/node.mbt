@@ -78,6 +78,15 @@
     "parallel/test-zlib-reject-garbage-after-end.js": "693fe9feac34a2d21a2203300393f4740c7a089dce1e4edef9843c079560a2ff",
     "parallel/test-zlib-zero-windowBits.js": "be02791fcc7288eaa6dbdf2386e4eaf89a7eb1f5e5a749f52d24238372b6ec4b",
     "parallel/test-zlib-zstd-from-zstd.js": "068108bceae2557c7e2d00ae48c2608dba6b9e42dc49c31f5869b60b1b1d75b6",
-    "parallel/test-zlib-zstd.js": "fe88f8336be6e7852a63f053c1dbfe8b182e1c3bdb26e27d527c88921f33c2c6"
+    "parallel/test-zlib-zstd.js": "fe88f8336be6e7852a63f053c1dbfe8b182e1c3bdb26e27d527c88921f33c2c6",
+    "parallel/test-zlib-zip-encoding.js": "3aa8dc3d95bd095e4448699766caf249cfb1b4c0a2d55abc02d18df01f55a1a8",
+    "parallel/test-zlib-zip-metadata.js": "70f5751d796b6b726738443b945117a9fd8c64ecf775b8fd78d01bc2a97f36ac",
+    "parallel/test-zlib-zip-raw-content.js": "f8852de864b7e51002c2e5530cdf328071c7a9669c61905e8feccfa536facc08",
+    "parallel/test-zlib-zip-experimental-warning.js": "a0a56ed44db53e56f8e32f91586949303e59fee7fc5343276e36cd1609100b97",
+    "parallel/test-zlib-zip-file-lifecycle.js": "77dbe772564ac3bd0b3bbd93b7f42c777bf9d68cba186c8244fee9641af18d8d",
+    "parallel/test-zlib-zip-writable.js": "b38af639f9c5f1c430331258ea2b47e51015fea6ca57000bdf3892fd26ceeab2",
+    "parallel/test-zlib-sync-no-event.js": "26e7b01bfd0c894e8a1ef75ac6f6469d758ebbdd04f159b3aca55ed700395e30",
+    "parallel/test-zlib-sync-without-options.js": "1f1bbb40133c652a06d4407973a51d304632777abcf34101150660feed1b7094",
+    "parallel/test-zlib-type-error.js": "f1100a3a2040d4c686ce6b821f8ad19c0eb7d0caea3983afe556a3f525a58d7f"
   }
 }

@@ -12,6 +12,7 @@
 
 typedef struct {
     atomic_size_t references;
+    atomic_int length;
     _Alignas(max_align_t) unsigned char bytes[];
 } SharedBytes;
 
@@ -21,9 +22,10 @@ static SharedBytes *owner(void *bytes) {
 
 static void *shared_allocate(void *opaque, size_t size) {
     if (size > SIZE_MAX - sizeof(SharedBytes)) return NULL;
-    SharedBytes *store = malloc(sizeof(*store) + size);
+    SharedBytes *store = calloc(1, sizeof(*store) + size);
     if (!store) return NULL;
     atomic_init(&store->references, 1);
+    atomic_init(&store->length, -1);
     return store->bytes;
 }
 
@@ -43,17 +45,22 @@ static JSValue view_flags(JSContext *ctx, JSValueConst self, int argc, JSValueCo
     return JS_NewInt32(ctx, argc ? nm_qjs_view_flags(argv[0]) : -1);
 }
 
-static JSValue clone_shared(JSContext *ctx, JSValueConst self, int argc,
-                            JSValueConst *argv, int shared_class) {
-    // JS_GetArrayBuffer accepts ordinary detachable buffers too. Only a
-    // genuine SharedArrayBuffer has storage allocated by shared_allocate.
-    if (argc < 1 || JS_GetClassID(argv[0]) != (JSClassID)shared_class)
-        return JS_ThrowTypeError(ctx, "Expected SharedArrayBuffer");
-    size_t length;
-    uint8_t *data = JS_GetArrayBuffer(ctx, &length, argv[0]);
-    if (!data) return JS_EXCEPTION;
-    return JS_NewArrayBuffer(ctx, data, length, NULL, NULL, 1);
+// A growable SharedArrayBuffer reserves its maximum size when created by
+// QuickJS. The logical length, like the payload, belongs to the shared store.
+// Only the thread that owns a JS wrapper updates that wrapper and its views.
+static int shared_length(void *bytes, int desired) {
+    atomic_int *length = &owner(bytes)->length;
+    int current = atomic_load(length);
+    if (desired < 0) return current;
+    for (;;) {
+        if (desired < current) return -1;
+        if (desired == current || atomic_compare_exchange_weak(length, &current, desired))
+            return desired;
+    }
 }
+
+void nm_qjs_shared_length(JSRuntime *rt, int (*length)(void *, int));
+JSValue nm_qjs_clone_shared(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv);
 
 // Check a view without materializing a JS string or copying its backing
 // store. This also handles an overlong all-ASCII input to StringDecoder.
@@ -216,20 +223,9 @@ int nm_install_buffer(JSContext *ctx, JSValueConst host) {
         .sab_dup = shared_retain,
     };
     JS_SetSharedArrayBufferFunctions(JS_GetRuntime(ctx), &functions);
-    JSValue global = JS_GetGlobalObject(ctx);
-    JSValue ctor = JS_GetPropertyStr(ctx, global, "SharedArrayBuffer");
-    JS_FreeValue(ctx, global);
-    if (JS_IsException(ctor)) return -1;
-    JSValue zero = JS_NewInt32(ctx, 0);
-    JSValue sample = JS_CallConstructor(ctx, ctor, 1, &zero);
-    JS_FreeValue(ctx, ctor);
-    if (JS_IsException(sample)) return -1;
-    JSClassID shared_class = JS_GetClassID(sample);
-    JS_FreeValue(ctx, sample);
-    JSValue fn = JS_NewCFunctionMagic(ctx, clone_shared, "cloneSharedBuffer", 1,
-                                      JS_CFUNC_generic_magic, (int)shared_class);
-    if (JS_IsException(fn)) return -1;
-    if (JS_SetPropertyStr(ctx, host, "cloneSharedBuffer", fn) < 0) return -1;
+    nm_qjs_shared_length(JS_GetRuntime(ctx), shared_length);
+    if (nm_bind(ctx, host, "cloneSharedBuffer", nm_qjs_clone_shared, 1) < 0)
+        return -1;
     uv_once(&decoder_once, register_decoder);
     JSClassDef klass = { .class_name = "TextDecoderState", .finalizer = release_decoder };
     JSRuntime *rt = JS_GetRuntime(ctx);

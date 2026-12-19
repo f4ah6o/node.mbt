@@ -1,0 +1,17 @@
+syntax = "proto3";
+package sample;
+
+import "segment.proto";
+
+message Total {
+  int64 value = 1;
+  map<string, string> notes = 2;
+  oneof source {
+    string location = 3;
+    uint32 revision = 4;
+  }
+}
+service Ledger {
+  rpc Sum(Segment) returns (Total);
+  rpc Track(stream Segment) returns (stream Total);
+}

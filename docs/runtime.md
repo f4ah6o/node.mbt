@@ -27,6 +27,9 @@ ESM のリンクと評価には [QuickJS のモジュール API](../native/modul
 | ws、Socket.IO | WebSocket のフレーム、メッセージ、クライアントとサーバーの相互接続 |
 | Babel、webpack、ESLint、Prettier | 変換、バンドルと圧縮、失敗時の診断、ファイルの修正 |
 | Terser、PostCSS、@electron/asar | JavaScript の圧縮、CSS の変換、アーカイブの作成、一覧、展開と実行 |
+| React、Vue、Svelte | サーバー描画、コンポーネントのコンパイルと実行、エラーの検出 |
+| Undici、node-fetch、grpc-js | HTTP/1.1、HTTP/2、単一要求と双方向の RPC、相互 TLS 通信 |
+| sql.js | WebAssembly によるデータベースの作成、更新、バイナリの相互読み出し |
 | npm | ネットワークを制限したローカルパッケージの install、ci、pack |
 
 ```sh
@@ -57,8 +60,25 @@ bash tests/scripts_smoke.sh --interop
 2 行目の試験では比較用の Node.js が親となり、独立版の子へデータや接続済みソケットを渡します。
 この結果は独立版どうしの通信と分けて集計します。
 
+## SQLite と保存先
+
+`node:sqlite` は SQLite の C API を呼び出します。
+[MoonBit](../src/sqlite/statement.mbt) で SQL パラメーターの対応、反復の失効、テンプレート用のキャッシュの順番を管理します。
+[比較試験](../tests/sqlite/cases.py) には手動のトランザクション、セッションの変更同期、バックアップとファイルの再オープンが含まれます。
+
+```sh
+dist/node-mbt -e "const {Database}=require('node:sqlite'); const db=new Database(':memory:'); console.log(db.prepare('select ? as n').get(42).n); db.close()"
+python3 tests/compare.py --node "$NODE26" --out /tmp/node-mbt-sqlite.json sqlite
+```
+
+`sessionStorage` は各実行環境のメモリ上にあります。
+`localStorage` を使う場合は `--localstorage-file` に専用の保存先を指定します。
+`--no-webstorage` で両方を無効にできます。
+
 ## 実行時の制約
 
+- SQLite の防御モードは常時有効です。`Database.loadExtension`、`enableLoadExtension`、`enableDefensive(false)` と仮想テーブルの登録は未対応です。
+- WebAssembly のエンジンは Wasmtime です。WASI と共有メモリには未対応です。
 - Linux x86-64 が検証対象です。`path.win32` は Windows パスの文字列処理を提供します。
 - TCP と UDP の待受けはループバックとポート 0 に制限しています。`net.Server.listen(path)`、既存のソケット記述子の引き取り、UDP マルチキャストには未対応です。
 - TLS と暗号処理には OpenSSL を使います。証明書検証を無効化する使い方や、ホスト名の不一致をカスタム検査関数で受け入れる使い方には対応していません。

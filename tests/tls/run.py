@@ -39,10 +39,14 @@ CASES = {
     "pfx-12": ["pfx.cjs", "TLSv1.2"],
     "pfx-13": ["pfx.cjs", "TLSv1.3"],
     **{f"crl-{role}-1{minor}": ["revocation.cjs", role, "TLSv1." + minor]
-       for minor in ("2", "3") for role in ("clean", "client", "server")},
+       for minor in ("2", "3")
+       for role in ("clean", "client", "server", "sni-default", "sni-clean", "sni-client")},
+    "crl-rotation-12": ["rotation.cjs", "TLSv1.2"],
+    "crl-rotation-13": ["rotation.cjs", "TLSv1.3"],
     "onread-static": ["onread.cjs", "static"],
     "onread-explicit": ["onread.cjs", "explicit"],
     "onread-dynamic": ["onread.cjs", "dynamic"],
+    "onread-burst": ["onread.cjs", "burst"],
     "pair-12": ["pair.cjs", "TLSv1.2", "server"],
     "pair-13": ["pair.cjs", "TLSv1.3", "server"],
     "mutual": ["pair.cjs", "TLSv1.3", "mutual"],

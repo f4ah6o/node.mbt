@@ -4,6 +4,7 @@ import sys
 from quickjs_async import adapt_async
 from quickjs_utilities import adapt_utilities
 from quickjs_worker import adapt_worker
+from quickjs_wasm import adapt_wasm
 
 source = Path(sys.argv[1]).read_text()
 
@@ -14,6 +15,10 @@ def adapt(before, after):
         raise SystemExit("QuickJS source changed; recheck the adaptation for " + before[:60])
     source = source.replace(before, after)
 
+
+# Keep identifier spelling in ReferenceError consistent across engines.
+adapt('''JS_ThrowReferenceError(ctx, "'%s' is not defined",''',
+      '''JS_ThrowReferenceError(ctx, "%s is not defined",''')
 
 # Expose stack depth failures as the standard JS exception used by V8.
 adapt('    return JS_ThrowInternalError(ctx, "stack overflow");',
@@ -168,4 +173,4 @@ JSValue nm_qjs_pending(JSContext *ctx, JSModuleDef *m) {
     return list;
 }
 """
-Path(sys.argv[2]).write_text(adapt_worker(adapt_utilities(adapt_async(source))))
+Path(sys.argv[2]).write_text(adapt_wasm(adapt_worker(adapt_utilities(adapt_async(source)))))

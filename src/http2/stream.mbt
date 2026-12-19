@@ -6,6 +6,7 @@ priv struct Flow {
   mut remote_end : Bool
   mut headers : Bool
   mut received : Bool
+  mut did_read : Bool
   mut closed : Bool
   mut credit : Int32
 }
@@ -17,6 +18,7 @@ fn Flow::new() -> Flow {
     remote_end: false,
     headers: false,
     received: false,
+    did_read: false,
     closed: false,
     credit: 0,
   }
@@ -30,6 +32,11 @@ fn Flow::step(self : Flow, event : String) -> Bool {
     "localEnd" => self.local_end
     "remoteEnd" => self.remote_end
     "received" => self.received
+    "didRead" => self.did_read
+    "read" => {
+      self.did_read = true
+      true
+    }
     "close" if !self.closed => {
       self.closed = true
       true
@@ -150,6 +157,13 @@ pub fn install() -> Unit {
     Flow::consume,
     Flow::diagnostic_flags,
     shutdown_action,
+  )
+  register_metrics(
+    SessionMetrics::new,
+    SessionMetrics::begin,
+    StreamMetrics::record,
+    StreamMetrics::finish,
+    SessionMetrics::summary,
   )
   register_origins(
     Origins::new,

@@ -1,12 +1,13 @@
 'use strict'
 const https = require('node:https')
 const read = require('node:fs').readFileSync
+const identity = require('./identity.cjs')
 const WebSocket = require('ws')
 const { compression, keepAlive } = require('./app-settings.json')
 
 async function run(port, agent) {
   const options = {
-    cert: read('client.pem'), key: read('client.key'), ca: read('ca.pem'),
+    ...identity('client'), ca: read('ca.pem'),
     servername: 'worker.service.test', ALPNProtocols: ['http/1.1'], agent,
   }
   function verified(socket) {

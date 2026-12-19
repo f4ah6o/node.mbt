@@ -68,8 +68,8 @@ fn hash_action(state : HashState, finish : Bool) -> String {
 
 ///|
 /// Format version and variant fields after OpenSSL supplies the entropy.
-fn uuid4(bytes : FixedArray[Byte]) -> String {
-  bytes[6] = (bytes[6] & 0x0f) | 0x40
+fn format_uuid(bytes : FixedArray[Byte], version : Byte) -> String {
+  bytes[6] = (bytes[6] & 0x0f) | version
   bytes[8] = (bytes[8] & 0x3f) | 0x80
   let out = StringBuilder()
   for i in 0..<16 {
@@ -86,24 +86,53 @@ fn uuid4(bytes : FixedArray[Byte]) -> String {
 }
 
 ///|
+fn uuid4(bytes : FixedArray[Byte]) -> String {
+  format_uuid(bytes, 0x40)
+}
+
+///|
+/// RFC 9562 stores a 48-bit millisecond timestamp in network byte order.
+fn uuid7(bytes : FixedArray[Byte], milliseconds : Double) -> String {
+  let mut rest = milliseconds
+  for i = 5; i >= 0; i = i - 1 {
+    bytes[i] = (rest % 256.0).to_int().to_byte()
+    rest = (rest / 256.0).floor()
+  }
+  format_uuid(bytes, 0x70)
+}
+
+///|
 extern "js" fn expose_crypto(
   web : (String) -> String,
   uuid : (FixedArray[Byte]) -> String,
+  uuid_v7 : (FixedArray[Byte], Double) -> String,
   state : (Bool) -> HashState,
   action : (HashState, Bool) -> String,
   size : (String, Int32) -> Int32,
   block : (String) -> Int32,
   usage : (String) -> Int32,
 ) -> Unit =
-  #| (web, uuid, state, action, size, block, usage) => {
-  #|   globalThis.__nodeMbt.crypto = { web, uuid, state, action, size, block, usage }
+  #| (web, uuid, uuid7, state, action, size, block, usage) => {
+  #|   globalThis.__nodeMbt.crypto = { web, uuid, uuid7, state, action, size, block, usage }
   #| }
 
 ///|
 fn install_crypto() -> Unit {
   expose_crypto(
-    web_digest, uuid4, hash_state, hash_action, secret_bytes, hmac_default_bits,
+    web_digest, uuid4, uuid7, hash_state, hash_action, secret_bytes, hmac_default_bits,
     hmac_permission,
+  )
+}
+
+///|
+test "UUID v7 keeps the timestamp and random low bits" {
+  assert_eq(
+    uuid7(FixedArray::make(16, 0xff), 1108152157446.0),
+    "01020304-0506-7fff-bfff-ffffffffffff",
+  )
+  assert_eq(
+    uuid7(FixedArray::make(16, 0), 281474976710655.0),
+    "ffffffff-ffff-7000-8000-000000000000",
   )
 }
 

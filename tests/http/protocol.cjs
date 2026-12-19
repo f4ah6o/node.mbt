@@ -34,6 +34,9 @@ function created() {
 const cases = {
   agent: require("./agent.cjs"),
   pool: require('./pool.cjs'),
+  cancel: require('./cancel.cjs'),
+  context: require('./context.cjs'),
+  performance: require('./performance.cjs'),
   diagnostics: require('./diagnostics.cjs'),
   options: require('./options.cjs'),
   signals: require('./signals.cjs'),

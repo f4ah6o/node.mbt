@@ -191,7 +191,8 @@ static JSValue socket_address(Tcp *s, int remote) {
 
 uv_stream_t *nm_net_transfer(JSContext *ctx, uint32_t id) {
     Tcp *socket = find_socket(ctx, id);
-    if (!socket || socket->closing || uv_is_closing((uv_handle_t *)&socket->tcp)) return NULL;
+    if (!socket || socket->closing || socket->read_queued ||
+        uv_is_closing((uv_handle_t *)&socket->tcp)) return NULL;
     ++socket->transfers;
     return (uv_stream_t *)&socket->tcp;
 }
@@ -318,16 +319,18 @@ static void on_read(uv_stream_t *stream, ssize_t n, const uv_buf_t *buf) {
 /* The HTTP agent can ask about an idle socket between two callbacks of
  * the same uv_run. Include data that libuv already removed from the kernel
  * but that the host has not yet dispatched. A zero-timeout poll also sees
- * FIN and errors, which checking a byte count alone would miss. */
+ * FIN and errors, which checking a byte count alone would miss. IPC only
+ * needs the host queue: bytes still in the kernel move with the descriptor. */
 static JSValue tcp_pending(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     if (argc < 1) return JS_ThrowTypeError(ctx, "Socket ID required");
     uint32_t id;
     if (JS_ToUint32(ctx, &id, argv[0]) < 0) return JS_EXCEPTION;
     Tcp *s = find_socket(ctx, id);
     if (!s || s->closing || uv_is_closing((uv_handle_t *)&s->tcp)) return JS_FALSE;
-    if (argc > 1 && JS_ToBool(ctx, argv[1])) {
-        s->read_queued = 0;
-        return JS_UNDEFINED;
+    if (argc > 1) {
+        if (!JS_IsBool(argv[1])) return JS_ThrowTypeError(ctx, "Read acknowledgement must be boolean");
+        if (JS_ToBool(ctx, argv[1])) s->read_queued = 0;
+        return JS_NewBool(ctx, s->read_queued);
     }
     if (s->read_queued) return JS_TRUE;
     uv_os_fd_t fd;

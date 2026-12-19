@@ -150,18 +150,18 @@ fn command_end(line : String) -> Int32 {
 priv struct Session {
   mut buffer : String
   mut busy : Bool
-  queued : Array[String]
+  queued : @deque.Deque[String]
 }
 
 ///|
 fn session() -> Session {
-  { buffer: "", busy: false, queued: [], }
+  { buffer: "", busy: false, queued: @deque.Deque([]), }
 }
 
 ///|
 fn Session::submit(self : Session, line : String) -> Bool {
   if self.busy {
-    self.queued.push(line)
+    self.queued.push_back(line)
     return false
   }
   self.busy = true
@@ -205,6 +205,7 @@ pub fn install() -> Unit {
     state => state.buffer,
     (state, line) => state.buffer = line,
   )
+  bind_completion(completion)
 }
 
 ///|

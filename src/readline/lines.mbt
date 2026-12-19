@@ -93,6 +93,15 @@ fn following(text : String, cursor : Int32) -> Int32 {
 }
 
 ///|
+/// QuickJS supplies the same Unicode properties as guest regular expressions.
+extern "js" fn unicode_width(code : Int32) -> Int32 =
+  #| code => {
+  #|   const text = String.fromCodePoint(code);
+  #|   if (/\p{Emoji_Presentation}/u.test(text)) return 2;
+  #|   return /[\p{Mn}\p{Me}\p{Cf}\p{Cc}]/u.test(text) ? 0 : 1;
+  #| }
+
+///|
 fn position(text : String, columns : Int32, tabs : Int32) -> FixedArray[Int32] {
   let mut col = 0
   let mut row = 0
@@ -117,9 +126,10 @@ fn position(text : String, columns : Int32, tabs : Int32) -> FixedArray[Int32] {
       (code >= 0xf900 && code <= 0xfaff) ||
       (code >= 0xff01 && code <= 0xff60) ||
       (code >= 0xffe0 && code <= 0xffe6) ||
-      (code >= 0x1f300 && code <= 0x1faff) ||
       (code >= 0x20000 && code <= 0x3fffd) {
       2
+    } else if code > 0x7f {
+      unicode_width(code)
     } else {
       1
     }

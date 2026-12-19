@@ -24,8 +24,8 @@ COMMIT = "d818f1a89471e73fe9d139b743784b7a9d24224c"
 SEMVER_TREE = "c81e85cf5638aa9c4eafc7b5f2afddfd26b65d44970b0ca5a237fb313410dbab"
 GROUPS = ("semver", "commander", "yaml", "tsc", "express", "ws", "hono", "prettier",
           "acorn", "marked", "eslint", "webpack", "fastify", "babel", "socketio", "axios",
-          "terser", "postcss", "asar")
-BUILD_GROUPS = ("tsc", "webpack", "babel", "terser", "postcss", "asar")
+          "terser", "postcss", "asar", "undici", "node-fetch", "react", "vue", "svelte", "protobuf")
+BUILD_GROUPS = ("tsc", "webpack", "babel", "terser", "postcss", "asar", "vue", "svelte", "protobuf")
 ENV = {"PATH": "", "LANG": "C.UTF-8", "TZ": "UTC", "NODE_DISABLE_COMPILE_CACHE": "1"}
 LISTEN = re.compile(rb"^LISTEN ([0-9]+)\n")
 TS_FLAGS = ("--pretty", "false", "--target", "ES2020", "--module", "nodenext",
@@ -254,6 +254,37 @@ def cases(semver, modules):
                           (asar, "extract-file", archive, "locales/ja.json"),
                           (asar, "extract", archive, "out/unpacked")), emitted="out/unpacked/main.cjs")
 
+    for route in ("request", "package-fetch", "fetch", "global", "redirect", "abort", "pending"):
+        yield Case("undici", route, ("undici.cjs", route), files=("undici.cjs",))
+    for route in ("data", "multipart", "files"):
+        extra = ("desktop/locales/ja.json", "desktop/assets/count.txt") if route == "files" else ()
+        yield Case("node-fetch", route, ("node-fetch.mjs", route), files=("node-fetch.mjs", *extra))
+
+    for mode in ("markup", "pipe", "readable", "suspense", "reject"):
+        yield Case("react", mode, ("react.cjs", mode), files=("react.cjs",))
+    yield Case("react", "express-wire", ("react-server.cjs", "wire"),
+               files=("react-server.cjs", "wire.cjs", "duplex.cjs"))
+    yield Case("react", "express-tcp", ("react-server.cjs",),
+               files=("react-server.cjs",), server="react")
+    for mode in ("string", "node", "web"):
+        yield Case("vue", mode, ("vue.mjs", mode), files=("vue.mjs",))
+    for framework in ("vue", "svelte"):
+        build, start = framework + "-build.mjs", framework + "-start.mjs"
+        yield Case(framework, "compile", (build,), files=(build, start, "Counter." + framework),
+                   steps=((start,),))
+        yield Case(framework, "error", ("sfc-error.mjs", framework), files=("sfc-error.mjs",))
+
+    generator = str(modules / "@grpc/proto-loader/build/bin/proto-loader-gen-types.js")
+    inputs = ("segment.proto", "ledger.proto")
+    yield Case("protobuf", "help", (generator, "--help"))
+    yield Case("protobuf", "missing-output", (generator, "ledger.proto"), 1, files=inputs)
+    yield Case("protobuf", "types", (generator, "--longs=String", "--enums=String", "--oneofs",
+               "--grpcLib=@grpc/grpc-js", "--outDir=out", "ledger.proto"), files=(*inputs, "ledger.ts"),
+               steps=((tsc, "--pretty", "false", "--target", "ES2020", "--module", "nodenext",
+                       "--skipLibCheck", "--noEmit", "--strict", "ledger.ts"),))
+    for method in ("sync", "async"):
+        yield Case("protobuf", method, ("protobuf.cjs", method), files=(*inputs, "protobuf.cjs"))
+
 
 def fixture(name):
     if name == "duplex.cjs":
@@ -382,7 +413,7 @@ def execute(case, runtime, opts):
             shutil.copyfile(fixture(filename), cwd / filename)
         if case.group != "semver":
             (cwd / "node_modules").symlink_to(opts.modules, target_is_directory=True)
-        if case.group in ("terser", "postcss", "asar"):
+        if case.group in ("terser", "postcss", "asar", "vue", "svelte", "protobuf"):
             (cwd / "out").mkdir()
         command = [runtime, *case.args]
         if case.server:
@@ -451,6 +482,84 @@ def checked_reference(case, r):
         return "reference did not emit the corrected source"
     if case.group == "ws" and case.name == "deflate" and r["stdout"] != "permessage-deflate\nreceived 4096\n":
         return "compressed frame was not received"
+    if case.group == "undici":
+        if case.name == "abort":
+            if r["stdout"] != "AbortError\n":
+                return "delayed request was not aborted"
+        else:
+            if not r["stdout"].endswith('201 accepted {"ok":true,"label":"日本語"}\n'
+                                        'UND_MOCK_ERR_MOCK_NOT_MATCHED\n'):
+                return "mocked POST or unmatched route did not complete"
+            if case.name == "redirect" and not r["stdout"].startswith("true http://127.0.0.1/echo\n"):
+                return "dispatcher did not preserve the POST on redirection"
+            if case.name == "pending" and not all(value in r["stdout"] for value in
+                                                  ("1 interceptor is pending", "Remaining", "'/echo'")):
+                return "unconsumed interceptor table missing"
+    if case.group == "node-fetch":
+        required = {
+            "data": ('{"message":"日本語"} true true', "TypeError", "is not supported"),
+            "multipart": ('true true', '["first","次"]', '0001feffe6b7bbe4bb98'),
+            "files": ("ja.json 19 application/json 集計", "2 text/plain 6", "集計\nENOENT"),
+        }
+        if any(item not in r["stdout"] for item in required[case.name]):
+            return "incomplete data URL, multipart or file read"
+    if case.group == "protobuf":
+        if case.name == "help" and "filenames..." not in r["stdout"]:
+            return "generator help did not describe inputs"
+        if case.name == "missing-output" and "Missing required argument: outDir" not in r["stderr"]:
+            return "generator did not reject a missing output directory"
+        if case.name == "types":
+            required = {"out/ledger.ts", "out/sample/Ledger.ts", "out/sample/Segment.ts",
+                        "out/sample/Mode.ts", "out/sample/Total.ts"}
+            if not required <= r["emit"].keys() or "LedgerClient" not in r["emit"]["out/sample/Ledger.ts"]:
+                return "generator did not emit the service, data and enum definitions"
+        if case.name in ("sync", "async"):
+            lines = r["stdout"].splitlines()
+            if len(lines) != 4 or lines[0] != "/sample.Ledger/Sum false false /sample.Ledger/Track true true":
+                return "service metadata was not loaded"
+            request, result = map(json.loads, lines[2:])
+            if request["inputs"] != [11, -4, 35] or request["payload"]["data"] != [0, 1, 255]:
+                return "repeated or bytes fields did not survive encoding"
+            if result["value"] != "9007199254740993" or result["source"] != "revision":
+                return "int64 or oneof field changed"
+    if case.group == "react":
+        html = r["stdout"]
+        if case.name in ("pipe", "readable", "markup"):
+            if not all(text in html for text in ('value="3"', "a &amp; b", "&lt;文&gt;", "末尾")):
+                return "React form or escaped content missing"
+            if case.name == "readable" and not html.endswith(" true\n"):
+                return "cloned React stream did not match"
+        if case.name == "suspense" and not ("<span>待機</span>" in html and "<em>完了</em>" in html):
+            return "Suspense did not complete both rendering stages"
+        if case.name == "reject" and "shell rejected cannot render" not in html:
+            return "render failure did not reach the writable"
+        if case.name.startswith("express-"):
+            if case.server:
+                rows = [(response["status"], response["body"]) for response in r["requests"]]
+                if len(rows) != 4 or rows[-1] != (200, "closing"):
+                    return "React server did not handle shutdown"
+                rows.pop()
+            else:
+                rows = [json.loads(line) for line in html.splitlines()]
+            if [row[0] for row in rows] != [200, 201, 404]:
+                return "React server returned unexpected status"
+            for (_, body), (title, value) in zip(rows, (("積", 42), ("分割", 3), ("ページなし", 404))):
+                markup = f"<main><h1>{title}</h1><output>{value}</output></main>"
+                if markup not in body:
+                    return "React server rendered incorrect input"
+    if case.group in ("vue", "svelte"):
+        if case.name == "compile":
+            html = r["steps"][0]["stdout"]
+            if not all(label in html for label in ("集計 &amp; 明細", "42")):
+                return "compiled component did not render its props"
+            if not r["emit"].get("out/Counter.mjs") or "display" not in r["emit"].get("out/counter.css", ""):
+                return "compiled module or stylesheet missing"
+        elif case.name == "error":
+            label = "Invalid end tag" if case.group == "vue" else "js_parse_error"
+            if label not in r["stdout"] or r["emit"]:
+                return "component error was not diagnosed"
+        elif not all(label in r["stdout"] for label in ("合計 &lt;7&gt;", "#footer", "a &amp; b")):
+            return "async Vue state or Teleport target missing"
     if case.group == "webpack":
         if case.name == "missing":
             if "Can't resolve './absent.mjs'" not in r["stdout"] + r["stderr"]:
@@ -702,6 +811,9 @@ def main():
         "postcss": ("postcss", "postcss-cli", "autoprefixer", "webpack", "webpack-cli",
                     "css-loader", "postcss-loader", "mini-css-extract-plugin"),
         "asar": ("@electron/asar",),
+        "react": ("react", "react-dom", "express"),
+        "protobuf": ("@grpc/proto-loader", "@grpc/grpc-js", "typescript"),
+        "vue": ("vue", "@vue/compiler-sfc", "@vue/server-renderer"),
     }
     selected = {package for group in groups for package in dependencies.get(group, (group,))}
     packages = {}

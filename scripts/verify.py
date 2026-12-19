@@ -65,7 +65,8 @@ def main():
     ok = (not missing and summary['same_binary'] and
           set(summary['binaries'].values()) == {report['binary_sha256'], report['binary_sha256_after']} and
           all(c['exit'] == 0 for c in report['commands']) and
-          all(a['trace'] == a['link'] == 'PASS' and a['zlib'] is True for a in summary['audits'].values()))
+          all(a['trace'] == a['link'] == 'PASS' and a['zlib'] is True and
+              a['sqlite'] is True and a['wasmtime'] is True for a in summary['audits'].values()))
     report['status'] = 'PASS' if ok else 'INCOMPLETE'
     save()
     print(json.dumps(summary['totals'], indent=2))

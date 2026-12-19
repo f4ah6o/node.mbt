@@ -1,7 +1,6 @@
 """Compare Node's v8 wire with the standalone CLI, including both read directions."""
 import argparse
 from collections import Counter
-import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -11,16 +10,11 @@ from tempfile import TemporaryDirectory
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 APPS = HERE.parent / "apps"
-sys.path.insert(0, str(HERE.parent / "buffer"))
-from run import run, classify
+from interop import classify, digest, exchange, run
 sys.path.insert(0, str(HERE.parent / "tls"))
 from fixtures import make_credentials
 
 MANIFEST = json.loads((HERE / "upstream.json").read_text())
-
-
-def digest(file):
-    return hashlib.sha256(file.read_bytes()).hexdigest()
 
 
 def setup_modules(parser, modules):
@@ -33,45 +27,10 @@ def setup_modules(parser, modules):
                 source_sha256=digest(package.parent / "lib/serialization/BinaryMiddleware.js"))
 
 
-def exchange(script, executables, modules):
-    """Each source writes once. Both readers consume each file independently."""
-    with TemporaryDirectory(prefix="node-mbt-serialization-") as tmp:
-        cwd = Path(tmp)
-        shutil.copyfile(script, cwd / script.name)
-        if script.stem == "cert":
-            with TemporaryDirectory(prefix="node-mbt-certificate-") as credentials:
-                make_credentials(Path(credentials))
-                shutil.copyfile(Path(credentials) / "server.pem", cwd / "server.pem")
-        if script.stem == "webpack":
-            (cwd / "node_modules").symlink_to(modules, target_is_directory=True)
-        files = {}
-        writers = {}
-        for owner, exe in executables.items():
-            name = owner + ".bin"
-            writers[owner] = run(exe, [script.name, "write", name], tmp)
-            if (cwd / name).is_file():
-                files[owner] = dict(sha256=digest(cwd / name), size=(cwd / name).stat().st_size)
-        status = classify(writers["reference"], writers["runtime"])
-        if status == "PASS" and len(files) < 2:
-            status = "FAIL"
-        yield dict(name=script.stem + "/write", kind="wire", status=status,
-                   script_sha256=digest(script), files=files, **writers)
-        if len(files) == 2:
-            status = "PASS" if files["reference"] == files["runtime"] else "DIFF"
-        else:
-            status = "NOT_RUN"
-        yield dict(name=script.stem + "/bytes", kind="wire", status=status, files=files)
-        for owner in executables:
-            row = dict(name=script.stem + "/read-" + owner, kind="wire",
-                       script_sha256=digest(script), status="NOT_RUN")
-            if owner in files:
-                for dest, exe in executables.items():
-                    row[dest] = run(exe, [script.name, "read", owner + ".bin"], tmp)
-                row["status"] = classify(row["reference"], row["runtime"])
-                if owner == "runtime" and row["status"] == "REFERENCE_FAILURE":
-                    row["status"] = "FAIL"
-                    row["reason"] = "Node could not read the candidate's payload"
-            yield row
+def certificate(cwd):
+    with TemporaryDirectory(prefix="node-mbt-certificate-") as credentials:
+        make_credentials(Path(credentials))
+        shutil.copyfile(Path(credentials) / "server.pem", cwd / "server.pem")
 
 
 def direct(script, executables, flags=(), kind="api", helpers=None):
@@ -134,7 +93,9 @@ def main():
     rows = report["tests"]
     rows.append(direct(HERE / "public.cjs", executables))
     for script in sorted((HERE / "cases").glob("*.cjs")):
-        rows.extend(exchange(script, executables, modules))
+        rows.extend(exchange(script, executables,
+                             modules=modules if script.stem == "webpack" else None,
+                             prepare=certificate if script.stem == "cert" else None))
     if opts.official:
         rows.extend(official(opts.official, executables))
     report["runtime_unchanged"] = digest(runtime) == before

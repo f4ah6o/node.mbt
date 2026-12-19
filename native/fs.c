@@ -59,14 +59,14 @@ static JSValue save_cursor(JSContext *ctx, uv_dir_t *value) {
 
 typedef struct FsRequest FsRequest;
 
-#ifdef __linux__
-/* libuv 1.48 does not expose f_frsize. Obtain both block units in a single
- * statfs syscall on its worker pool, without a second lookup on the JS thread. */
+/* Some operations require system calls with no equivalent in libuv 1.48.
+ * Queue those on the same worker pool, retaining the usual fs completion. */
 typedef struct {
     uv_work_t work;
+#ifdef __linux__
     struct statfs value;
-} FsVolume;
 #endif
+} FsWork;
 
 struct FsRequest {
     uv_fs_t req;
@@ -83,10 +83,8 @@ struct FsRequest {
     int64_t position, lease;
     double atime, mtime;
     int raw;  /* byte names, or bigint for stat */
-    int managed;
-#ifdef __linux__
-    FsVolume *volume;
-#endif
+    int managed, no_links;
+    FsWork *custom;
     FsRequest *prev, *next;
 };
 
@@ -321,16 +319,14 @@ static void fs_release(FsRequest *r) {
     }
     free(r->entries);
     free(r->data.base);
-#ifdef __linux__
-    free(r->volume);
-#endif
+    free(r->custom);
     free(r);
 }
 
 static int fs_decode(FsRequest *r, const char *name, int argc, JSValueConst *args) {
     /* p,d paths; f descriptor; a,b integers; o offset; l read length;
      * w write bytes; t,u timestamps; ? optional result representation;
-     * M managed open; G descriptor generation guard for managed close. */
+     * M managed open; N no symlink components; G descriptor generation. */
     static const struct {
         const char *name;
         uv_fs_type op;
@@ -346,7 +342,7 @@ static int fs_decode(FsRequest *r, const char *name, int argc, JSValueConst *arg
         {"opendir",   UV_FS_OPENDIR,   "p"},
         {"readdir",   UV_FS_READDIR,   "fa?"},
         {"closedir",  UV_FS_CLOSEDIR,  "f"},
-        {"open",      UV_FS_OPEN,      "pabM"},
+        {"open",      UV_FS_OPEN,      "pabMN"},
         {"close",     UV_FS_CLOSE,     "fG"},
         {"read",      UV_FS_READ,      "flo"},
         {"write",     UV_FS_WRITE,     "fwo"},
@@ -387,7 +383,7 @@ static int fs_decode(FsRequest *r, const char *name, int argc, JSValueConst *arg
     }
     for (int i = 0; fmt[i]; ++i) {
         if (i >= argc) {
-            if (strchr("?MG", fmt[i])) break;
+            if (strchr("?MGN", fmt[i])) break;
             JS_ThrowTypeError(ctx, "Missing fs argument for %s", name);
             return -1;
         }
@@ -404,6 +400,7 @@ static int fs_decode(FsRequest *r, const char *name, int argc, JSValueConst *arg
         case 'w': if (fs_bytes(ctx, v, &r->data)) return -1; break;
         case '?': r->raw = JS_ToBool(ctx, v); break;
         case 'M': r->managed = JS_ToBool(ctx, v); break;
+        case 'N': r->no_links = JS_ToBool(ctx, v); break;
         case 'G': if (JS_ToInt64Ext(ctx, &r->lease, v)) return -1; break;
         case 'l': {
             int32_t n;
@@ -425,30 +422,86 @@ static int fs_decode(FsRequest *r, const char *name, int argc, JSValueConst *arg
     return 0;
 }
 
-#ifdef __linux__
 static void fs_done(uv_fs_t *req);
 
+/* ZIP carrier files and sources must be existing files. Walk an absolute
+ * path relative to retained directory descriptors. Testing a canonical name
+ * before a separate open would allow a changed parent to redirect the open.
+ * The caller owns the path, so restore separators before returning errors. */
+static int open_no_links(char *path, int flags) {
+    const int common = O_CLOEXEC | O_NOFOLLOW;
+    int directory = common | O_DIRECTORY;
+#ifdef O_PATH
+    directory |= O_PATH;
+#else
+    directory |= O_RDONLY;
+#endif
+    if (path[0] != '/' || !path[1] ||
+        (flags & ~(O_RDONLY | O_RDWR | O_NOFOLLOW | O_NONBLOCK))) return UV_EINVAL;
+    int base;
+    do base = open("/", directory);
+    while (base < 0 && errno == EINTR);
+    if (base < 0) return uv_translate_sys_error(errno);
+    char *part = path + 1;
+    for (;;) {
+        char *slash = strchr(part, '/');
+        if (slash) *slash = '\0';
+        int fd = -1, err = EINVAL;
+        if (*part && strcmp(part, ".") != 0 && strcmp(part, "..") != 0) {
+            int mode = slash ? directory : flags | common | O_NONBLOCK;
+            do fd = openat(base, part, mode);
+            while (fd < 0 && errno == EINTR);
+            err = errno;
+        }
+        if (slash) *slash = '/';
+        close(base);
+        if (fd < 0) return uv_translate_sys_error(err);
+        if (!slash) return fd;
+        base = fd;
+        part = slash + 1;
+    }
+}
+
+static void open_work(uv_work_t *work) {
+    FsRequest *r = work->data;
+    r->req.result = open_no_links(r->path, r->a);
+}
+
+#ifdef __linux__
+/* libuv 1.48 does not expose f_frsize. Obtain both block units in one call. */
 static void volume_work(uv_work_t *work) {
     FsRequest *r = work->data;
     int rc;
-    do rc = statfs(r->path, &r->volume->value);
+    do rc = statfs(r->path, &r->custom->value);
     while (rc < 0 && errno == EINTR);
     r->req.result = rc < 0 ? uv_translate_sys_error(errno) : 0;
 }
+#endif
 
-static void volume_done(uv_work_t *work, int status) {
+static void custom_done(uv_work_t *work, int status) {
     FsRequest *r = work->data;
     if (status < 0) r->req.result = status;
     fs_done(&r->req);
 }
-#endif
+
+static int custom_submit(FsRequest *r, uv_loop_t *loop, uv_fs_cb cb, uv_work_cb fn) {
+    r->custom = calloc(1, sizeof(*r->custom));
+    if (!r->custom) return UV_ENOMEM;
+    uv_work_t *work = &r->custom->work;
+    work->data = r;
+    if (cb) return uv_queue_work(loop, work, fn, custom_done);
+    fn(work);
+    return (int)r->req.result;
+}
 
 static int fs_submit(FsRequest *r, uv_loop_t *loop, uv_fs_cb cb) {
     uv_fs_t *q = &r->req;
     const char *p = r->path;
     q->data = r;
     switch (r->op) {
-    case UV_FS_OPEN:      return uv_fs_open(loop, q, p, r->a, r->b, cb);
+    case UV_FS_OPEN:
+        if (r->no_links) return custom_submit(r, loop, cb, open_work);
+        return uv_fs_open(loop, q, p, r->a, r->b, cb);
     case UV_FS_CLOSE:
         if (fs_track_close(r->ctx, r->fd, r->lease) < 0) return UV_EBADF;
         return uv_fs_close(loop, q, r->fd, cb);
@@ -459,12 +512,7 @@ static int fs_submit(FsRequest *r, uv_loop_t *loop, uv_fs_cb cb) {
     case UV_FS_FSTAT:     return uv_fs_fstat(loop, q, r->fd, cb);
     case UV_FS_STATFS:
 #ifdef __linux__
-        r->volume = calloc(1, sizeof(*r->volume));
-        if (!r->volume) return UV_ENOMEM;
-        r->volume->work.data = r;
-        if (cb) return uv_queue_work(loop, &r->volume->work, volume_work, volume_done);
-        volume_work(&r->volume->work);
-        return (int)q->result;
+        return custom_submit(r, loop, cb, volume_work);
 #else
         return uv_fs_statfs(loop, q, p, cb);
 #endif
@@ -538,7 +586,7 @@ static JSValue fs_stat(JSContext *ctx, const uv_stat_t *s, int bigint) {
 
 static JSValue fs_statfs(JSContext *ctx, FsRequest *r) {
 #ifdef __linux__
-    const struct statfs *s = &r->volume->value;
+    const struct statfs *s = &r->custom->value;
 #else
     const uv_statfs_t *s = r->req.ptr;
 #endif
@@ -640,9 +688,7 @@ static JSValue fs_value(FsRequest *r, int status) {
 }
 
 static void fs_cleanup(FsRequest *r) {
-#ifdef __linux__
-    if (r->op == UV_FS_STATFS) return;
-#endif
+    if (r->custom) return;
     uv_fs_req_cleanup(&r->req);
 }
 
@@ -891,12 +937,10 @@ void nm_shutdown_fs(JSContext *ctx) {
         if (r->ctx != ctx) continue;
         JS_FreeValue(ctx, r->callback);
         r->ctx = NULL;
-#ifdef __linux__
-        if (r->volume) {
-            uv_cancel((uv_req_t *)&r->volume->work);
+        if (r->custom) {
+            uv_cancel((uv_req_t *)&r->custom->work);
             continue;
         }
-#endif
         if (r->op != UV_FS_CLOSE && r->op != UV_FS_CLOSEDIR) uv_cancel((uv_req_t *)&r->req);
     }
     track_descriptors = 0;

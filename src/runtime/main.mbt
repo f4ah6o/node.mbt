@@ -24,6 +24,8 @@ fn main {
   @serialization.install()
   @repl.install()
   @console.install()
+  @wasm.install()
+  @sqlite.install()
   @web.install()
   @worker.install()
   install_resolver()

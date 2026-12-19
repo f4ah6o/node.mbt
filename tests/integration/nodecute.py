@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -22,7 +23,7 @@ NODE_ENV = {'PATH': '/usr/local/bin:/usr/bin:/bin'}
 EMOON_EXE = 'moon/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe'
 VM_TESTS = ('ipc_send', 'main_loader_ipc', 'main_loader_authority', 'menu_quit',
             'protocol_load_url_virtual', 'preload_document', 'web_primitives', 'web_request',
-            'electron_virtual_module', 'svg_parser', 'ws_client', 'ws_owner', 'ws_wire',
+            'electron_virtual_module', 'fetch_post', 'svg_parser', 'ws_client', 'ws_owner', 'ws_wire',
             'preload_sandbox_isolation')
 APP_GROUPS = ('semver', 'commander', 'yaml', 'tsc', 'prettier', 'acorn', 'marked',
               'eslint', 'webpack', 'babel', 'terser', 'postcss', 'asar')
@@ -35,6 +36,44 @@ def sha256(path):
 
 def write_json(path, data):
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + '\n')
+
+
+def vm_result(folder, case, reference, candidate):
+    """Compare output from successful upstream VM tests without changing the logs."""
+    raw = {}
+    for label, key in [('oracle', reference), ('candidate', candidate)]:
+        record = folder / (key + '.json')
+        if not record.is_file():
+            return 'NOT_RUN'
+        raw[label] = json.loads(record.read_text())
+    if raw['oracle']['status'] != 'PASS':
+        return 'REFERENCE_FAIL'
+    if raw['candidate']['status'] != 'PASS':
+        return raw['candidate']['status']
+    for stream in ('stdout', 'stderr'):
+        values = [(folder / record[stream]).read_bytes() for record in raw.values()]
+        if case == 'svg_parser' and stream == 'stdout':
+            # The upstream test checks 10,000 nodes and asserts elapsed < 3,000 ms.
+            # Its final JSON includes the measured duration, which varies per run.
+            values = [re.sub(rb'("largeElapsedMs":)[0-9]+(?=\}\n?$)', rb'\1<ms>', v) for v in values]
+        if values[0] != values[1]:
+            return 'DIFF'
+    return 'PASS'
+
+
+def check_plans(base, replacement):
+    if any(plan['upstream_commit'] != SOURCES[NODE]['commit'] for plan in (base, replacement)):
+        raise ValueError('The nodecute plan has a different upstream commit')
+    extra = 'patches/v26.15.0/0004-js2c-override-file.patch'
+    if replacement['patches'] != [*base['patches'], extra]:
+        raise ValueError('Unexpected patches in the replacement plan')
+    changed = replacement['moonbit_replacements']
+    if base['moonbit_replacements'] or len(changed) != 1 or (
+            changed[0]['module'], changed[0]['upstream_path']) != ('path', 'lib/path.js'):
+        raise ValueError('Expected only the path module to change')
+    expected = base | {'patches': replacement['patches'], 'moonbit_replacements': changed}
+    if expected != replacement:
+        raise ValueError('Feature profile drift between the two plans')
 
 
 class Pair:
@@ -131,6 +170,9 @@ class Pair:
         (self.emoon / 'moon.work').write_text('members = [".", "../gpui"]\n')
         self.run('emoon-check', ['moon', 'check', '--target', 'native', 'cmd/emoon'],
                  cwd=self.emoon)
+        # This isolated FFI test links a stub. It is not a V8 program result.
+        self.run('owner-reply-fixture', ['bash', 'scripts/test_owner_reply.sh'],
+                 cwd=self.emoon, required=False, contains=['passed: 1, failed: 0'])
         # Use the exact upstream script body and resolve its filesystem import
         # at emoon's pinned version, rather than the newest registry release.
         tool = self.work / 'emoon-plan'
@@ -153,13 +195,9 @@ class Pair:
             result = self.run('plan-' + profile, ['moon', 'run', '--target', 'native',
                                'cmd/cute', '--', *args], cwd=self.cute)
             plan = json.loads(result.read_text())
-            if plan['upstream_commit'] != SOURCES[NODE]['commit']:
-                raise ValueError('The nodecute plan has a different upstream commit')
             write_json(self.work / output, plan)
-            plans.append({k: v for k, v in plan.items()
-                          if k not in ('patches', 'moonbit_replacements')})
-        if plans[0] != plans[1]:
-            raise ValueError('Feature profile drift between the two plans')
+            plans.append(plan)
+        check_plans(*plans)
         self.run('generate', [sys.executable, HERE / 'path_module.py',
                               self.work / 'replacement-path.cjs'])
         self.run('generated-js', [sys.executable, HERE.parent / 'path/run.py',
@@ -170,8 +208,11 @@ class Pair:
         self.label = label
         self.replacing = label == 'replacement'
         self.src = self.work / label
-        self.plan_file = self.work / ('plan-override.json' if self.replacing else 'plan.json')
-        self.plan = json.loads(self.plan_file.read_text())
+        files = {'baseline': self.work / 'plan.json', 'replacement': self.work / 'plan-override.json'}
+        plans = {key: json.loads(path.read_text()) for key, path in files.items()}
+        check_plans(plans['baseline'], plans['replacement'])
+        self.plan_file = files[label]
+        self.plan = plans[label]
         self.stage_dir = self.work / (label + '-libnode')
         self.runtime_dir = self.work / (label + '-runtime')
         self.smoke_dir = self.work / (label + '-smoke')
@@ -510,7 +551,11 @@ def main():
     if 'prepare' in steps:
         pair.prepare()
     if set(steps) - {'prepare'}:
+        # Guest tests remove HOME and set isolated application paths. Do not
+        # carry that test environment into the next variant's build.
+        build_env = pair.env.copy()
         for label in [options.variant] if options.variant else ('baseline', 'replacement'):
+            pair.env = build_env.copy()
             pair.use(label)
             for step in STEPS[1:]:
                 if step in steps:

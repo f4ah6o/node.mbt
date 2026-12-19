@@ -1,0 +1,25 @@
+import { readFile } from 'node:fs/promises';
+import assert from 'node:assert/strict';
+
+const bytes = await readFile('arithmetic.wasm');
+const { module, instance } = await WebAssembly.instantiate(bytes);
+assert.equal(instance.exports.add(22, 20), 42);
+const copy = await WebAssembly.instantiate(module);
+assert.notEqual(copy, instance);
+assert.equal(copy.exports.add(14, 28), 42);
+const config = { headers: { 'Content-Type': 'application/wasm' } };
+const response = new Response(bytes, config);
+const compiled = await WebAssembly.compileStreaming(Promise.resolve(response));
+assert.equal(response.bodyUsed, true);
+assert.equal(new WebAssembly.Instance(compiled).exports.div(84, 2), 42);
+const streamed = await WebAssembly.instantiateStreaming(new Response(bytes, config));
+assert.equal(streamed.instance.exports.simd(31), 42);
+await assert.rejects(WebAssembly.compile(Buffer.alloc(0)), WebAssembly.CompileError);
+await assert.rejects(WebAssembly.compileStreaming(new Response(bytes)), TypeError);
+const direct = await WebAssembly.compile(bytes);
+const result = structuredClone([direct, direct]);
+assert.equal(result[0], result[1]);
+assert.notEqual(result[0], direct);
+assert.equal(new WebAssembly.Instance(result[0]).exports.add(9, 3), 12);
+assert.throws(() => structuredClone(instance), { name: 'DataCloneError' });
+console.log('compile, instantiate, streaming, clone');

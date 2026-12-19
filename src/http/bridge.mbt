@@ -89,6 +89,7 @@ pub fn install() -> Unit {
   )
   install_policy(
     dispatch_request, body_by_default, connection_header, fetch_value, websocket_mask,
-    release_action, idle_timeout, request_expired, valid_target,
+    release_action, idle_timeout, request_expired, valid_target, authority_host,
+    client_close,
   )
 }

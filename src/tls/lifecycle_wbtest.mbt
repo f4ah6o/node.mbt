@@ -50,6 +50,15 @@ test "wire protocol list boundaries" {
 }
 
 ///|
+test "selecting an identity retains certificate revocation checks" {
+  assert_eq(select_trust(false, 1, 0, false), "identity")
+  assert_eq(select_trust(true, 0, 1, false), "selected")
+  assert_eq(select_trust(true, 1, 1, true), "selected")
+  assert_eq(select_trust(true, 1, 0, false), "retain")
+  assert_eq(select_trust(true, 1, 1, false), "reject")
+}
+
+///|
 test "application byte totals ignore handshake traffic and persist after close" {
   let s = create(false, false)
   assert_eq(application_bytes(s, true, 5), 5.0)

@@ -3,12 +3,18 @@ const fs = require('node:fs');
 const tls = require('node:tls');
 const http2 = require('node:http2');
 const https = require('node:https');
+const http = require('node:http');
 const pair = require('./duplex.cjs');
 const credentials = { ca: fs.readFileSync('ca.pem'), servername: 'localhost' };
+class Incoming extends http.IncomingMessage {}
+class Response extends http.ServerResponse {}
 const server = http2.createSecureServer({
   key: fs.readFileSync('server.key'), cert: fs.readFileSync('server.pem'), allowHTTP1: true,
+  http1Options: { IncomingMessage: Incoming, ServerResponse: Response, keepAliveTimeout: 2100 },
 });
 function handler(req, res) {
+  if (req.httpVersionMajor === 1 && (!(req instanceof Incoming) || !(res instanceof Response) ||
+      server.keepAliveTimeout !== 2100)) throw new Error('HTTP/1 fallback options were ignored');
   const chunks = [];
   req.on('data', chunk => chunks.push(chunk));
   req.on('end', () => {

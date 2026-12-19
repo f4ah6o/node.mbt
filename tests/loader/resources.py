@@ -1,5 +1,22 @@
 """Observe reference changes and owner identity, using ephemeral loopback only."""
 CASES = {
+    "reference": {"main.cjs": """
+const seen=[]
+for(const method of ['ref','unref']){
+  const key=Symbol.for('nodejs.'+method)
+  const item={[method](){seen.push(['method',method,this===item]);return 7}}
+  process[method](item)
+  item[key]=function(){seen.push(['symbol',method,this===item]);return 13}
+  seen.push(String(process[method](item)))
+  process[method](null)
+  process[method]({[method]:1})
+}
+const t=setTimeout(()=>{throw new Error('unexpected timer')},10000)
+process.unref(t);seen.push(t.hasRef())
+process.ref(t);seen.push(t.hasRef())
+clearTimeout(t)
+console.log(JSON.stringify(seen))
+"""},
     "timer": {"main.cjs": """
 const info=()=>process.getActiveResourcesInfo()
 const snapshots=[info()]

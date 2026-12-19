@@ -12,7 +12,7 @@ for (const name of ['test:pass', 'test:fail']) {
     const error = info.details?.error;
     console.log(name, info.name, JSON.stringify([
       info.testId, info.parentId, info.expectFailure, info.skip, info.todo,
-      error?.code, error?.failureType, error?.message, error?.cause?.message
+      error?.name, error?.code, error?.failureType, error?.message, error?.cause?.message
     ]));
   });
 }

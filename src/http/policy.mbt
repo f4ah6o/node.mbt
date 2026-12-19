@@ -66,6 +66,44 @@ fn valid_target(target : String) -> Bool {
 }
 
 ///|
+/// A request can target an IP transport while selecting a virtual host via
+/// its Host field. Keep a bracketed IPv6 address intact when removing a port.
+fn authority_host(host : String, header : String) -> String {
+  if header.is_empty() {
+    return host
+  }
+  if header.has_prefix("[") {
+    if header.split_once("]") is Some((address, _)) {
+      return address[1:].to_owned()
+    }
+    return header
+  }
+  match header.split_once(":") {
+    Some((name, _)) => name.to_owned()
+    None => header
+  }
+}
+
+///|
+/// ClientRequest owns failures up to the first final response. An incomplete
+/// response then owns the read error, unless the caller supplied a separate
+/// reason for cancelling the request. abort() before attachment is silent.
+fn client_close(
+  attached : Bool,
+  aborted : Bool,
+  received : Bool,
+  reason : Bool,
+) -> String {
+  if reason {
+    "report"
+  } else if !received && (attached || !aborted) {
+    "hangup"
+  } else {
+    "close"
+  }
+}
+
+///|
 /// A queued request already owns the next turn on a compatible connection.
 /// The keepAlive option only decides whether an unused socket may stay idle.
 fn release_action(
@@ -171,9 +209,11 @@ extern "js" fn install_policy(
   idle_timeout : (Int32, String, Int32) -> Int32,
   expired : (Double, Bool, Double, Double) -> Bool,
   valid_target : (String) -> Bool,
+  authority : (String, String) -> String,
+  client_close : (Bool, Bool, Bool, Bool) -> String,
 ) -> Unit =
-  #| (dispatch, bodyDefault, connection, fetchValue, mask, releaseAction, idleTimeout, expired, validTarget) => {
+  #| (dispatch, bodyDefault, connection, fetchValue, mask, releaseAction, idleTimeout, expired, validTarget, authority, clientClose) => {
   #|   Object.assign(globalThis.__nodeMbt.httpCodec, {
-  #|     dispatch, bodyDefault, connection, fetchValue, mask, releaseAction, idleTimeout, expired, validTarget
+  #|     dispatch, bodyDefault, connection, fetchValue, mask, releaseAction, idleTimeout, expired, validTarget, authority, clientClose
   #|   });
   #| }

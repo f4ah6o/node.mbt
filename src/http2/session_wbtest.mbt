@@ -120,3 +120,18 @@ test "session settings replace initial peer limits and keep updates" {
   assert_eq(peer.entries.get(3), Some(11.0))
   assert_eq(peer.entries.get(42), Some(8.0))
 }
+
+///|
+test "overlapping streams account bytes independently and retain first timestamps" {
+  let metrics = SessionMetrics::new()
+  let one = metrics.begin(10)
+  let two = metrics.begin(12)
+  one.record("read", 1000, 13)
+  one.record("read", 4, 15)
+  two.record("sent", 92, 16)
+  two.record("headers", 0, 17)
+  two.record("headers", 0, 18)
+  assert_eq(two.finish(20), [0, 92, 0, 4, 5])
+  assert_eq(one.finish(22), [1004, 0, 3, 0, 0])
+  assert_eq(metrics.summary(), [2, 10, 2])
+}

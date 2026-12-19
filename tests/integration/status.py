@@ -6,7 +6,7 @@ from collections import Counter
 import json
 from pathlib import Path
 
-from nodecute import VM_TESTS
+from nodecute import VM_TESTS, vm_result
 
 
 def read(path):
@@ -60,6 +60,8 @@ def collect(results, local, dsh, variant):
                 'lock_sha256': apps.get('package_lock_sha256'),
             },
             'vm': {case: command(program + '-' + case) for case in VM_TESTS},
+            'vm_comparison': {case: vm_result(results, case, f'{variant}.oracle-{case}',
+                                             f'{prefix}-{case}') for case in VM_TESTS},
         }
         if entry['proof'] == 'PASS':
             entry['observed'] = read(results / (prefix + '-proof.stdout'))
@@ -82,7 +84,8 @@ def collect(results, local, dsh, variant):
         # Keep any sandbox denials alongside the separately authorized rerun.
         suite['local_rerun'] = {key: status(local / f'{variant}.{key}.json')
                                 for key in ('dsh-loopback', 'acceptance', 'app-exit',
-                                            'shim-reentry', 'emoon-reentry')}
+                                            'shim-reentry', 'emoon-reentry', 'oracle-ws',
+                                            'node-ws', 'shim-ws', 'emoon-ws')}
         suite['local_rerun']['oracle-dsh-ready'] = status(local / 'oracle.dsh-ready.json')
     return suite
 
@@ -119,7 +122,8 @@ def main():
     parser.add_argument('--local', type=Path, help='Results from loopback.py --headless')
     parser.add_argument('--dsh', type=Path, help='Results from dsh.py --variant ...')
     opt = parser.parse_args()
-    report = {'config': read(opt.results / 'features.json')}
+    report = {'config': read(opt.results / 'features.json'),
+              'ffi_stub_owner_reply': status(opt.results / 'common.owner-reply-fixture.json')}
     for label in ('baseline', 'replacement'):
         report[label] = collect(opt.results, opt.local, opt.dsh, label)
     report['comparison'] = comparison(report['baseline'], report['replacement'])

@@ -235,6 +235,23 @@ test "one link per Early Hints entry" {
 }
 
 ///|
+test "request authority used for connection pooling" {
+  assert_eq(authority_host("localhost", ""), "localhost")
+  assert_eq(authority_host("127.0.0.1", "localhost:443"), "localhost")
+  assert_eq(authority_host("localhost", "[::1]:443"), "::1")
+  assert_eq(authority_host("localhost", "[::1]"), "::1")
+}
+
+///|
+test "request close selects the owner of each failure" {
+  assert_eq(client_close(false, true, false, false), "close")
+  assert_eq(client_close(false, false, false, false), "hangup")
+  assert_eq(client_close(true, true, false, false), "hangup")
+  assert_eq(client_close(true, false, true, false), "close")
+  assert_eq(client_close(true, false, true, true), "report")
+}
+
+///|
 test "standalone parser limits are scoped to each field block" {
   let p = Parser::new("", 16384, 0, false)
   p.set_pair_limit(-1)

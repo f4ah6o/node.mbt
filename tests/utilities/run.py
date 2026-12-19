@@ -16,10 +16,26 @@ ROOT = HERE.parents[1]
 CASES = ("util", "args", "assert", "query", "url", "search", "fileurl", "legacy", "metadata",
          "style", "system", "stack", "types", "runner", "mocks", "warnings", "run-events", "pattern", "limits",
          "transfer-signal", "weak-ref", "run-outcomes", "selection", "diagnostics", "filtering",
-         "root-cleanup", "iterators")
+         "root-cleanup", "iterators", "tags", "tag-events", "log-events", "global-hooks")
+EXPECTED_EXIT = {"invalid-focus.cjs": 1}
 CLI_FLAGS = {
     "weak-ref.cjs": ("--expose-gc",),
     "test-punycode.js": ("--pending-deprecation",),
+    "test-runner-log.mjs": ("--no-warnings",),
+    "test-runner-filter-warning.js": ("--test-only",),
+    "test-log.mjs": ("--test", "--test-isolation=none"),
+    "global-checks.cjs": ("--test", "--test-isolation=none", "--test-forbid-only",
+                          "--test-global-setup=" + str(HERE / "fixtures" / "global-hooks.mjs")),
+    "forced-completion.cjs": ("--test-force-exit",),
+    "invalid-focus.cjs": ("--test-forbid-only",),
+    **{name: ("--expose-internals",) for name in (
+        "test-util-promisify.js", "test-util-debounce.js", "test-util-deprecate.js",
+        "test-util-throttle.js", "test-runner-mock-timers.js", "test-mime-api.js",
+        "test-runner-tag-filter-parser.mjs",
+    )},
+    "test-tags.cjs": ("--test", "--test-isolation=none", "--test-skip-pattern=skip pattern",
+                      "--experimental-test-tag-filter=local && http.* or İ*",
+                      "--experimental-test-tag-filter=not SLOW"),
     "filtering.cjs": ("--test", "--test-isolation=none", "--test-name-pattern=^nested group$",
                       "--test-name-pattern=^solo$", "--test-skip-pattern=^omitted$"),
 }
@@ -29,6 +45,20 @@ IPC_OFFICIAL = (
     "test-runner-no-isolation-filtering",
     "test-runner-no-isolation-hooks.mjs",
     "test-runner-root-duration",
+    "test-runner-tags-inheritance.mjs",
+    "test-runner-tags-validation.mjs",
+    "test-runner-tags-experimental-warning.mjs",
+    "test-runner-tag-filter-parser.mjs",
+    "test-runner-tag-filter-cli.mjs",
+    "test-runner-tags-events.mjs",
+    "test-runner-log.mjs",
+    "test-runner-cli-concurrency",
+    "test-runner-cli-timeout",
+    "test-runner-forbid-only",
+    "test-runner-force-exit-failure",
+    "test-runner-global-setup-teardown.mjs",
+    "test-runner-reporters",
+    "test-runner-run-global-hooks.mjs",
 )
 VECTORS = ("urltestdata.json", "urltestdata-javascript-only.json", "setters_tests.json")
 OFFICIAL = (
@@ -38,6 +68,7 @@ OFFICIAL = (
     "test-util-deprecate",
     "test-util-deprecate-invalid-code",
     "test-util-inspect-getters-accessing-this",
+    "test-util-inspect-regexp",
     "test-util-inspect-url",
     "test-util-throttle",
     "test-util-parse-env",
@@ -63,6 +94,8 @@ OFFICIAL = (
     "test-runner-aliases",
     "test-runner-assert",
     "test-runner-custom-assertions",
+    "test-runner-filter-warning",
+    "test-runner-force-exit-flush",
     "test-runner-get-test-context",
     "test-runner-mock-timers-date",
     "test-runner-mock-timers-scheduler",
@@ -114,11 +147,11 @@ OFFICIAL = (
     "inspect", "keys", "set", "sort", "stringifier", "values"))
 
 
-def run(executable, args, cwd):
+def run(executable, args, cwd, timeout=15):
     argv = [str(executable), *map(str, args)]
     env = {"PATH": "/nonexistent", "LC_ALL": "C.UTF-8", "NODE_TEST_DIR": cwd}
     try:
-        p = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, timeout=15)
+        p = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, timeout=timeout)
         return dict(argv=argv, exit=p.returncode, stdout=p.stdout.decode(), stderr=p.stderr.decode())
     except subprocess.TimeoutExpired as e:
         return dict(argv=argv, exit=None, stdout=(e.stdout or b"").decode(errors="replace"),
@@ -134,14 +167,14 @@ def spec_output(output):
                   flags=re.MULTILINE)
 
 
-def classify(ref, runtime):
-    if ref["exit"] != 0:
+def classify(ref, runtime, expected_exit=0):
+    if ref["exit"] != expected_exit:
         return "REFERENCE_FAILURE"
     if runtime["exit"] is None:
         return "TIMEOUT"
     if runtime["exit"] < 0:
         return "CRASH"
-    if runtime["exit"] != 0:
+    if runtime["exit"] != expected_exit:
         missing = ("not implemented", "bad option:", "No such built-in module")
         return "UNSUPPORTED" if any(msg in runtime["stderr"] for msg in missing) else "FAIL"
     if any("1..0 # Skipped:" in run["stdout"] for run in (ref, runtime)):
@@ -153,9 +186,9 @@ def classify(ref, runtime):
 
 
 def warning_output(output):
-    """Only the process ID may vary in a Node.js deprecation warning."""
-    return re.sub(r"^\(node:\d+\)(?= (?:\[[^\]\r\n]+\] )?DeprecationWarning:)", "(node:<pid>)", output,
-                  flags=re.MULTILINE)
+    """Only the process ID may vary in otherwise identical Node.js warnings."""
+    prefix = r"^\(node:\d+\)(?= (?:(?:\[[^\]\r\n]+\] )?DeprecationWarning|MaxListenersExceededWarning|ExperimentalWarning):)"
+    return re.sub(prefix, "(node:<pid>)", output, flags=re.MULTILINE)
 
 
 def snapshot_roundtrip(node, runtime, cwd):
@@ -194,6 +227,7 @@ def reporter_roundtrip(node, runtime, cwd):
     directory = HERE / "fixtures"
     fixture = directory / "test-events.cjs"
     cases = (
+        ("dual", [("spec", "summary.txt"), ("junit", "results.xml")]),
         ("multiple", [("spec", "summary.txt"), ("dot", "stderr"), ("junit", "results.xml")]),
         ("custom", [((directory / "count-events.cjs").as_uri(), "stdout"),
                     ((directory / "test-results.mjs").as_uri(), "stderr")]),
@@ -224,6 +258,8 @@ def reporter_roundtrip(node, runtime, cwd):
                       status=status, sha256=hashlib.sha256(fixture.read_bytes()).hexdigest())
         if expected:
             record["normalization"] = "node:test elapsed times and JUnit suite timestamps"
+        if warning_output(ref["stderr"]) != ref["stderr"]:
+            record["normalization"] = record.get("normalization", "") + ", process IDs in warnings"
         yield record
 
 
@@ -241,6 +277,10 @@ def main():
     node, runtime = args.node.resolve(), args.runtime.resolve()
     tests = [("differential", HERE / (name + ".cjs")) for name in CASES]
     tests.extend(("differential", HERE / name) for name in ("import.mjs", "reporters.mjs"))
+    tests.append(("differential", HERE / "fixtures" / "test-tags.cjs"))
+    tests.append(("differential", HERE / "fixtures" / "test-log.mjs"))
+    tests.extend(("differential", HERE / "fixtures" / name) for name in (
+        "global-checks.cjs", "forced-completion.cjs", "invalid-focus.cjs"))
     if args.ipc:
         tests.append(("differential", HERE / "run-ipc.cjs"))
     if args.official:
@@ -269,15 +309,18 @@ def main():
                 vector_driver = "pattern-vectors.cjs" if path.name == "urlpatterntestdata.json" else "url-vectors.cjs"
                 argv = ([HERE / vector_driver, path] if kind == "url-inputs" else
                         [*CLI_FLAGS.get(path.name, ()), path])
-                ref = run(node, argv, cwd)
-                result = run(runtime, argv, cwd)
-                record.update(reference=ref, runtime=result, status=classify(ref, result),
+                timeout = 90 if args.ipc and kind == "official" else 15
+                ref = run(node, argv, cwd, timeout)
+                result = run(runtime, argv, cwd, timeout)
+                expected_exit = EXPECTED_EXIT.get(path.name, 0) if kind == "differential" else 0
+                record.update(reference=ref, runtime=result, status=classify(ref, result, expected_exit),
+                              expected_exit=expected_exit,
                               sha256=hashlib.sha256(path.read_bytes()).hexdigest())
                 adjustments = []
                 if spec_output(ref["stdout"]) != ref["stdout"]:
                     adjustments.append("node:test spec reporter elapsed times")
                 if warning_output(ref["stderr"]) != ref["stderr"]:
-                    adjustments.append("process IDs in deprecation warnings")
+                    adjustments.append("process IDs in warnings")
                 if adjustments:
                     record["normalization"] = ", ".join(adjustments)
                 if kind == "url-inputs" and ref["exit"] == 0:

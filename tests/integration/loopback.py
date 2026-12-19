@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run emoon's local HTTP and optional headless subprocess acceptance checks."""
+"""Run emoon's local HTTP, WebSocket and headless subprocess acceptance checks."""
 
 import argparse
 import hashlib
@@ -21,6 +21,10 @@ UPSTREAM = {
         '23a67166434b1ce5e8d37bf336aeb70cf855d2aa9194ee61105373f20bdef704',
     'electron_v2/electron_module_js.mbt':
         'a8e71ca67bcfa66d9bb5c50ffc800bff0705dae4fb61c63e7228acb0b29ccde7',
+    'electron_v2/ws_wire.mbt':
+        '925978b0f662bb51daabefd4582898b3d561b295e45a7c1fecfa6806363758bd',
+    'tests/acceptance/ws_loopback.mjs':
+        '54fa8b4365034295a0516eeb5a3c461352ad70a09f25a87f05198ce473aa26a4',
     'tests/acceptance/run_suite.mjs':
         '8e343b6ab96368d16a4eb65f9b777040af7153567e7b37fc9022349d31587d8c',
     'tests/acceptance/node_mode_reentry.mjs':
@@ -45,8 +49,16 @@ DSH_HOST = {
 }
 
 
-def check(out, name, argv, validate):
-    record = {'command': list(map(str, argv)), 'started': time.time(), 'status': 'RUNNING'}
+def check(out, name, argv, validate, *, as_node=False):
+    inputs = {}
+    for index, arg in enumerate(argv):
+        if index and argv[index - 1] == '--report-out':
+            continue
+        if isinstance(arg, Path) and arg.is_file():
+            with arg.open('rb') as source:
+                inputs[str(arg)] = hashlib.file_digest(source, 'sha256').hexdigest()
+    record = {'command': list(map(str, argv)), 'started': time.time(), 'status': 'RUNNING',
+              'input_sha256': inputs, 'as_node': as_node}
     receipt = out / (name + '.json')
     receipt.write_text(json.dumps(record, indent=2) + '\n')
     with tempfile.TemporaryDirectory(prefix='node-mbt-emoon-') as cwd:
@@ -54,12 +66,18 @@ def check(out, name, argv, validate):
                'EMOON_USER_DATA_DIR': cwd, 'EMOON_DISABLE_WINDOW_HOST': '1',
                'DSH_HOME': cwd, 'DSH_TELEMETRY_DISABLED': '1',
                'XDG_CONFIG_HOME': cwd, 'XDG_CACHE_HOME': cwd, 'XDG_DATA_HOME': cwd}
+        if as_node:
+            env['ELECTRON_RUN_AS_NODE'] = '1'
         try:
             p = subprocess.run(argv, env=env, cwd=cwd, capture_output=True, text=True, timeout=180)
             record.update(code=p.returncode, stdout=p.stdout, stderr=p.stderr, cwd=cwd,
                           status='CRASH' if p.returncode < 0 else 'FAIL')
             if p.returncode == 0 and validate(p.stdout):
                 record['status'] = 'PASS'
+        except json.JSONDecodeError as error:
+            record.update(status='DIFF', reason=str(error))
+        except OSError as error:
+            record.update(code=None, status='NOT_RUN', cwd=cwd, reason=str(error))
         except subprocess.TimeoutExpired as error:
             record.update(code=None, status='TIMEOUT', cwd=cwd,
                           stdout=(error.stdout or b'').decode(errors='replace'),
@@ -105,6 +123,14 @@ def verify(work, out, node, label, headless):
             passed.append(check(out, f'{label}.{kind}-reentry',
                           [node, suite / 'node_mode_reentry.mjs', target],
                           lambda s: 'Node reentry PASS: v26.15.0' in s))
+        cli = work / label / 'out/Release/node'
+        if not cli.is_file() or not cli.resolve().is_relative_to(work):
+            raise ValueError(f'Missing or external build artifact: {cli}')
+        for kind, target in [('oracle', node), ('node', cli), ('shim', shim), ('emoon', emoon)]:
+            passed.append(check(out, f'{label}.{kind}-ws',
+                          [target, suite / 'ws_loopback.mjs'],
+                          lambda s: 'WebSocket loopback PASS' in s,
+                          as_node=kind in ('shim', 'emoon')))
     return all(passed)
 
 
@@ -123,6 +149,9 @@ def standalone_checks(work, out, node, runtime):
     for name, target in [('oracle', node), ('standalone', runtime)]:
         passed.append(check(out, name + '.ipc-probe', [node, folder / 'ipc_probe.mjs', target],
                       lambda s: json.loads(s)['messages'] == [{'type': 'sample', 'n': 42}]))
+        passed.append(check(out, name + '.ws',
+                      [target, work / 'emoon/tests/acceptance/ws_loopback.mjs'],
+                      lambda s: 'WebSocket loopback PASS' in s))
         passed.append(check(out, name + '.host-ipc', [node, folder / 'dsh_host.mjs', target, tree],
                       lambda s: '"messages":["starting","shutdown-complete"]' in s))
     return all(passed)
@@ -166,9 +195,9 @@ def main():
     modes.add_argument('--dsh-ready-only', action='store_true',
                        help='Run only the real DSH Desktop host loopback and IPC test')
     modes.add_argument('--standalone-only', type=Path, metavar='EXE',
-                       help='Run the IPC probe and Desktop host with only Node and this CLI')
+                       help='Run IPC, WebSocket and Desktop host with only Node and this CLI')
     parser.add_argument('--standalone', type=Path, metavar='EXE',
-                        help='Include the standalone CLI in the IPC and Desktop host checks')
+                        help='Include the standalone CLI in IPC, WebSocket and Desktop host checks')
     parser.add_argument('--dsh-ready', action='store_true',
                         help='Also run the real DSH Desktop host loopback and IPC test')
     opt = parser.parse_args()

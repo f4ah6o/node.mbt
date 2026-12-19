@@ -11,7 +11,7 @@ python3 tests/apps/run.py --out /tmp/real-apps.json
 
 - 最初の試験は Node.js 同梱の semver 7.8.6 を直接実行する。配布版に npm がない場合は、同じ版のソースを展開して `--semver /path/to/node-v26.15.0/deps/npm/node_modules/semver` を付ける。パッケージ全体を相対パス順に並べた SHA-256 一覧のハッシュを照合してから起動する。
 - 他の依存はこのディレクトリの `package-lock.json` で固定している。既存の隔離インストールを使う場合は `--modules /path/to/node_modules` を指定できる。実行時に npm は不要。
-- グループは `semver commander yaml tsc express ws hono prettier acorn marked eslint webpack fastify babel socketio axios terser postcss asar` から複数指定できる。無指定では全グループを実行する。対照側だけを試す場合は `--reference-only` を付ける。比較未実施の結果は PASS に含めない。
+- グループは `semver commander yaml tsc express ws hono prettier acorn marked eslint webpack fastify babel socketio axios terser postcss asar undici node-fetch react vue svelte protobuf` から複数指定できる。無指定では全グループを実行する。対照側だけを試す場合は `--reference-only` を付ける。比較未実施の結果は PASS に含めない。
 - Electron 互換の別実行ファイルを Node モードで比較する場合は `--runtime /path/to/emoon --as-node` を指定する。両方の子に `ELECTRON_RUN_AS_NODE=1` を渡し、結果の `mode` を `run-as-node` として独立版と区別する。
 - `fixtures` は両ランタイムに共通の利用例と入力。semver、yaml、tsc、Prettier、Acorn、Marked、ESLint の CLI は配布されたエントリーポイントを使う。tsc は生成した JavaScript も各ランタイムで実行し、型エラー時に出力ファイルが生成されなかったことも比較する。Marked は明示した設定で HTML を出力し、ESLint は違反検出と `--fix-dry-run` による修正結果も試す。
 - `express/memory` は HTTP メッセージ、`ws/memory` はフレーム、`hono/fetch` は fetch ハンドラーをメモリ上で試す。`wire` は Duplex 上で HTTP の生バイト列をサーバーに渡す。Hono の `wire` と `tcp` はともに `@hono/node-server` を読み込む。`express/gzip` は圧縮した JSON の POST、`ws/deflate` は圧縮拡張を合意した接続での受信を、それぞれ Duplex 上で試す。
@@ -23,6 +23,12 @@ python3 tests/apps/run.py --out /tmp/real-apps.json
 - Babel は CLI に設定ファイルと preset-env を渡してクラスのプライベートフィールドとオプショナルチェーンを変換し、生成したコードとソースマップを比較してからコードを実行する。未知オプションと構文エラーの診断も比較する。
 - Terser は CLI で JavaScript を圧縮し、変数名の短縮、ソースマップ、生成後の実行結果を比較する。構文エラーは API が返す位置と、CLI の標準エラーに含まれるスタック全体の両方を比較する。
 - PostCSS は CLI の標準入力、ファイル出力とソースマップ、構文エラーを比較する。構文エラー中の一時ディレクトリのみ比較時に置換する。`postcss/bundle` は webpack から PostCSS と Autoprefixer を使い、CSS Modules のクラス名を JavaScript に渡す。抽出した CSS とバンドル全体の SHA-256、バンドルの実行結果を比較する。
+- `protobuf` は `@grpc/proto-loader` の実 CLI に複数ファイルの定義を渡す。出力された TS ファイル群を照合し、利用側のコードを `tsc --strict --noEmit` で検査する。同期・非同期で読み込み、バイト列、繰り返しフィールド、64 ビット整数、oneof を直列化して復元する。RPC 接続はこのグループに含めない。
+- この CLI のヘルプと出力先を省いた場合の使用法では、yargs が実行ファイル名で表示を切り替える。`dist/node-mbt` の先頭行は `node-mbt`、リファレンスは `proto-loader-gen-types.js` となる。通常の実行ではこの 2 件を DIFF として記録する。`python3 tests/apps/program_name.py --out /tmp/protobuf-program-name.json` は同じ独立バイナリを一時ディレクトリに `node` という名前で複製し、ハッシュを照合してから同じ 5 件を別に実行する。結果を通算しない。
+- `react` は React DOM の HTML 生成、Node の Writable と Web の ReadableStream、Suspense の待機表示と完了、描画失敗の通知を比較する。Express と組み合わせた `express-wire` はメモリ上の Duplex を使う。`express-tcp` はループバックで GET、分割した JSON の POST、404、停止を別プロセスから確認する。
+- `vue` は非同期の初期化と Teleport を含む同じ画面を文字列、Node ストリーム、Web ストリームで描画する。Vue と Svelte の `compile` は各コンパイラに単一ファイルのコンポーネントを渡し、出力された ES モジュールと CSS の全体を比較し、生成物を別プロセスで読み込んで HTML を確認する。`error` はそれぞれの構文エラー位置と診断を比較する。
+- `undici` は `MockAgent.disableNetConnect()` で実通信を禁止し、パッケージの `request` と `fetch`、グローバルの `fetch` を明示的な Dispatcher とプロセス全体の Dispatcher の両方で試す。307 による POST の再送、中止、未登録パスの拒否、未消化リクエストの表も比較する。
+- `node-fetch` は ESM パッケージを直接読み込み、データ URL の複製と再読拒否、バイナリファイルを含む multipart の往復、ファイル由来の Blob の読み込み・切り出しと ENOENT を検証する。ランダムな境界は本文とヘッダーの一致を確認する。この 2 グループは待受を行わない。
 - `@electron/asar` は配布 CLI で小さなアプリを梱包し、一覧表示、単一ファイルの取り出し、全展開、取り出した JavaScript の実行まで試す。アーカイブの全バイトを Base64 と SHA-256 で記録する。通常の梱包と `--unpack`・`--exclude-hidden` を併用した場合の両方で、展開内容を元ファイルと比較する。Electron 本体や GUI の試験はここには含まない。
 - Axios は ESM のインターセプター、キャンセル、CommonJS からの data URL、応答サイズ上限、フォームのエンコードを比較する。`form-data` では既知の boundary を指定して全バイトを比較する。実 TCP では Hono サーバーを比較対象の Node.js に固定し、`http` と `fetch` の各アダプターで multipart、分割アップロード、リダイレクト、gzip、404 エラーを試す。
 - Socket.IO は `polling-wire` で Duplex を経由してセッション作成、イベントの送受信、確認応答、終了、不明なセッションへの 400 を比較する。実 TCP では WebSocket と HTTP ロングポーリングを個別に選び、2 接続のルーム参加、バイナリと UTF-8 の配信、確認応答を試す。`upgrade` は標準設定で両接続が polling から WebSocket へ移ることを、`denied` はダミーの権限による接続拒否と通知内容を確認する。`server-*` のクライアントと `client-*` のサーバーは比較対象の Node.js で固定する。

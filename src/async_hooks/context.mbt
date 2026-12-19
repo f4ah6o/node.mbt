@@ -109,4 +109,5 @@ pub fn install() -> Unit {
       key.val
     },
   )
+  install_domains(domain_prefix)
 }

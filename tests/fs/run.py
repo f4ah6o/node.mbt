@@ -42,8 +42,22 @@ def snapshot(root):
     return result
 
 
+def feature_flags(script):
+    # Keep experimental tests distinct from the default module surface.
+    # Only the two declared flags can be selected by these fixtures.
+    with open(script, encoding='utf-8') as source:
+        line = source.readline().strip()
+    if not line.startswith('// Flags: --experimental-stream-iter'):
+        return ()
+    flags = tuple(line[len('// Flags: '):].split())
+    if set(flags) - {'--experimental-stream-iter', '--expose-gc'}:
+        raise ValueError('Unexpected stream iterator flags in ' + str(script))
+    return flags
+
+
 def run(binary, script, timeout, upstream=False, argv=(), fd_limit=None, source_layout=False):
-    cmd = [str(binary), str(script), *map(str, argv)]
+    flags = feature_flags(script)
+    cmd = [str(binary), *flags, str(script), *map(str, argv)]
     def limit_descriptors():
         resource.setrlimit(resource.RLIMIT_NOFILE, (fd_limit, fd_limit))
 
@@ -59,7 +73,7 @@ def run(binary, script, timeout, upstream=False, argv=(), fd_limit=None, source_
             target.parent.mkdir(parents=True)
             shutil.copy2(script, target)
             shutil.copytree(script.parent.parent/'common', root/'common')
-            cmd[1] = str(target)
+            cmd[1 + len(flags)] = str(target)
         binary_hash = binary_digest(binary)
         started = time.monotonic()
         try:

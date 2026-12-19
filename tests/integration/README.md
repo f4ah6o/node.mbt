@@ -26,8 +26,9 @@ python3 tests/path/run.py --node "$NODE26" --library "$work/path.cjs" --output "
 `status` は小さな比較、`official_counts` は公式ファイルの内訳、
 `overall_status` は両方を考慮した結果を示す。
 
-`path.win32` は Linux で実行した文字列処理の比較であり、Windows 実機での
-ファイルアクセスは未検証。`matchesGlob` の括弧のネストには深さ 32、
+この実装では既定の `path` に POSIX 版を割り当てる。`path.win32` は Linux で
+文字列処理を比較し、Windows 実機でのファイルアクセスは未検証。
+`matchesGlob` の括弧のネストには深さ 32、
 ブレース展開と globstar の親ディレクトリ分岐にはそれぞれ 4096 の上限を設けた。
 名前付き文字クラスには JS エンジンの Unicode 分類を使う。
 比較対象には Node.js 同梱の [minimatch 10.2.6](https://github.com/nodejs/node/tree/d818f1a89471e73fe9d139b743784b7a9d24224c/deps/minimatch)
@@ -101,21 +102,43 @@ python3 tests/integration/loopback.py --work "$work" --node "$NODE26" \
   `app-bundled` は引数なしの組み込みアプリをウィンドウ無効で起動し、
   `normal_entry.mjs` の後半が要求するログを調べる補助試験。対話起動は未実行。
 - VM 試験は、同じ emoon の既存テストをまず公式 Node.js で実行する。
+  `fetch_post` は仮想プロトコルのハンドラーに GET と POST を送り、
+  Renderer と Main 間のヘッダーと本文の受け渡しを調べる。
   比較時点の `main_loader_ipc` と `main_loader_authority` では組み込み
   ローダーが electron ファクトリの `node:child_process` を拒否する。
   `preload_document` と `web_request` は期待するソース文字列が見つからない。
   対照で失敗した試験も両ビルドで実行し、結果に残す。
+  `vm` は各ファイルの合否、`vm_comparison` は対照と比較した結果を示す。
+  対照の失敗は `REFERENCE_FAIL` とし、双方が成功したときに標準出力と標準エラーを照合する。
+  `svg_parser` では処理時間の実測値 `largeElapsedMs` だけを照合から除外した。
+  10,000 件の要素と 3,000 ms 未満の条件は上流テストが判定し、実測値は出力に残る。
 - 上流の `test_hosted_node_ipc.sh` は v24.22.3 専用。v26.15.0 のヘッダーで
   同じ `window_callback.cpp` を個別にビルドすると `Context::GetIsolate` と
   `WindowCalls::snapshot` の呼び出しで失敗し、`main_reply.mjs` は未実行となる。
+  `prepare` で実行する上流の `scripts/test_owner_reply.sh` は、FFI で受け取った
+  返信の保持をスタブで調べる単体試験。V8 の実行結果には含めない。
   `structured_clone.mjs` は v24 固定の配置を参照するためスキップされる。
   `clone-native` はこのファイルの C++ 部分をそのまま v26 でコンパイルし、
   実際の静的ライブラリで走らせた結果。上流テストの合否とは別に記録する。
 - 上流の `verify_nodecute_libnode.mjs` は 127.0.0.1 の動的ポート、Worker、
   サブプロセス、IPC を使う。IPC の Gate 2 は模擬ホストとのプロトコル試験。
   `loopback.py --headless` では上流の `run_suite.mjs`、`main_exit.mjs`、
-  `node_mode_reentry.mjs` も実行する。ソケット作成や子プロセスの制限で
+  `node_mode_reentry.mjs` も実行する。さらに上流の `ws_loopback.mjs` を
+  対照、nodecute、C++ スモーク、emoon の各ランタイムで実行する。
+  この試験はローカルの WebSocket で日本語を往復し、正常な切断まで確認する。
+  ソケット作成や子プロセスの制限で
   `EPERM` となる場合は、ループバックと子プロセスを許可した端末で実行する。
+
+## 独立 CLI からの emoon 単体試験
+
+`prepare` が終われば、V8 のビルドを待たずに上流の同じ VM テストを実行できる。
+各試験で `PATH` に置く `node` は実行中のランタイムへの一時リンクだけである。
+QuickJS の結果は `standalone-vm.json` に集計し、V8 版と分けて扱う。
+
+```sh
+python3 tests/integration/standalone.py --work "$work" --node "$NODE26" \
+  --runtime dist/node-mbt --output "$work/standalone-vm"
+```
 
 ## V8 版の実パッケージ比較
 
@@ -183,8 +206,10 @@ python3 tests/integration/loopback.py --work "$work" --node "$NODE26" \
 DSH のビルドと `embed` の両方が必要で、検証するアプリの主要な JS は SHA-256 で固定した。
 
 独立 CLI のみを対照と比べる場合は次を実行する。`prepare` と DSH のビルド後に使え、
-V8 の再ビルドは不要。最初に実際の Node 親プロセスから `stdio: 'ipc'` で子を起動し、
-子の `process.send` が届くことを確かめる。次に Desktop ホストの起動中の終了と
+V8 の再ビルドは不要。最初に実際の Node 親プロセスから `stdio` の第 4 要素に
+`'ipc'` を指定して子を起動し、
+子の `process.send` が届くことを確かめる。続いて同じ `ws_loopback.mjs` で
+WebSocket の往復を検証する。次に Desktop ホストの起動中の終了と
 `ready` までを試す。これらの結果は V8 版と分けて保存する。
 
 ```sh

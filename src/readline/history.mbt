@@ -49,17 +49,37 @@ fn history_file(contents : String, limit : Int32) -> FixedArray[String] {
 }
 
 ///|
+/// Both ends of the search range represent the original partial line. A
+/// further move past either end should leave the terminal display untouched.
+fn history_move(
+  entries : FixedArray[String],
+  start : Int32,
+  step : Int32,
+  prefix : String,
+) -> Int32 {
+  let mut i = start + step
+  while i >= 0 && i < entries.length() {
+    if entries[i].has_prefix(prefix) {
+      break
+    }
+    i += step
+  }
+  i
+}
+
+///|
 extern "js" fn bind_history(
   encode : (String) -> String,
   decode : (String) -> String,
   parse : (String, Int32) -> FixedArray[String],
+  navigate : (FixedArray[String], Int32, Int32, String) -> Int32,
 ) -> Unit =
-  #| (historyRecord, historyLine, historyFile) => Object.assign(
-  #|   globalThis.__nodeMbt.readlineCore,{ historyRecord, historyLine, historyFile })
+  #| (historyRecord, historyLine, historyFile, historyMove) => Object.assign(
+  #|   globalThis.__nodeMbt.readlineCore,{ historyRecord, historyLine, historyFile, historyMove })
 
 ///|
 fn install_history() -> Unit {
-  bind_history(history_record, history_line, history_file)
+  bind_history(history_record, history_line, history_file, history_move)
 }
 
 ///|
@@ -70,4 +90,14 @@ test "history preserves empty lines, duplicate records and non-ASCII text" {
   inspect(lines.length(), content="3")
   inspect(lines[1], content="first")
   inspect(lines[2], content="b\ra")
+}
+
+///|
+test "prefix navigation reaches both ends and skips nonmatching records" {
+  let rows : FixedArray[String] = ["ab", "ba", "abc"]
+  inspect(history_move(rows, -1, 1, "ab"), content="0")
+  inspect(history_move(rows, 0, 1, "ab"), content="2")
+  inspect(history_move(rows, 2, 1, "ab"), content="3")
+  inspect(history_move(rows, 3, -1, "ba"), content="1")
+  inspect(history_move(rows, 1, -1, "ba"), content="-1")
 }

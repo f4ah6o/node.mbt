@@ -1,0 +1,13 @@
+syntax = "proto3";
+package sample;
+
+enum Mode {
+  MODE_UNSPECIFIED = 0;
+  MODE_SUM = 1;
+}
+message Segment {
+  string name = 1;
+  repeated int32 inputs = 2;
+  bytes payload = 3;
+  Mode mode = 4;
+}
