@@ -106,7 +106,12 @@ class Pair:
         self.failures = []
         self.label = 'common'
 
-    def run(self, name, argv, *, cwd=None, env=None, timeout=300, required=True,
+    _OMITTED_LOG_ENV = frozenset({
+        'PATH', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
+        'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE',
+    })
+
+    def run(self, name, argv, *, cwd=None, env=None, passthrough_env=None, timeout=300, required=True,
             stdin=None, contains=(), excludes=(), stderr_contains=(), expected_code=0,
             skip_prefix=None):
         """A command receipt is visible while building, including interrupted runs."""
@@ -117,14 +122,17 @@ class Pair:
         record = dict(command=command, cwd=str(directory), status='RUNNING', expected_code=expected_code,
                       started=time.time(), stdout=prefix + 'stdout', stderr=prefix + 'stderr')
         if env:
-            record['options'] = {k: v for k, v in env.items() if k != 'PATH'}
+            logged = {k: v for k, v in env.items() if k.upper() not in self._OMITTED_LOG_ENV}
+            if logged:
+                record['options'] = logged
         write_json(receipt, record)
         print(prefix[:-1], flush=True)
         with (self.output / record['stdout']).open('wb') as out, \
              (self.output / record['stderr']).open('wb') as err:
             try:
+                proc_env = self.env | (passthrough_env or {}) | (env or {})
                 proc = subprocess.run(command, cwd=directory, input=stdin, stdout=out,
-                                      stderr=err, env=self.env | (env or {}), timeout=timeout)
+                                      stderr=err, env=proc_env, timeout=timeout)
                 status = 'PASS' if proc.returncode == expected_code else (
                     'CRASH' if proc.returncode < 0 else 'FAIL')
                 record.update(status=status, code=proc.returncode)
