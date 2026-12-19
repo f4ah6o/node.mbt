@@ -9,9 +9,9 @@ QJS := .deps/quickjs/src/native
 CPPFLAGS += -isystem $(QJS) -isystem .deps/libuv-v1.48.0/include -isystem $(MOON_HOME)/include -D_GNU_SOURCE
 CFLAGS ?= -O2 -g -fno-strict-aliasing -fwrapv
 QJS_OBJ := $(addprefix build/qjs-,quickjs.o cutils.o dtoa.o libregexp.o libunicode.o)
-HOST_OBJ := build/host.o build/sqlite/sqlite3.o build/sqlite.o build/wasm.o build/signals.o build/intl.o build/vm.o build/crypto.o build/utilities.o build/dns.o build/child.o build/async_hooks.o build/http2.o build/dgram.o build/zlib.o build/modules.o build/platform.o build/fs.o build/net.o build/buffer.o build/worker.o build/tls.o build/x509.o build/embedded.o
-JS_LIB := lib/buffer.js lib/events.js lib/path.js lib/process.js lib/async_hooks.js lib/domain.js lib/utilities.js lib/console.js lib/stream.js lib/crypto.js lib/readline.js lib/zlib.js lib/zlib_iter.js lib/fs.js lib/zip.js lib/platform.js lib/intl.js lib/sqlite.js lib/diagnostics.js lib/vm.js lib/repl.js lib/serialization.js lib/child_process.js lib/ipc.js lib/signals.js lib/net.js lib/cluster.js lib/dgram.js lib/dns.js lib/tls.js lib/http.js lib/http2.js lib/https.js lib/web.js lib/webstorage.js lib/histogram.js lib/wasm.js lib/worker.js lib/websocket.js lib/test.js lib/test_cli.js lib/performance.js lib/loader.js
-JS_SRC := $(shell find src/runtime src/sqlite src/wasm src/console src/repl src/serialization src/diagnostics src/readline src/stream src/path src/buffer src/fs src/utilities src/net src/http src/web src/tls src/worker src/http2 src/async_hooks src/zlib -name '*.mbt' -o -name moon.pkg)
+HOST_OBJ := build/host.o build/addon.o build/performance.o build/sqlite/sqlite3.o build/sqlite.o build/wasm.o build/signals.o build/intl.o build/vm.o build/crypto.o build/utilities.o build/dns.o build/child.o build/async_hooks.o build/http2.o build/dgram.o build/zlib.o build/modules.o build/platform.o build/fs.o build/net.o build/buffer.o build/worker.o build/tls.o build/x509.o build/embedded.o
+JS_LIB := lib/buffer.js lib/events.js lib/path.js lib/process.js lib/trace_events.js lib/async_hooks.js lib/domain.js lib/utilities.js lib/console.js lib/stream.js lib/crypto.js lib/readline.js lib/zlib.js lib/zlib_iter.js lib/fs.js lib/zip.js lib/stream_iter.js lib/platform.js lib/intl.js lib/sqlite.js lib/diagnostics.js lib/vm.js lib/repl.js lib/serialization.js lib/child_process.js lib/ipc.js lib/signals.js lib/net.js lib/cluster.js lib/dgram.js lib/dns.js lib/tls.js lib/http.js lib/http2.js lib/https.js lib/web.js lib/webstorage.js lib/histogram.js lib/wasm.js lib/worker.js lib/addon.js lib/websocket.js lib/eventsource.js lib/test.js lib/test_cli.js lib/performance.js lib/typescript.js lib/options.js lib/hooks.js lib/loader.js
+JS_SRC := $(shell find src/runtime src/addon src/sqlite src/wasm src/console src/repl src/serialization src/diagnostics src/readline src/stream src/path src/buffer src/fs src/utilities src/net src/http src/web src/tls src/worker src/http2 src/async_hooks src/zlib -name '*.mbt' -o -name moon.pkg)
 
 .PHONY: all test deps
 all: dist/node-mbt
@@ -61,20 +61,34 @@ $(WASM_LIB): scripts/dependencies.py
 build/wasm.o: CPPFLAGS += -isystem $(WASM)/include
 build/wasm.o: $(WASM_LIB)
 
+# Only the public Node-API declarations are used to build the local ABI.
+build/addon/exports.list: scripts/build_addon.py .deps/node-v26.15.0.tar.xz | build
+	python3 $< --archive .deps/node-v26.15.0.tar.xz --out build/addon
+
+build/addon.o: CPPFLAGS += -Ibuild/addon
+build/addon.o: build/addon/exports.list $(wildcard native/addon*.h)
+
 build/net.o build/dgram.o build/child.o: native/net.h
 build/tls.o build/x509.o: native/x509.h
 
 build/%.o: native/%.c native/host.h .deps/ready | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Wall -Wextra -Wno-unused-parameter -Werror=implicit-function-declaration -c $< -o $@
 
-build/runtime.js: moon.mod $(JS_SRC) | build
+# Imported worktrees and archived sources can have older mtimes than an
+# incremental output. Ask moon to check its graph before embedding the JS.
+.PHONY: check-runtime
+check-runtime:
+build/runtime.js: check-runtime moon.mod $(JS_SRC) | build
 	moon build --target js --release src/runtime
-	cp _build/js/release/build/runtime/runtime.js $@
+	cmp -s _build/js/release/build/runtime/runtime.js $@ || cp _build/js/release/build/runtime/runtime.js $@
 
 build/bootstrap.js: scripts/bootstrap.py lib/engine.js build/runtime.js $(JS_LIB) | build
 	python3 scripts/bootstrap.py $(JS_LIB)
 
-build/embedded.o: native/embedded.S build/bootstrap.js
+build/amaro/manifest.json: scripts/build_amaro.py scripts/build_sqlite.py .deps/node-v26.15.0.tar.xz | build
+	python3 $< --archive .deps/node-v26.15.0.tar.xz --out build/amaro
+
+build/embedded.o: native/embedded.S build/bootstrap.js build/amaro/manifest.json
 	$(CC) -c $< -o $@
 
 build/host.a: $(HOST_OBJ) $(QJS_OBJ)
@@ -95,7 +109,7 @@ test: all
 .PHONY: browser
 browser: build/node-mbt.browser.js
 
-build/node-mbt.browser.js: build/runtime.js scripts/browser.py lib/browser.js lib/buffer.js lib/events.js lib/path.js lib/loader.js
+build/node-mbt.browser.js: build/runtime.js scripts/browser.py lib/browser.js lib/buffer.js lib/events.js lib/path.js lib/options.js lib/hooks.js lib/loader.js
 	python3 scripts/browser.py
 
 .PHONY: test-core test-js test-apps upstream-deps test-upstream

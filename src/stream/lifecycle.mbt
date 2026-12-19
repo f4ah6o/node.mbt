@@ -42,8 +42,15 @@ fn begin_read(state : State, demand : Bool) -> Bool {
 }
 
 ///|
-fn push_action(state : State, front : Bool, eof : Bool) -> String {
-  if state.inactive() {
+fn push_action(
+  state : State,
+  front : Bool,
+  eof : Bool,
+  listening : Bool,
+) -> String {
+  // A custom _destroy may signal EOF while it still owns the readable
+  // resource. A later close or emitted error suppresses that pending end.
+  if !eof && state.inactive() {
     return "ignore"
   }
   if !front || eof {
@@ -62,7 +69,12 @@ fn push_action(state : State, front : Bool, eof : Bool) -> String {
   if !front && state.flag("ended") {
     return "ERR_STREAM_PUSH_AFTER_EOF"
   }
-  if state.flag("flowing") && !state.flag("sync") && state.count("length") == 0 {
+  // A resumed stream may have no consumers yet, or its last once('data')
+  // listener may have removed itself while processing the previous chunk.
+  if listening &&
+    state.flag("flowing") &&
+    !state.flag("sync") &&
+    state.count("length") == 0 {
     "data"
   } else {
     "buffer"
@@ -70,8 +82,26 @@ fn push_action(state : State, front : Bool, eof : Bool) -> String {
 }
 
 ///|
+fn finish_read(state : State, empty : Bool, exact : Bool) -> Bool {
+  let length = state.count("length")
+  if state.flag("ended") {
+    // read(0) may initiate a synchronous EOF while a stream is paused.
+    // Like any exact request, this leaves EOF for the next read or resume.
+    return length == 0 && !exact
+  }
+  if empty {
+    state.set("needReadable", length <= state.count("highWaterMark"))
+  } else if length == 0 {
+    state.set("needReadable", true)
+  }
+  false
+}
+
+///|
 fn claim_end(state : State) -> Bool {
-  if state.inactive() ||
+  if state.flag("errored") ||
+    state.flag("errorEmitted") ||
+    state.flag("closeEmitted") ||
     !state.flag("ended") ||
     state.flag("endEmitted") ||
     state.count("length") > 0 {
@@ -105,7 +135,9 @@ fn begin_finish(state : State) -> String {
     state.set("finalCalled", true)
     return "final"
   }
-  if !state.flag("prefinished") || state.flag("finishScheduled") {
+  if !state.flag("prefinished") ||
+    state.flag("finishScheduled") ||
+    (!state.flag("hasFinal") && state.count("pendingcb") > 0) {
     return "wait"
   }
   state.set("finishScheduled", true)
@@ -124,20 +156,22 @@ fn can_write(state : State) -> Bool {
 ///|
 extern "js" fn bind_lifecycle(
   begin_read : (State, Bool) -> Bool,
-  push_action : (State, Bool, Bool) -> String,
+  push_action : (State, Bool, Bool, Bool) -> String,
+  finish_read : (State, Bool, Bool) -> Bool,
   claim_end : (State) -> Bool,
   should_destroy : (State, State) -> Bool,
   begin_finish : (State) -> String,
   can_write : (State) -> Bool,
 ) -> Unit =
-  #| (beginRead, pushAction, claimEnd, shouldDestroy, beginFinish, canWrite) => {
+  #| (beginRead, pushAction, finishRead, claimEnd, shouldDestroy, beginFinish, canWrite) => {
   #|   Object.assign(globalThis.__nodeMbt.streamCore,
-  #|     { beginRead, pushAction, claimEnd, shouldDestroy, beginFinish, canWrite });
+  #|     { beginRead, pushAction, finishRead, claimEnd, shouldDestroy, beginFinish, canWrite });
   #| }
 
 ///|
 fn install_lifecycle() -> Unit {
   bind_lifecycle(
-    begin_read, push_action, claim_end, should_destroy, begin_finish, can_write,
+    begin_read, push_action, finish_read, claim_end, should_destroy, begin_finish,
+    can_write,
   )
 }

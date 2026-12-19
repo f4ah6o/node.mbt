@@ -12,6 +12,7 @@ Ubuntu 24.04 で MoonBit 1.0.0-rc2、Python 3.12、GNU make、GCC と G++ 13 を
 ```sh
 make -j4
 dist/node-mbt --version
+dist/node-mbt -p '(6 as number) * 7'
 dist/node-mbt -p "require('node:path').win32.basename('C:/demo/readme.txt')"
 dist/node-mbt --input-type=module -e 'import {readFile} from "node:fs/promises"; console.log((await readFile("moon.mod", "utf8")).split("\n")[0])'
 ```
@@ -28,7 +29,8 @@ dist/node-mbt tests/apps/node_modules/typescript/bin/tsc --version
 
 無改造の semver、TypeScript、Express、Hono、Fastify、ws、Socket.IO、webpack、Babel、ESLint、Prettier などを [Node.js v26.15.0 との比較試験](tests/apps/README.md)に使います。
 確認した操作は[実装範囲](docs/runtime.md)を参照してください。
-Native アドオンや V8 固有の API に依存するアプリには制約があります。
+型の除去だけで実行できる TypeScript と、Node-API を使う Linux x86-64 のネイティブ拡張にも対応しています。
+V8 の C++ API に依存する拡張や、型の除去以外の変換が必要な TypeScript には制約があります。
 
 ## 検証
 
@@ -36,6 +38,8 @@ Native アドオンや V8 固有の API に依存するアプリには制約が�
 
 ```sh
 export NODE26=/path/to/node-v26.15.0-linux-x64/bin/node
+(cd tests/apps && npm ci --ignore-scripts --no-audit --no-fund)
+(cd tests/addon/packages && npm ci --ignore-scripts --no-audit --no-fund)
 make verify
 ```
 

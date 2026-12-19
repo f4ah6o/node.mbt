@@ -3,22 +3,27 @@ const https = require('node:https')
 const read = require('node:fs').readFileSync
 const identity = require('./identity.cjs')
 const WebSocket = require('ws')
-const { compression, keepAlive } = require('./app-settings.json')
+const { compression, keepAlive, discovery, undici } = require('./app-settings.json')
 
 async function run(port, agent) {
+  const service = discovery ? await require('./discovery.cjs').resolve(port, undici)
+    : { address: '127.0.0.1', port, servername: 'worker.service.test', path: '/frames' }
+  const authority = () => service.address + ':' + service.port
   const options = {
     ...identity('client'), ca: read('ca.pem'),
-    servername: 'worker.service.test', ALPNProtocols: ['http/1.1'], agent,
+    servername: service.servername, ALPNProtocols: ['http/1.1'], agent,
   }
   function verified(socket) {
     if (!socket.encrypted || !socket.authorized || socket.getPeerCertificate().subject.CN !== options.servername ||
         socket.alpnProtocol !== 'http/1.1') throw new Error('incorrect server identity or ALPN')
   }
   const connections = new Set()
+  const client = undici && require('./undici.cjs')(service, options, connections, verified)
   function request(path, payload) {
+    if (client) return client.request(path, payload)
     return new Promise((resolve, reject) => {
       const data = payload && Buffer.from(JSON.stringify(payload))
-      const req = https.request('https://127.0.0.1:' + port + path, {
+      const req = https.request('https://' + authority() + path, {
         ...options, method: data ? 'POST' : 'GET',
         headers: data ? { 'content-type': 'application/json', 'content-length': data.length } : {},
       }, res => {
@@ -36,11 +41,12 @@ async function run(port, agent) {
       } else req.end()
     })
   }
-  const responses = [
-    await request('/scale/6?by=7'),
-    await request('/echo', { text: '分割🌏' }),
-    await request('/missing'),
-  ]
+  const responses = []
+  try {
+    responses.push(await request('/scale/6?by=7'))
+    responses.push(await request('/echo', { text: '分割🌏' }))
+    responses.push(await request('/missing'))
+  } finally { if (client) await client.close() }
   if (responses[0][0] !== 200 || responses[0][1].value !== 42 || responses[0][1].protocol !== 'https' ||
       responses[1][0] !== 201 || responses[1][1].text !== '分割🌏' || responses[1][1].bytes !== 10 ||
       responses[2][0] !== 404 || responses[2][1].missing !== '/missing') throw new Error('bad routing or body')
@@ -48,7 +54,7 @@ async function run(port, agent) {
   console.log('connections', connections.size)
   console.log('https', JSON.stringify(responses))
   await new Promise((resolve, reject) => {
-    const ws = new WebSocket('wss://127.0.0.1:' + port + '/frames', ['binary'], {
+    const ws = new WebSocket('wss://' + authority() + service.path, ['binary'], {
       ...options, perMessageDeflate: compression && {
         threshold: 0, serverNoContextTakeover: true, clientNoContextTakeover: true,
       },

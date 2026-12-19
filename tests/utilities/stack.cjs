@@ -132,3 +132,17 @@ for (const value of [null, undefined]) {
   const key = { toString() { coerced = true; return 'field'; } };
   try { value[key]; } catch (error) { print(error.name, coerced); }
 }
+
+// A Node error code is part of the stack header, exactly once. User errors
+// with a code property retain their own ordinary stack heading.
+const util = require('node:util');
+try { util.getCallSites(-1); }
+catch (error) {
+  const first = error.stack.split('\n')[0];
+  print(error.code, first, first === String(error), util.inspect(error).split('\n')[0],
+    util.inspect(error).split('\n').filter(line => line.includes(error.message)).length);
+}
+const ownError = new Error('own message');
+ownError.code = 'ERR_CUSTOM';
+ownError.toString = () => 'public string';
+print(String(ownError), ownError.stack.split('\n')[0], util.inspect(ownError).split('\n')[0]);

@@ -20,7 +20,7 @@ PIN = "v26.15.0"
 TIMEOUT = 7
 LOCAL = ("settings", "memory", "compat", "multiplex", "state", "file", "negotiation", "cancel", "headers",
          "diagnostics", "extensions", "pending", "window", "limits", "session", "head", "lifecycle", "response",
-         "information", "shutdown", "context", "performance")
+         "information", "shutdown", "context", "performance", "request", "early-upload", "padding", "inbound")
 APPS = ("hono", "fastify")
 
 
@@ -92,7 +92,7 @@ def exercise(server, client, name, modules):
         return exchange(server, client, name, cwd)
 
 
-def classify(reference, candidate):
+def classify(reference, candidate, *, client_warning=None):
     for group in (reference, candidate):
         for key, res in group.items():
             if res.get("blocked"):
@@ -106,6 +106,11 @@ def classify(reference, candidate):
             if key == "response":
                 if res["stderr"].count("UnsupportedWarning:") != 2:
                     return "FAIL"
+            elif client_warning and key in ("client", "application"):
+                # Preserve the warning for the comparison below. Only the
+                # process ID in Node's standard prefix varies between runs.
+                if res["stderr"].count("[" + client_warning + "] Warning:") != 1:
+                    return "FAIL"
             elif res["stderr"]:
                 return "FAIL"
             marker = {"memory": "closed", "multiplex": "closed", "state": "closed", "file": "closed", "cancel": "closed",
@@ -113,7 +118,8 @@ def classify(reference, candidate):
                       "negotiation": "negotiated", "pending": "closed", "window": "closed", "limits": "closed",
                       "session": "closed", "head": "closed", "lifecycle": "closed", "application": "APPLICATION_DONE",
                       "response": "closed", "information": "closed", "shutdown": "closed", "context": "closed",
-                      "performance": "closed", "client": "CLIENT_DONE",
+                      "performance": "closed", "request": "closed", "early-upload": "closed", "padding": "closed",
+                      "inbound": "closed", "client": "CLIENT_DONE",
                       "server": "CLOSED"}.get(key)
             if marker and not res["stdout"].endswith(marker + "\n"):
                 return "FAIL"

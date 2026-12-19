@@ -21,12 +21,18 @@ function request(method, path, payload) {
     req.on('error', reject);
     if (payload) {
       req.write(payload.subarray(0, 2));
-      req.end(payload.subarray(2));
+      if (path === '/deferred') {
+        req.once('socket', () => {
+          req.write(payload.subarray(2, 5));
+          req.end(payload.subarray(5));
+        });
+      } else req.end(payload.subarray(2));
     } else req.end();
   });
 }
 
 async function main() {
+  await request('POST', '/deferred', Buffer.from('早い接続'));
   await request('GET', '/value/42?tag=a');
   await request('POST', '/echo', Buffer.from([0, 128, 255, 10, 22, 33]));
   await request('HEAD', '/headers');

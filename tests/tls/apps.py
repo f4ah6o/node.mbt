@@ -1,4 +1,4 @@
-"""Compare unmodified web applications over authenticated HTTPS, HTTP/2 and WSS."""
+"""Compare npm applications over authenticated HTTPS, HTTP/2, WSS and MQTT."""
 import argparse
 from collections import Counter
 import hashlib
@@ -19,6 +19,8 @@ runner = runpy.run_path(str(HERE.parent / "http2" / "run.py"))
 
 
 def exercise(server, client, modules, fixture, settings):
+    if settings.get("undici") and client is not None:
+        settings = {**settings, "discovery": True}
     with tempfile.TemporaryDirectory(prefix="node-mbt-wss-") as tmp:
         directory = Path(tmp)
         for path in (HERE / fixture).glob("*.cjs"):
@@ -33,7 +35,8 @@ def exercise(server, client, modules, fixture, settings):
         credentials = {"pfx": settings.get("pfx", False)}
         if client is None:
             if not (directory / "memory.cjs").exists():
-                shutil.copyfile(HERE / "apps/memory.cjs", directory / "memory.cjs")
+                memory = "duplex-app.cjs" if fixture in ("signed", "mqtt") else "apps/memory.cjs"
+                shutil.copyfile(HERE / memory, directory / "memory.cjs")
             shutil.copyfile(HERE.parent / "http2" / "duplex.cjs", directory / "duplex.cjs")
             make_credentials(directory, **credentials)
             return {"application": runner["run"]([server, "memory.cjs"], directory)}
@@ -48,12 +51,15 @@ def main():
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--mode", choices=["all", "memory", "tcp", "client"], default="all",
                    help="client uses the independent runtime against a Node.js TCP server")
-    p.add_argument("--app", choices=["all", "express-ws", "socketio", "framework", "pfx", "signed", "upload"],
+    p.add_argument("--app", choices=["all", "express-ws", "socketio", "framework", "pfx", "signed",
+                                     "upload", "mqtt", "mqtt-wss", "discovery", "undici"],
                    default="all")
     p.add_argument("--repeat", type=int, default=1, help="repeat each comparison with fresh credentials")
     args = p.parse_args()
     if args.repeat < 1:
         p.error("--repeat must be positive")
+    if args.app == "discovery" and args.mode == "memory":
+        p.error("Discovery requires a real loopback DNS and TCP listener")
     node, runtime, modules = args.node.resolve(), args.runtime.resolve(), args.modules.resolve()
     version = subprocess.check_output([node, "--version"], env=runner["ENV"], text=True).strip()
     if version != runner["PIN"]:
@@ -63,10 +69,14 @@ def main():
               "normalization": "Only the dynamically assigned LISTEN port. "
                                "The fixtures check mTLS, all 65537 WSS or 32769 Socket.IO response bytes, "
                                "HTTPS connection reuse, ALPN and the selected transport. "
-                               "The upload profile compares the parsed multipart data and all downloaded bytes.",
+                               "The upload profile compares the parsed multipart data and all downloaded bytes. "
+                               "Discovery publishes only a UDP port and uses SRV/TXT/CNAME/A for HTTPS and WSS. "
+                               "Undici uses a real localhost lookup over Duplex or the discovery server over TCP. "
+                               "MQTT checks all 131073 payload bytes, delivery acknowledgements, "
+                               "retained messages and MQTT 5 properties.",
               "packages": {}, "cases": []}
     packages, profiles = [], []
-    if args.app in ("all", "express-ws", "pfx"):
+    if args.app in ("all", "express-ws", "pfx", "discovery", "undici"):
         packages.extend(("express", "ws"))
     if args.app in ("all", "express-ws"):
         profiles.extend([
@@ -76,6 +86,11 @@ def main():
         ])
     if args.app in ("all", "pfx"):
         profiles.append(("pfx-", "apps", {"compression": True, "keepAlive": True, "pfx": True}))
+    if args.app in ("all", "discovery") and args.mode != "memory":
+        profiles.append(("discovery-", "apps", {"compression": True, "keepAlive": True, "discovery": True}))
+    if args.app in ("all", "undici"):
+        packages.append("undici")
+        profiles.append(("undici-", "apps", {"compression": True, "keepAlive": True, "undici": True}))
     if args.app in ("all", "socketio"):
         packages.extend(("socket.io", "socket.io-client"))
         profiles.extend(("socketio-" + mode + "-", "socketio", {"transport": mode, "keepAlive": False})
@@ -90,6 +105,13 @@ def main():
     if args.app in ("all", "upload"):
         packages.extend(("hono", "@hono/node-server", "node-fetch"))
         profiles.append(("hono-upload-", "signed", {"keepAlive": True, "upload": True}))
+    if args.app in ("all", "mqtt"):
+        packages.extend(("mqtt", "aedes"))
+        profiles.extend(("mqtt-" + version + "-", "mqtt", {"protocolVersion": code})
+                        for version, code in (("311", 4), ("5", 5)))
+    if args.app in ("all", "mqtt", "mqtt-wss"):
+        packages.extend(("mqtt", "aedes", "ws"))
+        profiles.append(("mqtt-wss-5-", "mqtt", {"protocolVersion": 5, "websocket": True}))
     for name in dict.fromkeys(packages):
         manifest = modules / name / "package.json"
         if not manifest.is_file() or json.loads(manifest.read_text())["version"] != pinned[name]:
@@ -108,7 +130,7 @@ def main():
                (prefix, i), fixture, settings)
               for i in range(1, args.repeat + 1)
               for prefix, fixture, settings in profiles
-              for name, server, client in cases]
+              for name, server, client in cases if client or not settings.get("discovery")]
     for name, server, client, prefix, fixture, settings in matrix:
         transport = ("tls" if client else "memory", prefix)
         if transport not in references:

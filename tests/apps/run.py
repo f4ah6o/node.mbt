@@ -24,8 +24,10 @@ COMMIT = "d818f1a89471e73fe9d139b743784b7a9d24224c"
 SEMVER_TREE = "c81e85cf5638aa9c4eafc7b5f2afddfd26b65d44970b0ca5a237fb313410dbab"
 GROUPS = ("semver", "commander", "yaml", "tsc", "express", "ws", "hono", "prettier",
           "acorn", "marked", "eslint", "webpack", "fastify", "babel", "socketio", "axios",
-          "terser", "postcss", "asar", "undici", "node-fetch", "react", "vue", "svelte", "protobuf")
-BUILD_GROUPS = ("tsc", "webpack", "babel", "terser", "postcss", "asar", "vue", "svelte", "protobuf")
+          "terser", "postcss", "asar", "undici", "node-fetch", "react", "vue", "svelte", "protobuf",
+          "rollup", "mocha", "kysely", "graphql", "hydrate", "router")
+BUILD_GROUPS = ("tsc", "webpack", "babel", "terser", "postcss", "asar", "vue", "svelte", "protobuf",
+                "rollup", "kysely", "hydrate")
 ENV = {"PATH": "", "LANG": "C.UTF-8", "TZ": "UTC", "NODE_DISABLE_COMPILE_CACHE": "1"}
 LISTEN = re.compile(rb"^LISTEN ([0-9]+)\n")
 TS_FLAGS = ("--pretty", "false", "--target", "ES2020", "--module", "nodenext",
@@ -45,6 +47,7 @@ class Case:
     server: str = ""
     verify: tuple = ()
     client: tuple = ()
+    client_flags: tuple = ()
     client_under_test: bool = False
     stop_http: bool = False
     steps: tuple = ()
@@ -173,6 +176,15 @@ def cases(semver, modules):
 
     webpack = str(modules / "webpack/bin/webpack.js")
     webpack_cli = str(modules / "webpack-cli/bin/cli.js")
+    page = ("ui/webpack.cjs", "ui/item.json", "ui/save.js", "ui/hydrate.cjs")
+    for framework, extra in (
+        ("react", ("Product.jsx", "product.css", "react-server.jsx", "react-client.jsx")),
+        ("vue", ("Product.vue", "vue-server.js", "vue-client.js")),
+    ):
+        yield Case("hydrate", framework,
+                   (webpack_cli, "--no-color", "--config", "ui/webpack.cjs", "--env", "app=" + framework),
+                   files=page + tuple("ui/" + name for name in extra),
+                   steps=(("out/server.cjs",), ("ui/hydrate.cjs",)))
     config = ("--config", "webpack.config.cjs", "--no-color")
     shared = ("webpack.config.cjs", "math.cjs", "item.mjs")
     yield Case("webpack", "build", (webpack, *config),
@@ -256,6 +268,10 @@ def cases(semver, modules):
 
     for route in ("request", "package-fetch", "fetch", "global", "redirect", "abort", "pending"):
         yield Case("undici", route, ("undici.cjs", route), files=("undici.cjs",))
+    for route in ("package", "runtime"):
+        yield Case("undici", route + "-eventsource",
+                   ("--experimental-eventsource", "--no-warnings", "event-source.cjs", route),
+                   files=("event-source.cjs",))
     for route in ("data", "multipart", "files"):
         extra = ("desktop/locales/ja.json", "desktop/assets/count.txt") if route == "files" else ()
         yield Case("node-fetch", route, ("node-fetch.mjs", route), files=("node-fetch.mjs", *extra))
@@ -266,6 +282,13 @@ def cases(semver, modules):
                files=("react-server.cjs", "wire.cjs", "duplex.cjs"))
     yield Case("react", "express-tcp", ("react-server.cjs",),
                files=("react-server.cjs",), server="react")
+    router = ("router/application.mjs", "router/server.mjs")
+    yield Case("router", "requests", ("router/requests.mjs",),
+               files=("router/application.mjs", "router/requests.mjs"))
+    yield Case("router", "session", ("router/session.mjs",), files=("router/session.mjs",))
+    yield Case("router", "express-wire", ("router/server.mjs", "wire"),
+               files=(*router, "wire.cjs", "duplex.cjs"))
+    yield Case("router", "express-tcp", ("router/server.mjs",), files=router, server="router")
     for mode in ("string", "node", "web"):
         yield Case("vue", mode, ("vue.mjs", mode), files=("vue.mjs",))
     for framework in ("vue", "svelte"):
@@ -284,6 +307,45 @@ def cases(semver, modules):
                        "--skipLibCheck", "--noEmit", "--strict", "ledger.ts"),))
     for method in ("sync", "async"):
         yield Case("protobuf", method, ("protobuf.cjs", method), files=(*inputs, "protobuf.cjs"))
+
+    rollup = str(modules / "@rollup/wasm-node/dist/bin/rollup")
+    yield Case("rollup", "version", (rollup, "--version"))
+    split = (rollup, "--silent", "--format", "es", "--dir", "out", "--sourcemap",
+             "--entryFileNames", "[name].mjs", "--chunkFileNames", "[name]-[hash].mjs")
+    yield Case("rollup", "split", (*split, "rollup/start.mjs"),
+               files=("rollup/start.mjs", "rollup/lazy.mjs", "rollup/helpers.mjs"), emitted="out/start.mjs")
+    yield Case("rollup", "config", (rollup, "--silent", "--config", "rollup/config.mjs"),
+               files=("rollup/config.mjs", "rollup/single.mjs", "rollup/helpers.mjs"), emitted="out/app.cjs")
+    yield Case("rollup", "missing", (*split, "rollup/bad.mjs"), 1,
+               files=("rollup/bad.mjs", "rollup/helpers.mjs"))
+
+    mocha = str(modules / "mocha/bin/mocha.js")
+    args = (mocha, "--no-config", "--no-package", "--no-color", "--reporter", "tap")
+    yield Case("mocha", "version", (mocha, "--version"))
+    both = ("unit/example.cjs", "unit/names.mjs")
+    yield Case("mocha", "mixed", (*args, *both), files=both)
+    yield Case("mocha", "failure", (*args, "unit/fail.cjs"), 1, files=("unit/fail.cjs",))
+    yield Case("mocha", "filtered", (*args, "--fail-zero", "--grep", "absent", "unit/example.cjs"),
+               1, files=("unit/example.cjs",))
+    workers = ("unit/first.cjs", "unit/second.mjs")
+    yield Case("mocha", "parallel", (*args, "--parallel", "--jobs", "2", "--timeout", "8000", *workers),
+               files=(*workers, "unit/overlap.cjs"))
+
+    query = (tsc, *TS_FLAGS, "--strict", "--types", "node", "--lib", "ES2022")
+    yield Case("kysely", "statements", (*query, "queries.mts"),
+               files=("queries.mts",), emitted="out/queries.mjs")
+    yield Case("kysely", "type-error", (*query, "bad-query.mts"), 1, files=("bad-query.mts",))
+
+    yoga = ("yoga-app.mjs", "yoga-client.mjs", "yoga-upload.mjs")
+    for operation in ("queries", "stream", "upload"):
+        yield Case("graphql", operation, ("yoga-client.mjs", "memory", operation), files=yoga)
+    yield Case("graphql", "wire", ("yoga-wire.mjs",), files=("yoga-app.mjs", "yoga-upload.mjs", "yoga-wire.mjs", "duplex.cjs"))
+    for role in ("server", "client"):
+        for operation in ("queries", "upload", "subscription"):
+            flags = ("--experimental-eventsource", "--no-warnings") if operation == "subscription" else ()
+            yield Case("graphql", role + "-" + operation, ("yoga-server.mjs",), server="graphql",
+                       files=(*yoga, "yoga-server.mjs"), client=("yoga-client.mjs", operation),
+                       client_flags=flags, client_under_test=role == "client", stop_http=True)
 
 
 def fixture(name):
@@ -385,7 +447,7 @@ def run_server(cmd, cwd, timeout, case, client_runtime):
             if not case.client:
                 effects["requests"] = http_exchange(port, timeout)
             else:
-                client = [client_runtime, case.client[0], str(port), *case.client[1:]]
+                client = [client_runtime, *case.client_flags, case.client[0], str(port), *case.client[1:]]
                 effects["client"] = run(client, cwd, timeout)
                 if effects["client"]["exit"] != 0:
                     proc.terminate()
@@ -433,7 +495,10 @@ def execute(case, runtime, opts):
         if case.group in BUILD_GROUPS:
             result["emit"] = {}
             for p in sorted((cwd / "out").rglob("*")):
-                if p.is_file():
+                if p.is_file() and case.group == "hydrate" and p.stat().st_size > 128 * 1024:
+                    # Compare every byte through emit_sha256 without copying vendor bundles into the log.
+                    result["emit"][str(p.relative_to(cwd))] = {"bytes": p.stat().st_size}
+                elif p.is_file():
                     result["emit"][str(p.relative_to(cwd))] = (
                         {"base64": base64.b64encode(p.read_bytes()).decode("ascii")}
                         if p.suffix == ".asar" else emitted_text(p))
@@ -467,6 +532,103 @@ def checked_reference(case, r):
     if case.verify:
         if r["emit"][case.emitted] == emitted_text(fixture(case.emitted)) or r["verify"]["exit"] != 0:
             return "source was not rewritten and rechecked"
+    if case.group == "hydrate":
+        files = r["emit"]
+        for path in ("client.js", "client.css", "server.cjs", "client.js.map", "server.cjs.map"):
+            if not files.get("out/" + path):
+                return "missing client or server assets"
+        page = files["out/index.html"]
+        if ("珈琲 &lt;豆&gt; &amp; Tea" not in page or "<button" not in page
+                or "grid-template-columns" not in files["out/client.css"]):
+            return "SSR escaping or extracted CSS missing"
+        rows = json.loads(r["steps"][-1]["stdout"])
+        if rows != [["珈琲 <豆> & Tea", amount, True] for amount in ("42", "42", "63")]:
+            return "hydration replaced the server DOM or the click did not update the total"
+    if case.group == "router":
+        if case.name == "session":
+            if r["stdout"].splitlines() != [
+                '[["珈琲","茶"],"saved",null]', '[["茶"],true,true]', "true false"
+            ]:
+                return "React Router session or flash persistence failed"
+        elif case.name == "requests":
+            rows = [json.loads(line) for line in r["stdout"].splitlines()]
+            if ([row[:2] for row in rows] != [["GET", 200], ["HEAD", 200], ["GET", 301],
+                                             ["POST", 201], ["GET", 422], ["GET", 404]]
+                    or rows[1][3] != "" or rows[2][2] != "/scale/6?by=7"
+                    or "&lt;分割&gt;" not in rows[3][3] or "status 422" not in rows[4][3]):
+                return "React Router loader, action, redirect or error boundary failed"
+        else:
+            if case.server:
+                rows = [[item["status"], item["body"]] for item in r["requests"]]
+                if not rows or rows.pop() != [200, "closing"]:
+                    return "React Router server shutdown failed"
+            else:
+                rows = [json.loads(line) for line in r["stdout"].splitlines()]
+            if ([row[0] for row in rows] != [200, 201, 404] or "<output>42</output>" not in rows[0][1]
+                    or "<h1>分割</h1><output>3</output>" not in rows[1][1]
+                    or "<strong>status 404</strong>" not in rows[2][1]):
+                return "React Router response through Express was incomplete"
+    if case.group == "graphql":
+        client = r.get("client", r)
+        if client["exit"] != 0:
+            return "GraphQL caller failed"
+        rows = [json.loads(line) for line in client["stdout"].splitlines()]
+        mode = case.name.split("-")[-1]
+        initial = {"data": {"greeting": "Hello, 東京", "product": 42}}
+        if mode == "queries":
+            if (len(rows) != 6 or rows[:3] != [
+                    [200, initial], [200, {"data": {"add": 8}}], [200, {"data": {"total": 8, "product": 24}}]]
+                    or not all(code == 400 and value.get("errors") for code, value in rows[3:5])
+                    or rows[-1] != [404, ""]):
+                return "GraphQL query, mutation, validation failure or missing route was not exercised"
+        elif mode == "upload":
+            if rows != [[200, {"data": {"attachment": "demo.bin:application/octet-stream:4:255:0:1:2"}}]]:
+                return "multipart upload did not preserve the file"
+        elif mode == "subscription":
+            if rows != [[[1, 2, 3], 2]]:
+                return "EventSource did not receive and close the subscription"
+        else:
+            if mode == "wire":
+                if len(rows) != 3 or rows[0][0] != 200 or json.loads(rows[0][1]) != initial:
+                    return "GraphQL query on a split HTTP stream failed"
+                expected = {"data": {"attachment": "demo.bin:application/octet-stream:4:255:0:1:2"}}
+                if rows[1][0] != 200 or json.loads(rows[1][1]) != expected:
+                    return "GraphQL multipart upload on a split HTTP stream failed"
+            if mode == "stream" and (len(rows) != 1 or rows[0][1] != "text/event-stream"):
+                return "subscription did not negotiate SSE"
+            body = rows[-1][-1]
+            values = [json.loads(line[6:])["data"]["count"] for line in body.splitlines()
+                      if line.startswith("data: ")]
+            if rows[-1][0] != 200 or values != [1, 2, 3] or not body.endswith("event: complete\ndata:\n\n"):
+                return "subscription did not emit three events and complete"
+    if case.group == "rollup":
+        if case.name == "missing":
+            if '"absent" is not exported' not in r["stderr"] or r["emit"]:
+                return "Rollup did not reject the missing export"
+        elif case.emitted:
+            script = case.emitted
+            if r["generated"]["stdout"] != "集計 42\n" or script + ".map" not in r["emit"]:
+                return "Rollup did not generate a runnable bundle and source map"
+            if "must-be-removed" in r["emit"][script]:
+                return "unused export was not removed from the bundle"
+            if case.name == "split" and not any(re.fullmatch(r"out/lazy-[-_a-zA-Z0-9]+\.mjs", f)
+                                                for f in r["emit"]):
+                return "Rollup did not emit the imported chunk"
+    if case.group == "mocha":
+        fragment = {"mixed": "# tests 3\n# pass 3\n# fail 0\n1..4",
+                    "failure": "not ok 1 difference", "filtered": "# tests 0\n",
+                    "parallel": "# tests 2\n# pass 2\n# fail 0\n1..2"}.get(case.name)
+        if fragment and fragment not in r["stdout"]:
+            return "Mocha did not report the expected test counts or failure"
+    if case.group == "kysely":
+        if case.name == "type-error":
+            if "bad-query.mts(3,35): error TS2769" not in r["stdout"] or r["emit"]:
+                return "tsc did not reject the unknown column"
+        else:
+            text = r["generated"]["stdout"]
+            if ("rollback true ERR_SQLITE_ERROR" not in text or
+                    'rows [{"title":"東京","total":42},{"title":"大阪","total":9}]' not in text):
+                return "Kysely statements did not preserve the committed rows after rollback"
     if case.group == "tsc" and case.name == "declarations":
         if not {"out/lib.d.ts", "out/main.d.ts", "out/main.js.map", "out/lib.js.map"} <= set(r["emit"]):
             return "compiler did not emit declarations and source maps"
@@ -483,7 +645,13 @@ def checked_reference(case, r):
     if case.group == "ws" and case.name == "deflate" and r["stdout"] != "permessage-deflate\nreceived 4096\n":
         return "compressed frame was not received"
     if case.group == "undici":
-        if case.name == "abort":
+        if case.name.endswith("-eventsource"):
+            if r["stdout"].splitlines() != [
+                '[["open",1],["note","日本語\\nnext","45","http://127.0.0.1"],'
+                '["message","hello","45","http://127.0.0.1"],["error",0],["error",2]]'
+            ]:
+                return "EventSource did not reconnect after receiving event ID 45"
+        elif case.name == "abort":
             if r["stdout"] != "AbortError\n":
                 return "delayed request was not aborted"
         else:
@@ -811,6 +979,14 @@ def main():
         "postcss": ("postcss", "postcss-cli", "autoprefixer", "webpack", "webpack-cli",
                     "css-loader", "postcss-loader", "mini-css-extract-plugin"),
         "asar": ("@electron/asar",),
+        "rollup": ("@rollup/wasm-node",),
+        "kysely": ("kysely", "typescript"),
+        "graphql": ("graphql", "graphql-yoga"),
+        "router": ("react", "react-dom", "express", "react-router", "@react-router/express",
+                   "@react-router/node"),
+        "hydrate": ("webpack", "webpack-cli", "@babel/core", "@babel/preset-react", "babel-loader",
+                    "react", "react-dom", "vue", "vue-loader", "@vue/compiler-sfc", "@vue/server-renderer",
+                    "css-loader", "mini-css-extract-plugin", "linkedom"),
         "react": ("react", "react-dom", "express"),
         "protobuf": ("@grpc/proto-loader", "@grpc/grpc-js", "typescript"),
         "vue": ("vue", "@vue/compiler-sfc", "@vue/server-renderer"),
@@ -833,7 +1009,8 @@ def main():
               "runtime_sha256": sha256(opts.runtime) if opts.runtime.is_file() else None,
               "packages": packages, "package_lock_sha256": sha256(HERE / "package-lock.json"),
               "semver_tree_sha256": SEMVER_TREE, "env": {**ENV, "TMPDIR": "<cwd>"},
-              "normalization": "Compare exit, stdout, stderr and effects. Substitute server LISTEN port (OS assigned) and webpack/missing and postcss/invalid diagnostic cwd (fresh temporary directory). HTTP comparison omits Date.",
+              "normalization": "Compare exit, stdout, stderr and effects. Substitute server LISTEN port (OS assigned) and webpack/missing and postcss/invalid diagnostic cwd (fresh temporary directory). HTTP comparison omits Date. "
+              "For hydrate outputs above 128 KiB, compare byte length and SHA-256 and omit the bundle text.",
               "tests": []}
     for case in cases(semver, opts.modules):
         if case.group not in groups:

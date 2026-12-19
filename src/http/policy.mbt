@@ -15,16 +15,17 @@ fn dispatch_request(
   version : String,
   require_host : Bool,
   has_host : Bool,
+  has_expectation : Bool,
   expectation : String,
   count : Int32,
   max_requests : Int32,
 ) -> String {
   if require_host && version == "1.1" && !has_host {
     "badRequest"
-  } else if max_requests > 0 && count > max_requests {
+  } else if version == "1.1" && max_requests > 0 && count > max_requests {
     "dropRequest"
-  } else if version == "1.1" && !expectation.is_empty() {
-    if expectation.to_lower() == "100-continue" {
+  } else if version == "1.1" && has_expectation {
+    if has_token(expectation, "100-continue") {
       "checkContinue"
     } else {
       "checkExpectation"
@@ -81,6 +82,40 @@ fn authority_host(host : String, header : String) -> String {
   match header.split_once(":") {
     Some((name, _)) => name.to_owned()
     None => header
+  }
+}
+
+///|
+/// The HTTP authority carries a non-default port and encloses an IPv6
+/// literal in brackets. A CONNECT Host instead names the tunnel target.
+fn client_authority(host : String, port : String) -> String {
+  let address = if !host.has_prefix("[") &&
+    host.split_once(":") is Some((_, tail)) &&
+    tail.contains(":") {
+    "[" + host + "]"
+  } else {
+    host
+  }
+  if port.is_empty() {
+    address
+  } else {
+    address + ":" + port
+  }
+}
+
+///|
+fn client_host(
+  authority : String,
+  verb : String,
+  path : String,
+  enabled : Bool,
+) -> String {
+  if !enabled {
+    ""
+  } else if verb == "CONNECT" && !path.is_empty() {
+    path
+  } else {
+    authority
   }
 }
 
@@ -190,7 +225,7 @@ fn websocket_mask(
 
 ///|
 extern "js" fn install_policy(
-  dispatch : (String, Bool, Bool, String, Int32, Int32) -> String,
+  dispatch : (String, Bool, Bool, Bool, String, Int32, Int32) -> String,
   body_default : (String) -> Bool,
   connection : (Bool, Int32, Int32, Bool) -> String,
   fetch_value : (String) -> Bool,
@@ -210,10 +245,12 @@ extern "js" fn install_policy(
   expired : (Double, Bool, Double, Double) -> Bool,
   valid_target : (String) -> Bool,
   authority : (String, String) -> String,
+  client_authority : (String, String) -> String,
+  client_host : (String, String, String, Bool) -> String,
   client_close : (Bool, Bool, Bool, Bool) -> String,
 ) -> Unit =
-  #| (dispatch, bodyDefault, connection, fetchValue, mask, releaseAction, idleTimeout, expired, validTarget, authority, clientClose) => {
+  #| (dispatch, bodyDefault, connection, fetchValue, mask, releaseAction, idleTimeout, expired, validTarget, authority, clientAuthority, clientHost, clientClose) => {
   #|   Object.assign(globalThis.__nodeMbt.httpCodec, {
-  #|     dispatch, bodyDefault, connection, fetchValue, mask, releaseAction, idleTimeout, expired, validTarget, authority, clientClose
+  #|     dispatch, bodyDefault, connection, fetchValue, mask, releaseAction, idleTimeout, expired, validTarget, authority, clientAuthority, clientHost, clientClose
   #|   });
   #| }

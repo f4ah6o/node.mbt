@@ -15,16 +15,12 @@ priv struct SessionStore {
 fn SessionStore::new(
   capacity~ : Int32 = STORAGE_QUOTA_BYTES / 2,
 ) -> SessionStore {
-  { values: {}, capacity, used: 0, ordered: None }
+  { values: {}, capacity, used: 0, ordered: None, }
 }
 
 ///|
 /// A failed replacement must not affect either the old value or its quota.
-fn SessionStore::put(
-  self : SessionStore,
-  key : String,
-  value : String,
-) -> Bool {
+fn SessionStore::put(self : SessionStore, key : String, value : String) -> Bool {
   let old = self.values.get(key)
   let retained = match old {
     Some(previous) => self.used - key.length() - previous.length()

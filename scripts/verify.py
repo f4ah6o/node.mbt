@@ -59,14 +59,16 @@ def main():
     official = out / 'official/upstream.json'
     summary = summarize(out / 'standalone', official if official.is_file() else None, out / 'moon.stdout')
     report['summary'] = summary
-    missing = {'apps', 'semver', 'browser', 'isolation', 'upstream'} - summary['suites'].keys()
+    missing = {'apps', 'addon', 'addon-upstream', 'semver', 'browser', 'isolation', 'upstream'} - summary['suites'].keys()
     missing.update({'audit', 'semver-audit'} - summary['audits'].keys())
+    if not (ROOT / 'tests/addon/packages/node_modules').is_dir():
+        missing.add('native-npm-packages')
     report['missing'] = sorted(missing)
     ok = (not missing and summary['same_binary'] and
           set(summary['binaries'].values()) == {report['binary_sha256'], report['binary_sha256_after']} and
           all(c['exit'] == 0 for c in report['commands']) and
           all(a['trace'] == a['link'] == 'PASS' and a['zlib'] is True and
-              a['sqlite'] is True and a['wasmtime'] is True for a in summary['audits'].values()))
+              a['sqlite'] is True and a['wasmtime'] is True and a['node_api'] is True and a['amaro'] is True for a in summary['audits'].values()))
     report['status'] = 'PASS' if ok else 'INCOMPLETE'
     save()
     print(json.dumps(summary['totals'], indent=2))

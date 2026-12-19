@@ -15,6 +15,16 @@ int nm_cached_import(JSContext *ctx, const char *name, JSValueConst attributes) 
     return -1;
 }
 
+JSValue nm_trace_dynamic_import(JSContext *ctx, JSValueConst promise,
+                                JSValueConst specifier, JSValueConst basename) {
+    return JS_ThrowInternalError(ctx, "unexpected dynamic import in allocator test");
+}
+
+// The isolated runtime never installs the optional performance observer.
+// Calling its clock or completion hook here would signal stale runtime data.
+uint64_t nm_gc_now(void) { abort(); }
+void nm_gc_complete(void *observer, uint64_t start) { abort(); }
+
 int nm_bind(JSContext *ctx, JSValueConst host, const char *name, JSCFunction *fn, int arity) {
     JSValue entry = JS_NewCFunction(ctx, fn, name, arity);
     return JS_SetPropertyStr(ctx, host, name, entry) < 0 ? -1 : 0;
@@ -82,9 +92,10 @@ int main(void) {
             "const events=[];let broken='';asyncFrame(outer);"
             "const scope=resourceScope(function(fn){if(this!==receiver)throw Error('receiver');"
             "if(broken==='lookup')throw broken;return inner},"
-            "ctx=>{events.push('before');if(ctx!==inner||asyncFrame()!==inner)throw Error('before');"
+            "function(){events.push('before');if(this!==inner||asyncFrame()!==inner)throw Error('before');"
             "if(broken==='before')throw broken},"
-            "ctx=>{events.push('after');if(ctx!==inner)throw Error('after');"
+            "function(){events.push('after');if(this!==inner)throw Error('after');"
+            "if(asyncFrame().id!==(broken==='before'?'inner':'changed'))throw Error('active frame');"
             "if(broken==='after')throw broken});"
             "function callback(a,b){if(this!==outer||asyncFrame()!==inner)throw Error('callback');"
             "asyncFrame({id:'changed'});if(broken==='callback')throw broken;return a+b}"

@@ -60,6 +60,32 @@ bash tests/scripts_smoke.sh --interop
 2 行目の試験では比較用の Node.js が親となり、独立版の子へデータや接続済みソケットを渡します。
 この結果は独立版どうしの通信と分けて集計します。
 
+## モジュール読み込みと TypeScript
+
+拡張子 `.mts` は ESM、`.cts` は CommonJS として読み込みます。
+`.ts` は [パッケージの種類と拡張子](../src/runtime/typescript.mbt)から実行形式を決めます。
+型の除去には独立実行ファイルに含めた Amaro を使います。
+型検査が必要なときは別途 `tsc` を実行してください。
+`enum` など型を消すだけでは実行できない構文にはエラーを返します。
+
+```sh
+dist/node-mbt --input-type=module-typescript -e 'const n: number = 42; console.log(await Promise.resolve(n))'
+python3 tests/compare.py --node "$NODE26" --out /tmp/node-mbt-loader.json options hooks typescript
+```
+
+`node:module.registerHooks` は同期の解決と読み込みを両形式に適用します。
+`--experimental-test-module-mocks` で `node:test` のモジュール差し替えを有効にできます。
+`NODE_OPTIONS` から指定できる引数は `process.allowedNodeEnvironmentFlags` にあります。
+
+## ネイティブ拡張
+
+`require()` と `process.dlopen()` は Node-API の C ABI を使う拡張を読み込みます。
+`--no-addons` で読み込みを止められます。
+拡張にはプロセスと同じ権限があるため、信頼できるものだけを使用してください。
+[比較試験](../tests/addon/run.py)では bufferutil、utf-8-validate、Snappy の公開エントリーポイントから実際に `.node` が選ばれたことも確認します。
+V8 と Node.js の C++ ABI、`RTLD_GLOBAL` と `RTLD_DEEPBIND` を要する拡張には未対応です。
+外部文字列は QuickJS が内部形式にコピーし、呼び出し元に `copied=true` を返します。
+
 ## SQLite と保存先
 
 `node:sqlite` は SQLite の C API を呼び出します。
@@ -78,11 +104,11 @@ python3 tests/compare.py --node "$NODE26" --out /tmp/node-mbt-sqlite.json sqlite
 ## 実行時の制約
 
 - SQLite の防御モードは常時有効です。`Database.loadExtension`、`enableLoadExtension`、`enableDefensive(false)` と仮想テーブルの登録は未対応です。
-- WebAssembly のエンジンは Wasmtime です。WASI と共有メモリには未対応です。
+- WebAssembly のエンジンは Wasmtime です。WASI、64 ビットアドレス、共有メモリの `memory.atomic.wait` と `memory.atomic.notify` には未対応です。
 - Linux x86-64 が検証対象です。`path.win32` は Windows パスの文字列処理を提供します。
 - TCP と UDP の待受けはループバックとポート 0 に制限しています。`net.Server.listen(path)`、既存のソケット記述子の引き取り、UDP マルチキャストには未対応です。
 - TLS と暗号処理には OpenSSL を使います。証明書検証を無効化する使い方や、ホスト名の不一致をカスタム検査関数で受け入れる使い方には対応していません。
-- IPC で渡せるのは未読のデータを JS に取り込んでいない TCP ソケットです。TLS セッション、UDP、待受けソケットの直接転送には対応していません。切断と送信が競合する場合のイベント順と到達数に差があります。
+- IPC で渡せるのは未読のデータを JS に取り込んでいない TCP ソケットです。TLS セッション、UDP、待受けソケットの直接転送には対応していません。送信の完了を待たずに切断すると、未送信のメッセージは失われる場合があります。
 - `cluster` は親が受け付けた TCP 接続を子に順番に渡します。OS に接続分配を任せる `SCHED_NONE` には対応していません。
 - 対話実行時の端末編集、履歴、実行中の JavaScript を Ctrl+C で中断する操作には制約があります。
 - `.node` アドオンの ABI、V8 のスナップショット、Inspector、`vm.SourceTextModule` に依存するプログラムには制約があります。`--max-old-space-size` は QuickJS の割り当て全体に対する上限です。

@@ -5,7 +5,7 @@ const read = require('node:fs').readFileSync
 const identity = require('./identity.cjs')
 const express = require('express')
 const { WebSocketServer } = require('ws')
-const { compression } = require('./app-settings.json')
+const { compression, discovery } = require('./app-settings.json')
 
 function verified(socket) {
   return socket.encrypted && socket.authorized && socket.servername === 'worker.service.test' &&
@@ -14,6 +14,7 @@ function verified(socket) {
 
 function start(listen = true) {
   const app = express()
+  let zone
   let count = 0
   app.use((req, res, next) => {
     if (!req.secure || !verified(req.socket)) throw new Error('unauthenticated request')
@@ -55,7 +56,9 @@ function start(listen = true) {
       wss.close(() => {
         if (!listen) return server.emit('drained', [count, messages, code])
         console.log('handled', count, messages, code)
-        server.close(() => console.log('CLOSED'))
+        const finish = () => server.close(() => console.log('CLOSED'))
+        if (zone) zone.close(finish)
+        else finish()
       })
     })
   })
@@ -63,7 +66,11 @@ function start(listen = true) {
     console.error('LISTEN_ERROR', err.code)
     process.exitCode = 1
   })
-  if (listen) server.listen(0, '127.0.0.1', () => console.log('LISTEN', server.address().port))
+  if (listen) server.listen(0, '127.0.0.1', () => {
+    const { port } = server.address()
+    if (discovery) zone = require('./discovery.cjs').serve(port)
+    console.log('LISTEN', zone ? zone.port : port)
+  })
   return server
 }
 module.exports = start

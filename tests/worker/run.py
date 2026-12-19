@@ -28,10 +28,17 @@ def main():
     version = subprocess.check_output([node, "--version"], text=True, env={}).strip()
     if version != "v26.15.0":
         parser.error("expected v26.15.0 reference")
+    config = {
+        'gc': {'__flags__': ['--expose-gc']},
+        'environment-options': {'__node_options__': '--enable-source-maps --no-strip-types',
+                                '__timeout__': 30},
+        'execargv': {'__timeout__': 30},
+        'worker-buffer': {'__timeout__': 30},
+    }
     results = [
         compare_case("worker/" + path.stem, {
             path.name: path.read_text(),
-            **({"__flags__": ["--expose-gc"]} if path.stem == "gc" else {}),
+            **config.get(path.stem, {}),
         }, node, runtime)
         for path in sorted((HERE / "cases").glob("*.[cm]js"))
     ]

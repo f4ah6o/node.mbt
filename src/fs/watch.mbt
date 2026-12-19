@@ -123,28 +123,33 @@ fn WatchSet::close(self : WatchSet) -> Bool {
 priv type Change
 
 ///|
-priv struct Backlog {
-  events : @queue.Queue[Change]
+priv struct Backlog[A] {
+  events : @queue.Queue[A]
   limit : Int32
   fail_on_overflow : Bool
 }
 
 ///|
-fn Backlog::new(limit : Int32, fail_on_overflow : Bool) -> Backlog {
+fn[A] Backlog::new(limit : Int32, fail_on_overflow : Bool) -> Backlog[A] {
   { events: @queue.Queue([]), limit, fail_on_overflow, }
 }
 
 ///|
-fn Backlog::enqueue(self : Backlog, event : Change) -> String {
+fn[A] Backlog::enqueue(self : Backlog[A], event : A) -> String {
   if self.events.length() >= self.limit {
-    return if self.fail_on_overflow { "error" } else { "drop" }
+    if self.fail_on_overflow {
+      // The consumer sees the overflow in place of all pending events.
+      self.events.clear()
+      return "error"
+    }
+    return "drop"
   }
   self.events.push(event)
   "queued"
 }
 
 ///|
-fn Backlog::take(self : Backlog, empty : Change) -> Change {
+fn[A] Backlog::take(self : Backlog[A], empty : A) -> A {
   self.events.pop().unwrap_or(empty)
 }
 
@@ -159,9 +164,9 @@ extern "js" fn bind_watch(
   armed : (WatchSet, String) -> Bool,
   set_ref : (WatchSet, Bool) -> Unit,
   close : (WatchSet) -> Bool,
-  backlog : (Int32, Bool) -> Backlog,
-  enqueue : (Backlog, Change) -> String,
-  take : (Backlog, Change) -> Change,
+  backlog : (Int32, Bool) -> Backlog[Change],
+  enqueue : (Backlog[Change], Change) -> String,
+  take : (Backlog[Change], Change) -> Change,
 ) -> Unit =
   #| (create, attach, detach, owns, observe, known, armed, ref, close, backlog, enqueue, take) => {
   #|   globalThis.__nodeMbt.fsWatchCore = { create, attach, detach, owns, observe, known, armed, ref, close, backlog, enqueue, take };

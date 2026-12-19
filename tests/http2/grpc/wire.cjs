@@ -2,23 +2,12 @@
 
 // Use grpc-js's public connection injector with an HTTP/2 client. The TCP
 // cases separately exercise the complete unmodified grpc-js client.
-const { readFileSync } = require('node:fs');
-const http2 = require('node:http2');
-const tls = require('node:tls');
 const { gzipSync } = require('node:zlib');
-const { Exchange, frame, check, credentials } = require('./contract.cjs');
-const [a, b] = require('./duplex.cjs')();
+const { Exchange, frame, check, wire } = require('./contract.cjs');
 const secure = process.argv[2] === 'tls';
 const server = require('./server.cjs');
-const injector = server.createConnectionInjector(credentials(secure, true));
+const { client, injector } = wire(secure, server);
 const watch = setTimeout(() => { throw new Error('gRPC wire test stalled'); }, 4500);
-injector.injectConnection(a);
-const client = http2.connect((secure ? 'https' : 'http') + '://localhost', {
-  createConnection: () => secure ? tls.connect({
-    socket: b, servername: 'localhost', ALPNProtocols: ['h2'], ca: readFileSync('ca.pem'),
-    cert: readFileSync('client.pem'), key: readFileSync('client.key'),
-  }) : b,
-});
 
 async function rpc(method, messages, compressed) {
   const stream = client.request({

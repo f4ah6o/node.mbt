@@ -110,6 +110,53 @@ extern "js" fn register_settings(
   #| }
 
 ///|
+/// Outgoing single-value fields reject duplicates. For incoming fields, the
+/// first occurrence wins. Cookie separators and Set-Cookie arrays remain
+/// distinct when the application reads the merged header object.
+fn field_mode(name : String) -> String {
+  match name {
+    ":status" => "status"
+    "set-cookie" => "array"
+    "cookie" => "; "
+    "access-control-allow-credentials"
+    | "access-control-max-age"
+    | "access-control-request-method"
+    | "age"
+    | "authorization"
+    | "content-language"
+    | "content-length"
+    | "content-location"
+    | "content-md5"
+    | "content-range"
+    | "content-type"
+    | "date"
+    | "dnt"
+    | "etag"
+    | "expires"
+    | "from"
+    | "host"
+    | "if-match"
+    | "if-modified-since"
+    | "if-none-match"
+    | "if-range"
+    | "if-unmodified-since"
+    | "last-modified"
+    | "location"
+    | "max-forwards"
+    | "proxy-authorization"
+    | "range"
+    | "referer"
+    | "retry-after"
+    | "tk"
+    | "upgrade-insecure-requests"
+    | "user-agent"
+    | "x-content-type-options" => "first"
+    _ if name.has_prefix(":") => "first"
+    _ => ", "
+  }
+}
+
+///|
 fn field_error(
   kind : String,
   name : String,
@@ -139,11 +186,7 @@ fn field_error(
       return "ERR_HTTP2_INVALID_CONNECTION_HEADERS"
     _ => ()
   }
-  if repeated &&
-    (
-      pseudo ||
-      name is ("content-length" | "host" | "authorization" | "content-type")
-    ) {
+  if repeated && (pseudo || field_mode(name) == "first") {
     return "ERR_HTTP2_HEADER_SINGLE_VALUE"
   }
   ""

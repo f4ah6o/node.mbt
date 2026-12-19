@@ -24,6 +24,25 @@ test "settings preserve 32 bits in network order" {
 }
 
 ///|
+test "application queues share a session budget and only release complete chunks" {
+  let budget = InboundBudget::new(1.0)
+  let first = budget.open_stream()
+  let second = budget.open_stream()
+  assert_false(first.update(640000.0, 640000.0))
+  assert_true(second.update(360000.0, 360000.0))
+  assert_eq(budget.held, 1000256.0)
+  assert_true(first.update(0.0, 639744.0))
+  assert_false(first.update(0.0, 639743.0))
+  assert_eq(budget.held, 999999.0)
+  assert_true(second.update(100.0, 360100.0))
+  assert_false(second.update(0.0, 45.0))
+  assert_eq(budget.held, 640044.0)
+  assert_false(second.update(0.0, 0.0))
+  assert_false(first.update(0.0, 0.0))
+  assert_eq(budget.held, 0.0)
+}
+
+///|
 test "read credit accumulates until the consumer is ready" {
   let flow = Flow::new()
   assert_true(flow.step("respond"))
@@ -70,6 +89,14 @@ test "header role and response payload constraints" {
     "ERR_HTTP2_INVALID_PSEUDOHEADER",
   )
   assert_eq(field_error("response", "te", "trailers", false), "")
+  assert_eq(
+    field_error("response", "etag", "next", true),
+    "ERR_HTTP2_HEADER_SINGLE_VALUE",
+  )
+  assert_eq(field_error("response", "cache-control", "public", true), "")
+  assert_eq(field_mode("cookie"), "; ")
+  assert_eq(field_mode("set-cookie"), "array")
+  assert_eq(field_mode("vary"), ", ")
   assert_false(payload_allowed("HEAD", 200))
   assert_false(payload_allowed("GET", 304))
   assert_true(payload_allowed("POST", 201))

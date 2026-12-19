@@ -29,6 +29,17 @@ test "IPv6 compression, scoped and mixed forms" {
 }
 
 ///|
+test "automatic family selection starts at the first usable address" {
+  let addresses : FixedArray[String] = [
+    "bad", "::1", "::1", "::2", "127.0.0.1", "127.0.0.2", "::3",
+  ]
+  let order = connection_order(addresses, [4, 6, 6, 6, 4, 4, 6])
+  assert_eq(order, [1, 4, 3, 5, 6])
+  assert_eq(connection_order(addresses, [4, 4, 4, 0, 4, 4]), [4, 5])
+  assert_eq(connection_order([], []), [])
+}
+
+///|
 test "server close waits for the handle and accepted connections" {
   let s = new_server()
   assert_true(server_step(s, "start"))
@@ -45,6 +56,44 @@ test "server close waits for the handle and accepted connections" {
   assert_true(server_step(s, "drained"))
   assert_false(server_step(s, "drained"))
   assert_true(server_step(s, "start"))
+}
+
+///|
+test "stale listener registrations and connections spanning a restart" {
+  let s = new_server()
+  assert_true(server_step(s, "start"))
+  let first = listener_id(s)
+  assert_true(server_step(s, "start"))
+  assert_true(first != listener_id(s))
+  assert_true(server_step(s, "listen"))
+  assert_false(server_step(s, "start"))
+  assert_true(server_step(s, "accept"))
+  assert_true(server_step(s, "close"))
+  assert_true(server_step(s, "unbind"))
+  assert_false(server_step(s, "drained"))
+  assert_true(server_step(s, "start"))
+  assert_true(server_step(s, "listen"))
+  assert_eq(count_clients(s), 1)
+  assert_true(server_step(s, "disconnect"))
+  assert_false(server_step(s, "drained"))
+  assert_true(server_step(s, "listening"))
+}
+
+///|
+test "a reserved TCP source must connect before it can read" {
+  let s = new_socket()
+  assert_true(socket_step(s, "reserve"))
+  assert_true(socket_step(s, "reserved"))
+  assert_false(socket_step(s, "pending"))
+  assert_false(socket_step(s, "read"))
+  assert_true(socket_step(s, "start"))
+  assert_false(socket_step(s, "reserved"))
+  assert_true(socket_step(s, "connected"))
+  assert_true(socket_step(s, "read"))
+  let unused = new_socket()
+  assert_true(socket_step(unused, "reserve"))
+  assert_true(socket_step(unused, "destroy"))
+  assert_true(socket_step(unused, "close"))
 }
 
 ///|
@@ -152,6 +201,32 @@ test "resolution retries and one-shot completion" {
   }
   assert_true(finish_query(q))
   assert_false(finish_query(q))
+}
+
+///|
+test "resolver endpoints distinguish IPv6 literals from explicit ports" {
+  assert_eq(resolver_endpoint("127.0.0.1"), ["127.0.0.1", ""])
+  assert_eq(resolver_endpoint("127.0.0.1:00053"), ["127.0.0.1", "00053"])
+  assert_eq(resolver_endpoint("::1:5300"), ["::1:5300", ""])
+  assert_eq(resolver_endpoint("::1:65535"), ["::1", "65535"])
+  assert_eq(resolver_endpoint("[::1]:5300"), ["::1", "5300"])
+  assert_eq(resolver_endpoint("[::1]"), ["::1", ""])
+  assert_eq(resolver_endpoint("hostname"), [])
+  assert_eq(resolver_endpoint("[::1"), [])
+  assert_eq(resolver_endpoint("127.0.0.1:"), [])
+}
+
+///|
+test "DNS retry delays double per round and respect maxTimeout" {
+  let q = resolution("delay.test", 1, 2, 4)
+  for expected in [100, 100, 200, 200, 400, 400, 800, 800] {
+    assert_true(next_server(q) >= 0)
+    assert_eq(retry_delay(q, 100, 0, 0.0), expected)
+    assert_eq(retry_delay(q, 100, 100, 0.8), 100)
+  }
+  assert_eq(retry_delay(q, 100, 500, 0.5), 375)
+  assert_eq(retry_delay(q, 1234567890, 0, 0.0), 2147483647)
+  assert_eq(next_server(q), -1)
 }
 
 ///|

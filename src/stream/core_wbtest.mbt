@@ -84,7 +84,11 @@ test "backpressure includes an active write, then drains once" {
   assert_eq(q.begin(true).length(), 2)
   assert_eq(q.active, 4)
   q.put(text_value("pending"))
-  assert_eq(q.cancel().length(), 1)
+  q.put(text_value("tail"))
+  ignore(q.cancel())
+  assert_eq(q.length, 8)
+  ignore(q.cancel())
+  assert_eq(q.chunks.length(), 0)
   assert_eq(q.length, 4)
   q.complete()
   assert_true(q.drain())
@@ -140,11 +144,14 @@ test "EOF and finish are claimed once, and both sides must complete" {
   let w = fresh_state()
   assert_true(begin_read(r, true))
   assert_false(begin_read(r, true))
-  assert_eq(push_action(r, false, true), "end")
-  assert_eq(push_action(r, false, false), "ERR_STREAM_PUSH_AFTER_EOF")
+  assert_eq(push_action(r, false, true, false), "end")
+  assert_eq(push_action(r, false, false, false), "ERR_STREAM_PUSH_AFTER_EOF")
   assert_true(claim_end(r))
   assert_false(claim_end(r))
-  assert_eq(push_action(r, true, false), "ERR_STREAM_UNSHIFT_AFTER_END_EVENT")
+  assert_eq(
+    push_action(r, true, false, false),
+    "ERR_STREAM_UNSHIFT_AFTER_END_EVENT",
+  )
   assert_false(should_destroy(r, w))
   w.set("ending", true)
   assert_eq(begin_finish(w), "final")
@@ -154,6 +161,18 @@ test "EOF and finish are claimed once, and both sides must complete" {
   assert_eq(begin_finish(w), "wait")
   w.set("finished", true)
   assert_true(should_destroy(r, w))
+}
+
+///|
+test "flow waits for a listener and exact reads leave EOF for the next read" {
+  let r = fresh_state()
+  r.set("flowing", true)
+  assert_eq(push_action(r, false, false, false), "buffer")
+  assert_eq(push_action(r, false, false, true), "data")
+  assert_eq(push_action(r, false, true, false), "end")
+  assert_false(finish_read(r, false, true))
+  assert_true(finish_read(r, true, false))
+  assert_true(finish_read(r, false, false))
 }
 
 ///|
@@ -195,4 +214,48 @@ test "iter byte limits, batch slicing, drop policies, and cancellation" {
   inspect(oldest.fail(), content="true")
   inspect(oldest.used, content="0")
   inspect(oldest.finish(0, true), content="-1")
+}
+
+///|
+test "fan-out trims at the slowest live cursor and preserves idle data" {
+  let queue = IterQueue::new(4, "drop-oldest")
+  let item = empty_read()
+  ignore(queue.offer(item, 2, 0, false))
+  ignore(queue.offer(item, 2, 0, false))
+  queue.trim([1, 0, 2])
+  inspect(queue.first, content="0")
+  queue.trim([2, 1])
+  inspect(queue.first, content="1")
+  queue.trim([])
+  inspect(queue.used, content="2")
+  inspect(queue.end_broadcast(0, 1), content="-1")
+  inspect(queue.end_broadcast(0, 0), content="4")
+  inspect(queue.entries.length(), content="1")
+  inspect(iter_budget_end([3, 5, 2], 0, 4), content="2")
+  inspect(iter_budget_end([3, 5, 2], 2, 1), content="3")
+}
+
+///|
+test "shared readers and classic writers observe the same full queue" {
+  let item = empty_read()
+  let queue = IterQueue::new(2, "drop-newest")
+  assert_eq(queue.share_action(), "read")
+  assert_eq(queue.offer(item, 3, 0, false), "accept")
+  assert_eq(queue.share_action(), "read")
+  assert_eq(queue.offer(item, 1, 0, false), "drop")
+  assert_eq(queue.share_action(), "wait")
+  assert_eq(queue.source_batch_end([3, 2], 0), 2)
+  ignore(queue.take())
+  assert_eq(queue.share_action(), "read")
+  ignore(queue.finish(0, false))
+  assert_eq(queue.share_action(), "wait")
+  let strict = IterQueue::new(2, "strict")
+  ignore(strict.offer(item, 3, 0, false))
+  assert_eq(strict.share_action(), "overflow")
+  assert_eq(iter_pressure("strict", 1), "overflow")
+  assert_eq(iter_pressure("strict", 0), "wait")
+  assert_eq(iter_pressure("unbounded", 3), "wait")
+  let oldest = IterQueue::new(2, "drop-oldest")
+  assert_eq(oldest.source_batch_end([3, 2], 0), 1)
+  assert_eq(oldest.source_batch_end([3, 2], 1), 2)
 }

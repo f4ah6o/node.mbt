@@ -20,9 +20,9 @@ class Local extends https.Agent {
 }
 const agent = new Local({ keepAlive: true, maxSockets: 1, ca: readFileSync('ca.pem') });
 const watchdog = setTimeout(() => { throw new Error('HTTPS authority test stalled'); }, 4200);
-function get(host) {
+function get(host, current = agent) {
   return new Promise((resolve, reject) => {
-    const req = https.get({ agent, host: '127.0.0.1', headers: { Host: host } }, res => {
+    const req = https.get({ agent: current, host: '127.0.0.1', headers: { Host: host } }, res => {
       if (!res.socket.authorized) return reject(new Error('unauthenticated connection'));
       const chunks = [];
       res.on('data', chunk => chunks.push(chunk));
@@ -43,6 +43,22 @@ async function main() {
     await new Promise(setImmediate);
   }
   if (rows[3][0] !== 'ERR_TLS_CERT_ALTNAME_INVALID') throw new Error('unexpected certificate acceptance');
+  // Unlike a per-request verifier, a verifier configured for the entire
+  // agent can reuse a connection authenticated under that same policy.
+  const checks = [];
+  const shared = new Local({
+    keepAlive: true, maxSockets: 1, ca: readFileSync('ca.pem'),
+    checkServerIdentity(host, cert) {
+      checks.push(host);
+      return tls.checkServerIdentity(host, cert);
+    },
+  });
+  rows.push(await get('localhost', shared));
+  await new Promise(setImmediate);
+  rows.push(await get('localhost', shared));
+  if (checks.length !== 1 || !rows.at(-1)[0]) throw new Error('missing shared agent reuse');
+  rows.push(checks);
+  shared.destroy();
   console.log(JSON.stringify([rows, connections]));
   agent.destroy();
   clearTimeout(watchdog);

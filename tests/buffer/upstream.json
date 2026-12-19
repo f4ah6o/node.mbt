@@ -54,7 +54,8 @@
     "parallel/test-whatwg-encoding-custom-textencoder-short.js": "cf2b10e2622e94e8ccd04ade55a9445036d1f7aa4010ec5c13ce42031e834d29",
     "parallel/test-structuredClone-global.js": "30b0da5be043b7cce7291d806c1c5f1ae0eb6692186ee983f4a4efeaeaa43ada",
     "parallel/test-string-decoder-utf8-large.js": "09ceb86f330939b5c1169377554ca7ba0b7ab4dedfddfaa685a56ee6ddab5b6e",
-    "parallel/test-blob-createobjecturl.js": "5dc3b343d27be4b89d13cc50c036dd9236351e645800fb9359c0e6cb4dd1ab5b"
+    "parallel/test-blob-createobjecturl.js": "5dc3b343d27be4b89d13cc50c036dd9236351e645800fb9359c0e6cb4dd1ab5b",
+    "parallel/test-buffer-pool-untransferable.js": "0f7425f9e309217c8b20b974ff3c8ba6d37ddc3e564f7ae68b5148780f7d0d48"
   },
   "flags": {
     "parallel/test-blob-createobjecturl.js": [

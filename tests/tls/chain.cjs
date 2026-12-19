@@ -20,11 +20,16 @@ let peer, failed, done = false, checked = 0, bytes = 0
 // The DNS and IP cases exercise the built-in identity checker. The chain
 // cases observe when the additional application check is called.
 if (!mode.endsWith('-mismatch') || observeMismatch) {
-  identity.checkServerIdentity = (host, chain) => {
+  identity.checkServerIdentity = function (host, chain) {
     checked++
     const issuer = chain.issuerCertificate
     console.log('verify', host, chain.subject.CN, issuer?.subject.CN, issuer?.issuerCertificate?.subject.CN)
-    return tls.checkServerIdentity(host, chain)
+    const err = tls.checkServerIdentity(host, chain)
+    if (err || mode !== 'application') return err
+    // The certificate is trusted and matches the host. An additional
+    // application policy may still reject it before secureConnect.
+    console.log('context', this.servername === host, Buffer.isBuffer(this.ca), client.authorized)
+    return Object.assign(new Error('application policy'), { code: 'ERR_APP_POLICY' })
   }
 }
 const client = tls.connect({ socket: right, ...identity, ca: read('ca.pem') })
@@ -63,9 +68,14 @@ client.on('close', () => {
         !copy.verify(signer.publicKey) || !signer.verify(root.publicKey)) throw new Error('incomplete certificate copy')
     console.log('copied', copy.subject, signer.subject, signer.issuerCertificate?.subject)
   } else {
-    if (client.authorized || !failed || (!observeMismatch && checked) || bytes) {
+    if (client.authorized || !failed || bytes) {
       throw new Error('verification failure ignored')
     }
+    if (mode === 'application') {
+      if (checked !== 1 || failed.code !== 'ERR_APP_POLICY' || client.authorizationError !== failed.code) {
+        throw new Error('unexpected policy result')
+      }
+    } else if (!observeMismatch && checked) throw new Error('unverified chain reached application check')
     if (mode.endsWith('-mismatch')) {
       if (failed.code !== 'ERR_TLS_CERT_ALTNAME_INVALID' || !failed.cert?.raw) throw new Error('missing peer identity')
       console.log('error', failed.host, failed.reason, failed.message, failed.cert.subject.CN,

@@ -1,1 +1,5 @@
+import {
+  "moonbitlang/core/queue",
+}
+
 supported_targets = "+js"

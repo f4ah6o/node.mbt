@@ -1,0 +1,10 @@
+{
+  "name": "node-mbt-addon-tests",
+  "private": true,
+  "version": "1.0.0",
+  "dependencies": {
+    "bufferutil": "4.2.0",
+    "utf-8-validate": "6.1.0",
+    "@napi-rs/snappy-linux-x64-gnu": "7.4.4"
+  }
+}

@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 extern const char nm_bootstrap[], nm_bootstrap_end[];
+extern const char nm_amaro[], nm_amaro_end[];
 extern char **environ;
 
 // Process milestones are shared by all worker contexts. Capture the first
@@ -45,6 +46,8 @@ typedef struct Completion {
 typedef struct Rejected {
     struct Rejected *next;
     JSValue promise, reason;
+    int handled;
+    uint64_t id;
 } Rejected;
 
 typedef struct {
@@ -53,6 +56,7 @@ typedef struct {
     JSValue runtime;
     ModuleStore *modules;
     Rejected *rejections, *last_rejection;
+    uint64_t rejection_count;
     uv_loop_t loop;
     uv_timer_t timeout;
     Completion *first, *last;
@@ -139,7 +143,7 @@ static void free_rejection(JSContext *ctx, Rejected *item) {
     free(item);
 }
 
-void nm_mark_handled(JSContext *ctx, JSValueConst promise) {
+static int drop_pending_rejection(JSContext *ctx, JSValueConst promise) {
     Engine *e = JS_GetContextOpaque(ctx);
     Rejected *previous = NULL;
     for (Rejected **slot = &e->rejections; *slot;) {
@@ -148,22 +152,31 @@ void nm_mark_handled(JSContext *ctx, JSValueConst promise) {
             *slot = item->next;
             if (item == e->last_rejection) e->last_rejection = previous;
             free_rejection(ctx, item);
-            return;
+            return 1;
         }
         previous = item;
         slot = &item->next;
     }
+    return 0;
+}
+
+void nm_mark_handled(JSContext *ctx, JSValueConst promise) {
+    drop_pending_rejection(ctx, promise);
 }
 
 static void track_rejection(JSContext *ctx, JSValueConst promise, JSValueConst reason,
                             JS_BOOL handled, void *opaque) {
     Engine *e = opaque;
     if (e->stopped || e->closing) return;
-    if (handled) { nm_mark_handled(ctx, promise); return; }
+    // A catch installed after the notification is observable too. Do not
+    // enter JS while the engine is attaching a reaction to the promise.
+    if (handled && drop_pending_rejection(ctx, promise)) return;
     Rejected *item = malloc(sizeof(*item));
     if (!item) { e->stopped = e->status = 1; return; }
     item->promise = JS_DupValue(ctx, promise);
-    item->reason = JS_DupValue(ctx, reason);
+    item->handled = handled;
+    item->id = handled ? 0 : ++e->rejection_count;
+    item->reason = handled ? JS_UNDEFINED : JS_DupValue(ctx, reason);
     item->next = NULL;
     if (e->last_rejection) e->last_rejection->next = item;
     else e->rejections = item;
@@ -204,7 +217,24 @@ static void report(JSContext *ctx, JSValueConst value) {
     JS_FreeCString(ctx, text);
 }
 
+static void finish_error(Engine *e, JSValueConst error, int status) {
+    JSContext *ctx = e->ctx;
+    if (e->stopped) return;
+    if (!nm_worker_error(ctx, error)) {
+        report(ctx, error);
+        if (JS_IsObject(e->runtime)) {
+            // Preserve the original exception if the trace writer fails.
+            JSValue result = call_runtime(e, "flushTraces", 0, NULL);
+            if (JS_IsException(result)) JS_FreeValue(ctx, JS_GetException(ctx));
+            JS_FreeValue(ctx, result);
+        }
+    }
+    e->stopped = 1;
+    e->status = status;
+}
+
 static void exception(Engine *e) {
+    int status = 1;
     JSContext *ctx = e->ctx;
     JSValue error = JS_GetException(ctx);
     JS_SetUncatchableException(ctx, 0);
@@ -213,6 +243,7 @@ static void exception(Engine *e) {
         if (JS_IsException(handled)) {
             JS_FreeValue(ctx, error);
             error = JS_GetException(ctx);
+            status = 7; // An uncaught exception handler itself threw.
         } else if (JS_ToBool(ctx, handled) > 0) {
             JS_FreeValue(ctx, handled);
             JS_FreeValue(ctx, error);
@@ -220,11 +251,7 @@ static void exception(Engine *e) {
         }
         JS_FreeValue(ctx, handled);
     }
-    if (!e->stopped) {
-        if (!nm_worker_error(ctx, error)) report(ctx, error);
-        e->stopped = 1;
-        e->status = 1;
-    }
+    finish_error(e, error, status);
     JS_FreeValue(ctx, error);
 }
 
@@ -233,8 +260,10 @@ int32_t nm_rejection(Engine *e) {
     if (!item) return 0;
     e->rejections = item->next;
     if (!e->rejections) e->last_rejection = NULL;
-    JSValue pair[] = { item->reason, item->promise };
-    JSValue handled = call_runtime(e, "rejection", 2, pair);
+    JSValue args[] = { item->reason, item->promise, JS_NewFloat64(e->ctx, (double)item->id) };
+    JSValue handled = item->handled
+        ? call_runtime(e, "rejectionHandled", 1, &item->promise)
+        : call_runtime(e, "rejection", 3, args);
     if (JS_IsException(handled)) exception(e);
     JS_FreeValue(e->ctx, handled);
     free_rejection(e->ctx, item);
@@ -253,6 +282,11 @@ BINDING(host_cwd) {
     JSValue val = JS_NewString(ctx, cwd);
     free(cwd);
     return val;
+}
+
+BINDING(host_fatal) {
+    finish_error(JS_GetContextOpaque(ctx), argv[0], JS_ToBool(ctx, argv[1]) ? 7 : 1);
+    return JS_UNDEFINED;
 }
 
 BINDING(host_exit) {
@@ -376,8 +410,13 @@ BINDING(host_read_text) {
 }
 
 BINDING(host_gc) {
-    JS_RunGC(JS_GetRuntime(ctx));
+    nm_force_gc(ctx);
     return JS_UNDEFINED;
+}
+
+// Keep the Wasm parser bytes in read-only memory until a typed input is seen.
+static JSValue host_amaro(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    return JS_NewStringLen(ctx, nm_amaro, nm_amaro_end - nm_amaro);
 }
 
 static JSValue environment(JSContext *ctx) {
@@ -410,8 +449,10 @@ static int bindings(JSContext *ctx, JSValueConst host) {
     if (nm_install_signals(ctx, host) < 0) return -1;
     if (nm_install_wasm(ctx, host) < 0) return -1;
     if (nm_install_sqlite(ctx, host) < 0) return -1;
+    if (nm_install_addon(ctx, host) < 0) return -1;
     if (nm_install_buffer(ctx, host) < 0) return -1;
     if (nm_install_platform(ctx, host) < 0) return -1;
+    if (nm_install_performance(ctx, host) < 0) return -1;
     if (nm_install_worker(ctx, host) < 0) return -1;
     if (nm_install_vm(ctx, host) < 0) return -1;
     if (nm_install_tls(ctx, host) < 0) return -1;
@@ -419,8 +460,8 @@ static int bindings(JSContext *ctx, JSValueConst host) {
     e->modules = nm_install_modules(ctx, host);
     if (!e->modules) return -1;
     struct { const char *name; JSCFunction *fn; int arity; } methods[] = {
-        {"gc", host_gc, 0}, {"now", host_now, 0}, {"cwd", host_cwd, 0}, {"write", host_write, 2},
-        {"exit", host_exit, 1}, {"readText", host_read_text, 1}, {"eval", host_eval, 2},
+        {"amaro", host_amaro, 0}, {"gc", host_gc, 0}, {"now", host_now, 0}, {"cwd", host_cwd, 0}, {"write", host_write, 2},
+        {"fatal", host_fatal, 2}, {"exit", host_exit, 1}, {"readText", host_read_text, 1}, {"eval", host_eval, 2},
         {"kind", host_kind, 1}, {"realpath", host_realpath, 1}
     };
     for (size_t i = 0; i < sizeof(methods)/sizeof(methods[0]); i++)
@@ -438,6 +479,8 @@ static void dispose(void *opaque) {
     Engine *e = opaque;
     if (e->closing) return;
     e->closing = 1;
+    if (e->ctx) nm_shutdown_addon(e->ctx);
+    if (e->ctx) nm_shutdown_performance(e->ctx);
     if (e->ctx) nm_shutdown_dgram(e->ctx);
     if (e->ctx) nm_shutdown_zlib(e->ctx);
     if (e->ctx) nm_shutdown_child(e->ctx);
@@ -462,6 +505,7 @@ static void dispose(void *opaque) {
             e->rejections = item->next;
             free_rejection(e->ctx, item);
         }
+        nm_free_addon(e->ctx);
         nm_free_modules(e->ctx, e->modules);
         JS_FreeValue(e->ctx, e->runtime);
         JS_FreeContext(e->ctx);

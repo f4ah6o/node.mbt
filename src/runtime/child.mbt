@@ -7,9 +7,11 @@ priv struct ChildState {
 }
 
 ///|
-fn child_state(stdout : Bool, stderr : Bool) -> ChildState {
+fn child_state(stdout : Bool, stderr : Bool, ipc : Bool) -> ChildState {
   let expected = 1 + (if stdout { 1 } else { 0 }) + (if stderr { 1 } else { 0 })
-  { remaining: expected, delivered: false, }
+  // An explicit local disconnect closes the pipe without consuming its
+  // remote EOF. Only an EOF counts towards the parent's close event.
+  { remaining: expected + (if ipc { 1 } else { 0 }), delivered: false, }
 }
 
 ///|
@@ -37,7 +39,7 @@ fn stdio_mode(name : String, fd : Int32) -> Int32 {
 
 ///|
 extern "js" fn expose_child(
-  state : (Bool, Bool) -> ChildState,
+  state : (Bool, Bool, Bool) -> ChildState,
   arrive : (ChildState) -> Bool,
   stdio : (String, Int32) -> Int32,
 ) -> Unit =
@@ -60,7 +62,7 @@ priv struct FrameReader {
 
 ///|
 fn FrameReader::new() -> FrameReader {
-  { bytes: 0, remaining: 0 }
+  { bytes: 0, remaining: 0, }
 }
 
 ///|
@@ -119,12 +121,15 @@ test "advanced IPC survives a split header and a coalesced next frame" {
 
 ///|
 test "a child closes only after both pipes and native handle teardown" {
-  let state = child_state(true, true)
+  let state = child_state(true, true, false)
   assert_false(child_arrive(state))
   assert_false(child_arrive(state))
   assert_true(child_arrive(state))
   assert_false(child_arrive(state))
-  assert_true(child_arrive(child_state(false, false)))
+  assert_true(child_arrive(child_state(false, false, false)))
+  let fork = child_state(false, false, true)
+  assert_false(child_arrive(fork))
+  assert_true(child_arrive(fork))
 }
 
 ///|
@@ -134,13 +139,13 @@ priv struct IpcState {
   parent : Bool
   mut forced : Bool?
   mut listeners : Int32
-  mut pending : Int64
+  mut awaiting_handle : Bool
   mut disconnecting : Bool
 }
 
 ///|
 fn ipc_state(parent : Bool) -> IpcState {
-  { parent, forced: None, listeners: 0, pending: 0, disconnecting: false, }
+  { parent, forced: None, listeners: 0, awaiting_handle: false, disconnecting: false, }
 }
 
 ///|
@@ -153,42 +158,46 @@ fn ipc_ref(state : IpcState, delta : Int32, force : Int32) -> Bool {
 }
 
 ///|
-fn ipc_send(state : IpcState, size : Int32) -> Bool {
-  state.pending += size.to_int64()
-  state.pending < 131072
+fn ipc_send(state : IpcState, transfer : Bool, queued : Double) -> Bool {
+  if transfer {
+    state.awaiting_handle = true
+  }
+  queued < 131072.0
 }
 
 ///|
-fn ipc_finish(state : IpcState, size : Int32) -> Bool {
-  if size == 0 {
+fn ipc_finish(state : IpcState, request : Bool) -> Bool {
+  if request {
     state.disconnecting = true
   } else {
-    state.pending -= size.to_int64()
+    state.awaiting_handle = false
   }
-  state.disconnecting && state.pending == 0
+  state.disconnecting && !state.awaiting_handle
 }
 
 ///|
 extern "js" fn expose_ipc(
   start : (Bool) -> IpcState,
   refs : (IpcState, Int32, Int32) -> Bool,
-  send : (IpcState, Int32) -> Bool,
-  finish : (IpcState, Int32) -> Bool,
+  send : (IpcState, Bool, Double) -> Bool,
+  finish : (IpcState, Bool) -> Bool,
 ) -> Unit =
   #| (start, refs, send, finish) => {
   #|   globalThis.__nodeMbt.ipc = {start, refs, send, finish};
   #| }
 
 ///|
-test "fork IPC stays referenced for listeners and drains before disconnect" {
+test "fork IPC waits for handle delivery, not ordinary application writes" {
   let state = ipc_state(false)
   assert_false(ipc_ref(state, 0, -1))
   assert_true(ipc_ref(state, 1, -1))
   assert_false(ipc_ref(state, -1, -1))
   assert_true(ipc_ref(state, 0, 1))
-  assert_true(ipc_send(state, 4096))
-  assert_false(ipc_send(state, 131072))
-  assert_false(ipc_finish(state, 0))
-  assert_false(ipc_finish(state, 131072))
-  assert_true(ipc_finish(state, 4096))
+  assert_true(ipc_send(state, false, 4096.0))
+  assert_false(ipc_send(state, false, 131072.0))
+  assert_true(ipc_finish(state, true))
+  let fork = ipc_state(true)
+  assert_true(ipc_send(fork, true, 0.0))
+  assert_false(ipc_finish(fork, true))
+  assert_true(ipc_finish(fork, false))
 }

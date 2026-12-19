@@ -87,6 +87,15 @@
     "parallel/test-zlib-zip-writable.js": "b38af639f9c5f1c430331258ea2b47e51015fea6ca57000bdf3892fd26ceeab2",
     "parallel/test-zlib-sync-no-event.js": "26e7b01bfd0c894e8a1ef75ac6f6469d758ebbdd04f159b3aca55ed700395e30",
     "parallel/test-zlib-sync-without-options.js": "1f1bbb40133c652a06d4407973a51d304632777abcf34101150660feed1b7094",
-    "parallel/test-zlib-type-error.js": "f1100a3a2040d4c686ce6b821f8ad19c0eb7d0caea3983afe556a3f525a58d7f"
+    "parallel/test-zlib-type-error.js": "f1100a3a2040d4c686ce6b821f8ad19c0eb7d0caea3983afe556a3f525a58d7f",
+    "parallel/test-stream-iter-transform-buffering.js": "bddee0b998c721e3be0f6c9282d4fdc9336428d8db8b6a3017d74e1276c53b0d",
+    "parallel/test-stream-iter-transform-compat.js": "469a205a25955d8bbaf19bf1f109760d02c5676f2c1bad2b5d0870a14d293d5f",
+    "parallel/test-stream-iter-transform-coverage.js": "aeddf09c8f1324f2816320ef9704734de795d78e21d310fd44f6157667b93506",
+    "parallel/test-stream-iter-transform-errors.js": "f4654fed67776bfa824c2c890cb2f2dd4fd621a77175d6f322c09ef8e550c154",
+    "parallel/test-stream-iter-transform-params.js": "42beeaa94329c7b8446dbc36bfa6d83f3d3a59f660a9fa7a1a1c79d36bd63168",
+    "parallel/test-stream-iter-transform-roundtrip.js": "5eab12625c3d238338ba319165fedee206626e31f731354330ad09841dc9fea8",
+    "parallel/test-stream-iter-transform-sync.js": "3657e72d0e34c6d47aeb07c596f5714d809bfc069209a08606046eb6fbe07570",
+    "parallel/test-zlib-zip-property.js": "3d0606f11c7c9acc943cada4d9136178f0486363d455e2e5d97cb1306efbef29",
+    "parallel/test-zlib-convenience-async-large.js": "4d152b652c1e7e30110364b38f2deab567eef218409f0ae2280ec5a31adbce4d"
   }
 }

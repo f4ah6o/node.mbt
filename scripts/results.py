@@ -9,6 +9,8 @@ import re
 def cases(suite, data):
     if isinstance(data, list):
         return data
+    if suite == 'http-clients':
+        return [dict(name=row['profile'] + '/' + row['mode'], status=row['status']) for row in data['cases']]
     if suite == 'webpack-cache':
         return [dict(name='/'.join([row['writer'], row['reader'], row['step']]), status=row['status'])
                 for row in data['tests']]
@@ -46,11 +48,13 @@ def summarize(directory, upstream=None, moon_log=None):
         report['audits'][name] = dict(link='PASS' if linked else 'FAIL',
                                       zlib=audit.get('zlib_verified', 'NOT_RUN'),
                                       sqlite=audit.get('sqlite_verified', 'NOT_RUN'),
+                                      node_api=audit.get('node_api_verified', 'NOT_RUN'),
+                                      amaro=audit.get('amaro_verified', 'NOT_RUN'),
                                       wasmtime=audit.get('wasmtime_verified', 'NOT_RUN'),
                                       trace=trace['status'], execs=len(trace.get('execs', ())))
     groups = {'browser': 'browser', 'isolation': 'landlock', 'upstream': 'official',
               'zip-interop': 'zip-interop', 'interop': 'node-parent', 'webpack-cache': 'webpack-cache',
-              'program-name': 'program-name'}
+              'program-name': 'program-name', 'addon-upstream': 'official-addon'}
     seen = set()
     for suite, path in sorted(sources.items()):
         data = read(path)

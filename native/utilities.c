@@ -10,12 +10,14 @@ int nm_qjs_proxy_revoked(JSValueConst obj);
 JSValue nm_qjs_call_sites(JSContext *ctx, JSValueConst skip, uint32_t limit);
 JSValue nm_qjs_assertion_line(JSContext *ctx);
 int nm_qjs_mark_promise_handled(JSContext *ctx, JSValueConst promise);
-void nm_qjs_stack_renderer(JSContext *ctx, JSValueConst ctor, JSValueConst renderer);
+void nm_qjs_stack_renderer(JSContext *ctx, JSValueConst ctor, JSValueConst renderer,
+                           JSValueConst generated);
 
 static JSValue stack_renderer(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     if (argc < 2 || !JS_IsFunction(ctx, argv[0]) || !JS_IsFunction(ctx, argv[1]))
         return JS_ThrowTypeError(ctx, "Expected Error constructor and stack renderer");
-    nm_qjs_stack_renderer(ctx, argv[0], argv[1]);
+    nm_qjs_stack_renderer(ctx, argv[0], argv[1],
+                          argc > 2 && JS_IsFunction(ctx, argv[2]) ? argv[2] : JS_UNDEFINED);
     return JS_UNDEFINED;
 }
 
@@ -133,7 +135,7 @@ int nm_install_utilities(JSContext *ctx, JSValueConst host) {
         nm_bind(ctx, host, "previewEntries", preview_entries, 1) < 0 ||
         nm_bind(ctx, host, "proxyRevoked", proxy_revoked, 1) < 0 ||
         nm_bind(ctx, host, "compareByteViews", compare_byte_views, 2) < 0 ||
-        nm_bind(ctx, host, "setStackRenderer", stack_renderer, 2) < 0 ||
+        nm_bind(ctx, host, "setStackRenderer", stack_renderer, 3) < 0 ||
         nm_bind(ctx, host, "callSites", call_sites, 2) < 0 ||
         nm_bind(ctx, host, "assertionLine", assertion_line, 0) < 0 ||
         nm_bind(ctx, host, "promiseState", promise_state, 1) < 0 ||

@@ -55,7 +55,8 @@ def feature_flags(script):
     return flags
 
 
-def run(binary, script, timeout, upstream=False, argv=(), fd_limit=None, source_layout=False):
+def run(binary, script, timeout, upstream=False, argv=(), fd_limit=None, source_layout=False,
+        input_data=None):
     flags = feature_flags(script)
     cmd = [str(binary), *flags, str(script), *map(str, argv)]
     def limit_descriptors():
@@ -77,7 +78,8 @@ def run(binary, script, timeout, upstream=False, argv=(), fd_limit=None, source_
         binary_hash = binary_digest(binary)
         started = time.monotonic()
         try:
-            proc = subprocess.run(cmd, cwd=directory, stdin=subprocess.DEVNULL,
+            proc = subprocess.run(cmd, cwd=directory, input=input_data,
+                                  stdin=subprocess.DEVNULL if input_data is None else None,
                                   env=env,
                                   preexec_fn=limit_descriptors if fd_limit else None,
                                   capture_output=True, timeout=timeout)
@@ -121,8 +123,10 @@ def main(here=HERE):
         if args.cases and script.stem not in args.cases:
             continue
         expected = 17 if script.stem == 'shutdown' else 0
-        reference = run(oracle, script, args.timeout, fd_limit=args.fd_limit)
-        candidate = run(runtime, script, args.timeout, fd_limit=args.fd_limit)
+        companion = script.with_suffix('.stdin')
+        data = companion.read_bytes() if companion.is_file() else None
+        reference = run(oracle, script, args.timeout, fd_limit=args.fd_limit, input_data=data)
+        candidate = run(runtime, script, args.timeout, fd_limit=args.fd_limit, input_data=data)
         differences = [key for key in ('exit', 'stdout', 'stderr', 'files')
                        if reference[key] != candidate[key]]
         if reference['exit'] != expected or 'done' not in reference['stdout'].splitlines():
@@ -141,6 +145,8 @@ def main(here=HERE):
                                 'status': status, 'differences': differences,
                                 'node': reference, 'standalone': candidate})
         print(status, script.name, *differences)
+        if data is not None:
+            report['cases'][-1]['stdin_sha256'] = hashlib.sha256(data).hexdigest()
     if args.out:
         args.out.parent.mkdir(exist_ok=True, parents=True)
         args.out.write_text(json.dumps(report, ensure_ascii=True, indent=2) + '\n')

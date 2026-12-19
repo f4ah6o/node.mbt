@@ -22,7 +22,8 @@ Ubuntu 24.04 で使った MoonBit は `moon 0.1.20261207`、`moonc v1.0.0-rc2+ca
 - `wasmtime-v51.0.2-x86_64-linux-c-api.tar.xz` から Wasmtime のヘッダーと静的ライブラリを取り出します。
   アーカイブと `libwasmtime.a` の SHA-256 をそれぞれ照合します。
 - `node-v26.15.0.tar.xz` から Chromium zlib と SQLite の C ソースとヘッダーを選んでビルドします。
-  同じアーカイブから比較試験用の npm と公式のテストファイルも取り出します。
+  Node-API の公開ヘッダーと Amaro の SWC バインディングも同じアーカイブから取得します。
+  比較試験では npm と公式のテストファイルを一時ディレクトリに取り出します。
 
 ## 独立版の作成
 
@@ -49,6 +50,7 @@ ldd dist/node-mbt
 export NODE26=/path/to/node-v26.15.0-linux-x64/bin/node
 "$NODE26" --version
 (cd tests/apps && npm ci --ignore-scripts --no-audit --no-fund)
+(cd tests/addon/packages && npm ci --ignore-scripts --no-audit --no-fund)
 make test-js
 make test
 make test-upstream
@@ -64,7 +66,10 @@ make test-upstream
 
 `make test` は `tests/apps/node_modules` がある場合に追加パッケージを、ブラウザ版をビルドした場合に Chrome を検証します。
 常に同じ範囲を測るには、上記の手順で両方を準備してください。
+ネイティブ拡張の比較では、ローカルにビルドした C の試験用モジュールと、Linux x86-64 向けの公開バイナリを使います。
+[拡張のテスト](../tests/addon/run.py)は、パッケージの版、ファイルのハッシュ、動的依存を検査し、拡張から返された値と終了時のファイルを比較します。
 公式試験は独自の試験と別に集計します。
+Node-API の公式試験は `addon-upstream.json` で確認できます。
 一部のテストが失敗しても `make test-upstream` を個別に実行できます。
 
 起動したサーバーはループバックの動的ポートを使います。

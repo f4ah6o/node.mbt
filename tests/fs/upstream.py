@@ -9,6 +9,13 @@ import subprocess
 
 from run import HERE, ROOT, digest, run
 
+# Keep the pinned case visible in the totals even when it cannot be run
+# with synthetic, per-case inputs. Apply this check after every --case filter.
+EXCLUDED = {
+    'parallel/test-fs-promises-file-handle-readFile.js':
+        'Reads the host name from procfs outside the test directory.',
+}
+
 
 def comparable(record, key, unordered=False):
     if key == 'stderr':
@@ -71,6 +78,10 @@ def main(here=HERE, timeout=15):
                               'NODE_TEST_DIR': 'per-case cwd'}}
     for name in pin['files']:
         if not name.startswith('parallel/') or (args.case and Path(name).name not in args.case):
+            continue
+        if name in EXCLUDED:
+            report['cases'].append({'name': name, 'status': 'NOT_RUN', 'reason': EXCLUDED[name]})
+            print('NOT_RUN', name)
             continue
         layout = name in pin.get('source_layout', [])
         unordered = name in pin.get('unordered_stdout', [])

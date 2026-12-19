@@ -79,6 +79,17 @@ fn Handle::web_status(self : Handle) -> String {
 }
 
 ///|
+/// Acquiring the lock precedes option access. A failed conversion leaves
+/// the handle locked, and user-defined getters cannot attach another stream.
+fn Handle::web_lock(self : Handle) -> String {
+  let status = self.web_status()
+  if status == "" {
+    self.web_locked = true
+  }
+  status
+}
+
+///|
 fn Handle::transfer_status(self : Handle) -> String {
   match self.phase {
     Available if self.pending == 0 && self.streams == 0 => "ready"
@@ -106,7 +117,7 @@ extern "js" fn bind_handle(
   close : (Handle) -> Bool,
   release : (Handle) -> Int32,
   web_status : (Handle) -> String,
-  web_lock : (Handle) -> Unit,
+  web_lock : (Handle) -> String,
   closed : (Handle) -> Unit,
   stream : (Handle, Bool) -> Unit,
   transfer_status : (Handle) -> String,
@@ -128,7 +139,7 @@ fn install_handle() -> Unit {
     Handle::close,
     Handle::release,
     Handle::web_status,
-    h => h.web_locked = true,
+    Handle::web_lock,
     h => h.phase = Closed,
     Handle::stream,
     Handle::transfer_status,

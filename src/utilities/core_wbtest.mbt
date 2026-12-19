@@ -361,3 +361,40 @@ test "tag parser reports UTF-16 positions and malformed group boundaries" {
   assert_eq(compile_tag_filter("((x)").error, "expected ')' at position 4")
   assert_eq(compile_tag_filter("x y").error, "unexpected token at position 2")
 }
+
+///|
+test "test order selects a shard first and draws without replacement" {
+  let positions = []
+  test_files(10, 1, 2, true, 1, i => positions.push(i))
+  assert_eq(positions, [6, 0, 4, 8, 2])
+  positions.clear()
+  test_files(7, 3, 3, false, 0, i => positions.push(i))
+  assert_eq(positions, [2, 5])
+  test_files(1, 3, 3, true, 1, i => positions.push(i))
+  assert_eq(positions, [2, 5])
+  assert_eq(test_draw(0).pick(3), 0)
+  assert_eq(test_draw(1).pick(3), 1)
+  assert_eq(test_draw(2).pick(3), 2)
+  let draw = test_draw(1)
+  assert_eq(draw.pick(1), 0)
+  assert_eq(draw.pick(3), 1)
+}
+
+///|
+test "inspection aligns numeric columns without measuring escape characters" {
+  let cells : FixedArray[String] = ["1", "20", "3", "4", "50", "6", "7", "..."]
+  let widths : FixedArray[Int32] = [1, 2, 1, 1, 2, 1, 1]
+  let rows = inspect_rows(cells, widths, 7, 80.0, 3.0, true)
+  assert_true(rows == [" 1, 20, 3, 4", "50,  6, 7", "..."])
+  assert_true(inspect_rows(cells, widths, 7, 10.0, 3.0, false) == cells)
+}
+
+///|
+test "URL positions count separators and preserve absent components" {
+  let auth = url_positions(
+    "https:", "//", "a", "b", "example.org", "80", "/", "?", "#",
+  )
+  assert_true(auth == [6, 9, 11, 23, 26, 27, 28, 2])
+  let path = url_positions("foo:", "", "", "", "", "", "//path", "", "")
+  assert_true(path == [4, 4, 4, 4, 6, -1, -1, 1])
+}

@@ -616,7 +616,11 @@ CASES["inline"] = {
     "repeat-eval": {"__entry__":"-p", "__args__":["1+2","-e","2+3"]},
 }
 CASES["sqlite"] = runpy.run_path(str(ROOT / "tests/sqlite/cases.py"))["CASES"]
+CASES["options"] = runpy.run_path(str(ROOT / "tests/loader/options.py"))["CASES"]
+CASES["rejections"] = runpy.run_path(str(ROOT / "tests/loader/rejections.py"))["CASES"]
 CASES["resolution"] = runpy.run_path(str(ROOT / "tests/loader/cases.py"))["CASES"]
+CASES["typescript"] = runpy.run_path(str(ROOT / "tests/loader/typescript.py"))["CASES"]
+CASES["hooks"] = runpy.run_path(str(ROOT / "tests/loader/hooks.py"))["CASES"]
 CASES["signals"] = runpy.run_path(str(ROOT / "tests/loader/signals.py"))["CASES"]
 CASES["cluster"] = runpy.run_path(str(ROOT / "tests/loader/cluster.py"))["CASES"]
 CASES["resources"] = runpy.run_path(str(ROOT / "tests/loader/resources.py"))["CASES"]
@@ -642,9 +646,11 @@ def execute(binary, cwd, files):
     argv = [str(binary), *files.get("__flags__", []), entry, *files.get("__args__", [])]
     env = {"TEST_VALUE": "dummy", "PATH": "/nonexistent", "LANG": "C.UTF-8",
            "TZ": "UTC", "TMPDIR": str(cwd), "NODE_DISABLE_COMPILE_CACHE": "1"}
+    if "__node_options__" in files:
+        env["NODE_OPTIONS"] = files["__node_options__"]
     try:
         result = subprocess.run(argv, cwd=cwd, env=env, text=True, input=files.get("__stdin__", ""),
-                                capture_output=True, timeout=8)
+                                capture_output=True, timeout=files.get("__timeout__", 8))
         status = "CRASH" if result.returncode < 0 else "EXIT"
         code, out, err = result.returncode, result.stdout, result.stderr
     except subprocess.TimeoutExpired as ex:
@@ -652,7 +658,7 @@ def execute(binary, cwd, files):
         out, err = (ex.stdout or b"").decode(), (ex.stderr or b"").decode()
     effects = {str(f.relative_to(cwd)): digest(f) for f in cwd.rglob("*")
                if f.is_file() and str(f.relative_to(cwd)) not in files}
-    return {"argv": argv, "cwd": str(cwd), "state": status, "exit": code,
+    return {"argv": argv, "cwd": str(cwd), "env": env, "state": status, "exit": code,
             "stdout": out, "stderr": err, "effects": effects}
 
 

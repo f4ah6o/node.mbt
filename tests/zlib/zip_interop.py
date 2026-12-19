@@ -23,13 +23,14 @@ class Sequential(io.BytesIO):
         raise io.UnsupportedOperation('sequential output')
 
 
-def make_input(dest, stream):
+def make_input(dest, stream, *, wide=False):
     with zipfile.ZipFile(stream, 'w') as archive:
         archive.comment = b'wire'
         for name, data in MEMBERS.items():
             info = zipfile.ZipInfo(name, (2021, 11, 12, 3, 4, 6))
             info.compress_type = zipfile.ZIP_DEFLATED if len(data) > 1000 else zipfile.ZIP_STORED
-            archive.writestr(info, data)
+            with archive.open(info, 'w', force_zip64=wide) as member:
+                member.write(data)
     dest.write_bytes(stream.getvalue())
 
 
@@ -61,6 +62,8 @@ def main():
             cwd.mkdir()
             make_input(cwd/'plain.zip', io.BytesIO())
             make_input(cwd/'descriptor.zip', Sequential())
+            make_input(cwd/'wide-local.zip', io.BytesIO(), wide=True)
+            make_input(cwd/'wide-stream.zip', Sequential(), wide=True)
             exchange = execute(writer, 'zip-wire.js', 'exchange', str(cwd))
             accepted = {name: validate(cwd/name) for name in ('buffer.zip', 'stream.zip')}
             cross = execute(reader, 'zip-wire.js', 'read', str(cwd))

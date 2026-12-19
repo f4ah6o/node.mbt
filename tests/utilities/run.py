@@ -16,11 +16,19 @@ ROOT = HERE.parents[1]
 CASES = ("util", "args", "assert", "query", "url", "search", "fileurl", "legacy", "metadata",
          "style", "system", "stack", "types", "runner", "mocks", "warnings", "run-events", "pattern", "limits",
          "transfer-signal", "weak-ref", "run-outcomes", "selection", "diagnostics", "filtering",
-         "root-cleanup", "iterators", "tags", "tag-events", "log-events", "global-hooks")
+         "root-cleanup", "iterators", "tags", "tag-events", "log-events", "global-hooks", "queue-order",
+         "array-order", "plan-order", "stack-owners", "report-factory", "report-compose", "source-maps",
+         "readonly", "mock-modules", "inspect-width", "generated", "engine-errors", "url-context")
 EXPECTED_EXIT = {"invalid-focus.cjs": 1}
 CLI_FLAGS = {
     "weak-ref.cjs": ("--expose-gc",),
     "test-punycode.js": ("--pending-deprecation",),
+    "test-source-map-api.js": ("--enable-source-maps",),
+    "test-source-map-invalid-url.js": ("--enable-source-maps",),
+    "test-whatwg-url-custom-properties.js": ("--expose-internals",),
+    "source-maps.mjs": ("--enable-source-maps",),
+    "mock-modules.cjs": ("--experimental-test-module-mocks",),
+    "test-runner-module-mocking.js": ("--experimental-test-module-mocks", "--experimental-require-module"),
     "test-runner-log.mjs": ("--no-warnings",),
     "test-runner-filter-warning.js": ("--test-only",),
     "test-log.mjs": ("--test", "--test-isolation=none"),
@@ -28,10 +36,12 @@ CLI_FLAGS = {
                           "--test-global-setup=" + str(HERE / "fixtures" / "global-hooks.mjs")),
     "forced-completion.cjs": ("--test-force-exit",),
     "invalid-focus.cjs": ("--test-forbid-only",),
+    "queue-order-cli.cjs": ("--test", "--test-isolation=none", "--test-random-seed=1", "--test-shard=1/2"),
     **{name: ("--expose-internals",) for name in (
         "test-util-promisify.js", "test-util-debounce.js", "test-util-deprecate.js",
         "test-util-throttle.js", "test-runner-mock-timers.js", "test-mime-api.js",
         "test-runner-tag-filter-parser.mjs",
+        "test-runner-seeded-generator.js",
     )},
     "test-tags.cjs": ("--test", "--test-isolation=none", "--test-skip-pattern=skip pattern",
                       "--experimental-test-tag-filter=local && http.* or İ*",
@@ -40,6 +50,10 @@ CLI_FLAGS = {
                       "--test-name-pattern=^solo$", "--test-skip-pattern=^omitted$"),
 }
 IPC_OFFICIAL = (
+    "test-runner-module-mocking",
+    "test-util-getcallsites",
+    "test-util-getcallsites-sourcemap",
+    "test-runner-test-rerun-failures",
     "test-runner-diagnostics-channel",
     "test-runner-mock-timers-with-timeout",
     "test-runner-no-isolation-filtering",
@@ -59,9 +73,15 @@ IPC_OFFICIAL = (
     "test-runner-global-setup-teardown.mjs",
     "test-runner-reporters",
     "test-runner-run-global-hooks.mjs",
+    "test-runner-cli-randomize",
+    "test-runner-randomize-first-draw.mjs",
 )
 VECTORS = ("urltestdata.json", "urltestdata-javascript-only.json", "setters_tests.json")
 OFFICIAL = (
+    "test-source-map-api",
+    "test-source-map-invalid-url",
+    "test-module-setsourcemapssupport",
+    "test-process-setsourcemapsenabled",
     "test-util-format",
     "test-util-promisify",
     "test-util-debounce",
@@ -70,6 +90,20 @@ OFFICIAL = (
     "test-util-inspect-getters-accessing-this",
     "test-util-inspect-regexp",
     "test-util-inspect-url",
+    "test-util-primordial-monkeypatching",
+    "test-util-text-decoder",
+    "test-whatwg-url-custom-href-side-effect",
+    "test-whatwg-url-custom-inspect",
+    "test-whatwg-url-custom-properties",
+    "test-whatwg-url-custom-setters",
+    "test-whatwg-url-custom-tostringtag",
+    "test-whatwg-url-invalidthis",
+    "test-whatwg-url-override-hostname",
+    "test-whatwg-url-parse-fast-path",
+    "test-whatwg-url-properties",
+    "test-whatwg-url-searchparams-fast-path",
+    "test-whatwg-url-searchparams-percent-scan",
+    "test-whatwg-url-searchparams-sort-merge",
     "test-util-throttle",
     "test-util-parse-env",
     "test-util-exception-with-host-port",
@@ -96,6 +130,7 @@ OFFICIAL = (
     "test-runner-custom-assertions",
     "test-runner-filter-warning",
     "test-runner-force-exit-flush",
+    "test-runner-seeded-generator",
     "test-runner-get-test-context",
     "test-runner-mock-timers-date",
     "test-runner-mock-timers-scheduler",
@@ -163,7 +198,8 @@ def spec_output(output):
     if not re.search(r"^ℹ duration_ms [0-9.]+$", output, re.MULTILINE):
         return output
     output = re.sub(r"^(ℹ duration_ms )[0-9.]+$", r"\1<elapsed>", output, flags=re.MULTILINE)
-    return re.sub(r"^( *[✔✖﹣⚠] .*) \([0-9.]+ms\)(?= # |$)", r"\1 (<elapsed>ms)", output,
+    return re.sub(r"^( *[✔✖﹣⚠] .*) \([0-9.]+ms\)(?=(?: \(passed on attempt \d+\))?(?: # |$))",
+                  r"\1 (<elapsed>ms)", output,
                   flags=re.MULTILINE)
 
 
@@ -187,7 +223,7 @@ def classify(ref, runtime, expected_exit=0):
 
 def warning_output(output):
     """Only the process ID may vary in otherwise identical Node.js warnings."""
-    prefix = r"^\(node:\d+\)(?= (?:(?:\[[^\]\r\n]+\] )?DeprecationWarning|MaxListenersExceededWarning|ExperimentalWarning):)"
+    prefix = r"^\(node:\d+\)(?= (?:\[[^\]\r\n]+\] )?(?:[A-Za-z][\w.]*?)?Warning:)"
     return re.sub(prefix, "(node:<pid>)", output, flags=re.MULTILINE)
 
 
@@ -213,6 +249,40 @@ def snapshot_roundtrip(node, runtime, cwd):
     ref = run(node, [candidate_path], cwd)
     candidate = run(runtime, [ref_path], cwd)
     yield dict(common, name="snapshots-read", reference=ref, runtime=candidate, status=classify(ref, candidate))
+
+
+def rerun_roundtrip(node, runtime, cwd):
+    """Use each CLI's own state, then exchange it for the next run."""
+    fixture = HERE / "fixtures" / "rerun.cjs"
+    program = HERE / "fixtures" / "rerun-program.cjs"
+    history = [Path(cwd) / f"{name}-history.json" for name in ("node", "candidate")]
+    for index, name in enumerate(("rerun-direct", "rerun-cli", "rerun-api")):
+        runs, rows = [], []
+        for executable, path in zip((node, runtime), history):
+            flags = ["--test", "--test-isolation=none"] if index == 1 else []
+            argv = ([program, path] if index == 2 else
+                    [*flags, "--test-rerun-failures", path, fixture])
+            result = run(executable, argv, cwd)
+            runs.append(result)
+            result["history"] = state = json.loads(path.read_text()) if path.exists() else []
+            projected = []
+            for attempt, run_items in enumerate(state):
+                group = {}
+                for key, item in run_items.items():
+                    group[key] = {k: v for k, v in item.items() if k != "duration_ms"}
+                    previous = item["passed_on_attempt"]
+                    if previous != attempt and not item["children"]:
+                        original = state[previous][key]
+                        group[key]["duration_reused"] = original["duration_ms"] == item["duration_ms"]
+                projected.append(group)
+            rows.append(projected)
+        status = classify(*runs)
+        if status == "PASS" and (len(rows[0]) != index + 1 or rows[0] != rows[1]):
+            status = "DIFF"
+        yield dict(kind="differential", name=name, reference=runs[0], runtime=runs[1], status=status,
+                   normalization="spec elapsed time and independent history durations, compare leaf reuse",
+                   inputs={p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (program, fixture)})
+        history.reverse()
 
 
 def junit_output(text):
@@ -276,11 +346,11 @@ def main():
         parser.error("specify --node and --runtime executables")
     node, runtime = args.node.resolve(), args.runtime.resolve()
     tests = [("differential", HERE / (name + ".cjs")) for name in CASES]
-    tests.extend(("differential", HERE / name) for name in ("import.mjs", "reporters.mjs"))
+    tests.extend(("differential", HERE / name) for name in ("import.mjs", "reporters.mjs", "source-maps.mjs"))
     tests.append(("differential", HERE / "fixtures" / "test-tags.cjs"))
     tests.append(("differential", HERE / "fixtures" / "test-log.mjs"))
     tests.extend(("differential", HERE / "fixtures" / name) for name in (
-        "global-checks.cjs", "forced-completion.cjs", "invalid-focus.cjs"))
+        "global-checks.cjs", "forced-completion.cjs", "invalid-focus.cjs", "queue-order-cli.cjs"))
     if args.ipc:
         tests.append(("differential", HERE / "run-ipc.cjs"))
     if args.official:
@@ -297,7 +367,8 @@ def main():
         if version["exit"] or version["stdout"].strip() != "v26.15.0":
             parser.error("reference must be Node.js v26.15.0")
         engine = run(runtime, ["-p", "JSON.stringify(process.versions)"], cwd)
-        roundtrips = [*snapshot_roundtrip(node, runtime, cwd), *reporter_roundtrip(node, runtime, cwd)]
+        roundtrips = [*snapshot_roundtrip(node, runtime, cwd), *reporter_roundtrip(node, runtime, cwd),
+                      *rerun_roundtrip(node, runtime, cwd)]
         for record in roundtrips:
             results.append(record)
             print(record["status"], "utilities/" + record["name"])

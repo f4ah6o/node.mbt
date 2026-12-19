@@ -3,13 +3,14 @@ const { Duplex } = require('node:stream');
 
 // A JS-only transport exercises the public custom connection and handshake
 // hooks with real HTTP/2 frames, including headers split across reads.
-module.exports = function pair() {
+module.exports = function pair(observe) {
   const endpoints = [0, 1].map(i => {
     const socket = new Duplex({
       allowHalfOpen: true,
       read() {},
       write(value, encoding, callback) {
         const bytes = Buffer.from(value);
+        if (observe) observe(i, bytes);
         setImmediate(() => {
           const peer = endpoints[1 - i];
           if (!peer.destroyed) {

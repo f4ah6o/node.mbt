@@ -14,11 +14,11 @@ const observer = new PerformanceObserver(entries => {
       rows.push([...common, d.id, d.bytesRead, d.bytesWritten, measured(d.timeToFirstByte),
         measured(d.timeToFirstByteSent), measured(d.timeToFirstHeader)]);
     } else {
-      // HPACK and teardown can assign different byte and frame counts to
-      // each endpoint. Check that the session includes both DATA payloads,
-      // settings, acknowledgement and PING, including framing overhead.
+      // JS Duplex callbacks can split the final GOAWAY read across close.
+      // Check the received byte lower bound, and compare the number of
+      // completed frames and the bytes written by each endpoint exactly.
       rows.push([...common, d.type, d.streamCount, d.maxConcurrentStreams,
-        d.bytesRead > 32, d.bytesWritten > 32, d.framesSent >= 4, d.framesReceived >= 4,
+        d.bytesRead > 32, d.bytesWritten, d.framesSent, d.framesReceived,
         d.streamAverageDuration > 0, d.pingRTT > 0]);
     }
   }

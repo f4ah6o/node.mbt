@@ -1,4 +1,14 @@
 ///|
+test "signature metadata retains platform names outside known aliases" {
+  assert_eq(signature_name("id-ecPublicKey", "SHA384"), "ECDSA+SHA384")
+  assert_eq(signature_name("RSASSA-PSS", "SHA256"), "RSA-PSS+SHA256")
+  assert_eq(signature_name("rsaEncryption", "SHA512"), "RSA+SHA512")
+  assert_eq(signature_name("ED25519", "UNDEF"), "Ed25519+UNDEF")
+  assert_eq(signature_name("ED448", "UNDEF"), "Ed448+UNDEF")
+  assert_eq(signature_name("platform", "UNDEF"), "platform+UNDEF")
+}
+
+///|
 test "client identity check precedes application data" {
   let s = create(false, false)
   assert_true(advance(s, "start"))

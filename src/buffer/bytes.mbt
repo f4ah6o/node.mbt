@@ -1,4 +1,20 @@
 ///|
+/// The pool begins at a cache-line-aligned offset within its backing store.
+/// Align relative to that offset, retaining the gap between adjacent views.
+fn aligned_offset(offset : Int32, anchor : Int32, alignment : Int32) -> Int32 {
+  guard offset >= 0 && anchor >= 0 && alignment > 0 &&
+    (alignment & (alignment - 1)) == 0 else {
+    return -1
+  }
+  let padding = (anchor - offset) & (alignment - 1)
+  if offset > 0x7fffffff - padding {
+    -1
+  } else {
+    offset + padding
+  }
+}
+
+///|
 fn compare(a : Bytes, b : Bytes) -> Int32 {
   for i in 0..<a.length().min(b.length()) {
     if a[i] < b[i] {

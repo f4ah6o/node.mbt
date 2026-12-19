@@ -20,7 +20,7 @@ typedef struct {
     nghttp2_session *session;
     Upload *uploads;
     JSValue events, fields;
-    uint32_t nevents, nfields, max_header_pairs, local_header_limit;
+    uint32_t nevents, nfields, max_header_pairs, local_header_limit, padding_strategy;
     uint64_t bytes_in, bytes_out, frames_in, frames_out;
     size_t header_bytes;
     int busy;
@@ -246,12 +246,23 @@ static ssize_t provide(nghttp2_session *session, int32_t id, uint8_t *dest,
     return (ssize_t)n;
 }
 
+static ssize_t select_padding(nghttp2_session *session, const nghttp2_frame *frame,
+                              size_t max_payload, void *ptr) {
+    Session *s = ptr;
+    size_t length = frame->hd.length;
+    if (s->padding_strategy == 2) return (ssize_t)max_payload;
+    // The 9-byte frame header counts toward alignment but not the payload
+    // limit. nghttp2 supplies the limit including any padding length field.
+    size_t missing = (8 - ((length + 9) % 8)) % 8;
+    return (ssize_t)(length + missing > max_payload ? max_payload : length + missing);
+}
+
 static JSValue open_session(JSContext *ctx, JSValueConst this_val,
                             int argc, JSValueConst *argv) {
     // Numeric limits are captured at session creation. libnghttp2 retains
     // its defaults for options the caller did not supply.
-    uint32_t limits[6] = { 0 };
-    for (int i = 1; i < argc && i <= 6; ++i) {
+    uint32_t limits[7] = { 0 };
+    for (int i = 1; i < argc && i <= 7; ++i) {
         if (!JS_IsUndefined(argv[i]) && JS_ToUint32(ctx, &limits[i - 1], argv[i]) < 0)
             return JS_EXCEPTION;
     }
@@ -259,6 +270,7 @@ static JSValue open_session(JSContext *ctx, JSValueConst this_val,
     if (!s) return JS_ThrowOutOfMemory(ctx);
     s->ctx = ctx;
     s->max_header_pairs = limits[0] ? limits[0] : 128;
+    s->padding_strategy = limits[6];
     // Keep the default receiver-side budget even when SETTINGS does not
     // advertise an explicit MAX_HEADER_LIST_SIZE on the wire.
     s->local_header_limit = 65535;
@@ -277,6 +289,8 @@ static JSValue open_session(JSContext *ctx, JSValueConst this_val,
     nghttp2_session_callbacks_set_on_frame_send_callback(callbacks, sent);
     nghttp2_session_callbacks_set_on_data_chunk_recv_callback(callbacks, chunk);
     nghttp2_session_callbacks_set_on_stream_close_callback(callbacks, closed);
+    if (s->padding_strategy == 1 || s->padding_strategy == 2)
+        nghttp2_session_callbacks_set_select_padding_callback(callbacks, select_padding);
     nghttp2_option_set_no_auto_window_update(options, 1);
     if (argc > 2 && !JS_IsUndefined(argv[2]))
         nghttp2_option_set_max_settings(options, limits[1]);
@@ -626,13 +640,39 @@ fail:
     return JS_EXCEPTION;
 }
 
+static int private_constants(JSContext *ctx, JSValueConst host) {
+    // Keep the non-enumerable library constants tied to the linked nghttp2
+    // headers. JS adds the protocol names and Node's stream option bits.
+    JSValue values = JS_NewObject(ctx);
+    if (JS_IsException(values)) return -1;
+#define NG_VALUE(name) \
+    if (JS_DefinePropertyValueStr(ctx, values, #name, JS_NewInt32(ctx, name), 0) < 0) goto fail
+    NG_VALUE(NGHTTP2_HCAT_REQUEST);
+    NG_VALUE(NGHTTP2_HCAT_RESPONSE);
+    NG_VALUE(NGHTTP2_HCAT_PUSH_RESPONSE);
+    NG_VALUE(NGHTTP2_HCAT_HEADERS);
+    NG_VALUE(NGHTTP2_NV_FLAG_NONE);
+    NG_VALUE(NGHTTP2_NV_FLAG_NO_INDEX);
+    NG_VALUE(NGHTTP2_ERR_DEFERRED);
+    NG_VALUE(NGHTTP2_ERR_STREAM_ID_NOT_AVAILABLE);
+    NG_VALUE(NGHTTP2_ERR_INVALID_ARGUMENT);
+    NG_VALUE(NGHTTP2_ERR_STREAM_CLOSED);
+    NG_VALUE(NGHTTP2_ERR_NOMEM);
+#undef NG_VALUE
+    return JS_SetPropertyStr(ctx, host, "h2Constants", values) < 0 ? -1 : 0;
+fail:
+    JS_FreeValue(ctx, values);
+    return -1;
+}
+
 int nm_install_http2(JSContext *ctx, JSValueConst host) {
     uv_once(&initialized, init_class_id);
     JSClassDef def = { .class_name = "Http2Codec", .finalizer = finalize, .gc_mark = mark };
     JSRuntime *rt = JS_GetRuntime(ctx);
     if (!JS_IsRegisteredClass(rt, session_id) && JS_NewClass(rt, session_id, &def) < 0)
         return -1;
-    if (nm_bind(ctx, host, "h2Open", open_session, 7) < 0 ||
+    if (private_constants(ctx, host) < 0 ||
+        nm_bind(ctx, host, "h2Open", open_session, 8) < 0 ||
         nm_bind(ctx, host, "h2Step", step, 5) < 0 ||
         nm_bind(ctx, host, "h2State", inspect_state, 2) < 0 ||
         nm_bind(ctx, host, "h2Close", close_session, 1) < 0) return -1;

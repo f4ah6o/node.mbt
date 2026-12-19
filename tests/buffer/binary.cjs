@@ -40,3 +40,29 @@ console.log(JSON.stringify({
   inspect: a.inspect(), swaps: [16, 32, 64].map(width =>
     Buffer.from('0123456789abcdef', 'hex')['swap' + width]().toString('hex')),
 }));
+
+const variable = new ArrayBuffer(10, { maxByteLength: 20 });
+const tracking = Buffer.from(variable, 1);
+const fixed = Buffer.from(variable, 1, 9);
+const sizes = [];
+for (const length of [10, 15, 5, 10]) {
+  variable.resize(length);
+  sizes.push([tracking.byteLength, fixed.byteLength]);
+}
+console.log(JSON.stringify(sizes));
+
+// The first offset depends on the allocator's base address. Observe
+// alignment, backing extent and neighboring allocation spacing instead.
+const pools = new Map();
+for (let i = 0; i < 64; ++i) {
+  const block = Buffer.allocUnsafe(8129);
+  if (!pools.has(block.buffer)) pools.set(block.buffer, []);
+  pools.get(block.buffer).push(block.byteOffset);
+}
+const fresh = [...pools.entries()].slice(1);
+console.log(JSON.stringify([
+  Buffer.poolSize, fresh.length > 1,
+  fresh.every(([ab, offsets]) => ab.byteLength === Buffer.poolSize + 64 &&
+    offsets[0] < 64 && offsets.every((offset, i) => offset % 8 === 0 &&
+      (!i || offset - offsets[i - 1] === 8136))),
+]));

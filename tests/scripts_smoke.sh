@@ -17,12 +17,62 @@ if test -z "$node26"; then
   exit 2
 fi
 status=0
+fs_packages() {
+  local npm_dependencies="$(dirname "$node26")/../lib/node_modules/npm/node_modules"
+  local npm_files=()
+  if test -f "$npm_dependencies/write-file-atomic/package.json"; then npm_files=(--npm-modules "$npm_dependencies"); fi
+  python3 tests/fs/packages.py --extended --tooling --serve "${npm_files[@]}" \
+    --node "$node26" --modules tests/apps/node_modules --out "$results/fs-apps.json"
+}
+if test "${1:-}" = --serve; then
+  fs_packages
+  exit $?
+fi
+if test "${1:-}" = --http-tcp; then
+  python3 tests/http/run.py --mode tcp --node "$node26" --runtime dist/node-mbt --out "$results/http.json"
+  exit $?
+fi
+if test "${1:-}" = --https; then
+  python3 tests/https/run.py --node "$node26" --runtime dist/node-mbt --out "$results/https.json"
+  exit $?
+fi
+if test "${1:-}" = --addon; then
+  python3 -B tests/addon/upstream.py --node "$node26" --out "$results/addon-upstream.json"
+  exit $?
+fi
+if test "${1:-}" = --families; then
+  python3 tests/net/run.py --node "$node26" --runtime dist/node-mbt --out "$results/net.json" \
+    --only family-v4 family-v6 family-after-connect-v4 family-after-connect-v6
+  exit $?
+fi
+if test "${1:-}" = --undici-dns; then
+  python3 tests/tls/apps.py --node "$node26" --runtime dist/node-mbt --out "$results/tls-apps.json" --app undici
+  exit $?
+fi
+if test "${1:-}" = --discovery; then
+  python3 tests/tls/apps.py --node "$node26" --runtime dist/node-mbt --out "$results/tls-apps.json" --app discovery
+  exit $?
+fi
+if test "${1:-}" = --network; then
+  python3 tests/net/run.py --node "$node26" --runtime dist/node-mbt --out "$results/net.json" || status=1
+  python3 tests/tls/run.py --node "$node26" --runtime dist/node-mbt --out "$results/tls.json" || status=1
+  exit "$status"
+fi
+if test "${1:-}" = --browser; then
+  python3 tests/browser/run.py --node "$node26" --out "$results/browser.json"
+  exit $?
+fi
 if test "${1:-}" = --process; then
   python3 tests/compare.py --node "$node26" --out "$results/process.json" child ipc signals cluster resources
   exit $?
 fi
 if test "${1:-}" = --interop; then
   python3 tests/loader/interop.py --node "$node26" --out "$results/interop.json"
+  exit $?
+fi
+if test "${1:-}" = --mqtt; then
+  python3 tests/tls/apps.py --node "$node26" --runtime dist/node-mbt \
+    --out "$results/tls-apps.json" --app mqtt
   exit $?
 fi
 if test "${1:-}" = --tls-framework-client; then
@@ -51,6 +101,26 @@ if test "${1:-}" = --http-clients; then
   python3 tests/http/clients.py --node "$node26" --out "$results/http-clients.json"
   exit $?
 fi
+if test "${1:-}" = --web; then
+  python3 tests/web/run.py --node "$node26" --runtime dist/node-mbt --out "$results/web.json"
+  exit $?
+fi
+if test "${1:-}" = --emoon-apps; then
+  work=${EMOON_WORK:-../phase-artifacts/work/path}
+  appdir=${EMOON_APP_TESTS:-../phase-artifacts/work/path/apps-extra/tests}
+  groups=()
+  for name in express ws hono fastify socketio axios undici node-fetch react graphql; do
+    groups+=(--app-group "$name")
+  done
+  python3 "$appdir/integration/nodecute.py" --work "$work" --node "$node26" \
+    --output "$results/emoon-apps" --modules "$appdir/apps/node_modules" --step apps "${groups[@]}"
+  exit $?
+fi
+if test "${1:-}" = --emoon-vm; then
+  python3 tests/integration/standalone.py --work "${EMOON_WORK:-../phase-artifacts/work/path}" \
+    --node "$node26" --runtime dist/node-mbt --output "$results/emoon-vm"
+  exit $?
+fi
 if test "${1:-}" = --dsh-standalone; then
   python3 tests/integration/loopback.py --work "${EMOON_WORK:-../phase-artifacts/work/path}" \
     --node "$node26" --out "$results/dsh" --standalone-only dist/node-mbt --dsh-ready
@@ -75,6 +145,22 @@ if test "${1:-}" = --upstream; then
     esac
   done
   python3 tests/upstream/run.py --node "$node26" --out "$results/upstream.json" "${options[@]}"
+  exit $?
+fi
+if test "${1:-}" = --app-select; then
+  shift
+  for name in "$@"; do
+    case "$name" in
+      graphql|node-fetch|rollup|mocha|protobuf|kysely|undici|axios|router|hydrate) ;;
+      *) echo 'Expected a reviewed application group.' >&2; exit 2;;
+    esac
+  done
+  python3 tests/apps/run.py --node "$node26" --runtime dist/node-mbt --out "$results/apps.json" "$@"
+  exit $?
+fi
+if test "${1:-}" = --uploads; then
+  python3 tests/tls/apps.py --node "$node26" --runtime dist/node-mbt \
+    --out "$results/tls-apps.json" --app upload
   exit $?
 fi
 if test "${1:-}" = --apps; then
@@ -118,7 +204,13 @@ python3 tests/stream/packages.py --node "$node26" --out "$results/stream-apps.js
 python3 tests/worker/run.py --node "$node26" --runtime dist/node-mbt --out "$results/worker.json" || status=1
 python3 tests/http2/run.py "${modules[@]}" --node "$node26" --runtime dist/node-mbt --out "$results/http2.json" || status=1
 python3 tests/https/run.py --node "$node26" --runtime dist/node-mbt --out "$results/https.json" || status=1
-python3 tests/wasm/run.py "${modules[@]}" --node "$node26" --out "$results/wasm.json" || status=1
+wasm_options=()
+if test -d tests/apps/node_modules/@swc/wasm; then wasm_options=(--swc); fi
+addon_options=()
+if test -d tests/addon/packages/node_modules; then addon_options=(--modules tests/addon/packages/node_modules); fi
+python3 -B tests/addon/run.py --node "$node26" --out "$results/addon.json" "${addon_options[@]}" || status=1
+python3 -B tests/addon/upstream.py --node "$node26" --out "$results/addon-upstream.json" || status=1
+python3 tests/wasm/run.py "${modules[@]}" "${wasm_options[@]}" --node "$node26" --out "$results/wasm.json" || status=1
 python3 tests/zlib/zip_interop.py --node "$node26" --runtime dist/node-mbt --out "$results/zip-interop.json" || status=1
 python3 tests/zlib/run.py --node "$node26" --runtime dist/node-mbt --out "$results/zlib.json" || status=1
 if test -d tests/apps/node_modules; then
@@ -127,8 +219,9 @@ if test -d tests/apps/node_modules; then
   python3 tests/http2/grpc.py --node "$node26" --out "$results/grpc.json" || status=1
   python3 -B tests/serialization/run.py --node "$node26" --out "$results/serialization.json" || status=1
   python3 tests/http/clients.py --node "$node26" --out "$results/http-clients.json" || status=1
+  python3 tests/http/cache.py --node "$node26" --out "$results/http-cache.json" || status=1
   python3 tests/apps/run.py --node "$node26" --runtime dist/node-mbt --out "$results/apps.json" || status=1
-  python3 tests/fs/packages.py --node "$node26" --modules tests/apps/node_modules --out "$results/fs-apps.json" || status=1
+  fs_packages || status=1
   python3 tests/worker/apps.py --node "$node26" --out "$results/worker-apps.json" || status=1
   if test -f tests/tls/apps.py; then
     python3 tests/tls/apps.py --node "$node26" --runtime dist/node-mbt --out "$results/tls-apps.json" || status=1

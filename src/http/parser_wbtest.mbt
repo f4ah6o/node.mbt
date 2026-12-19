@@ -130,17 +130,27 @@ test "response framing distinguishes immediate end and streamed writes" {
 
 ///|
 test "method defaults, expectations and connection limit" {
-  assert_eq(dispatch_request("1.1", true, false, "", 1, 0), "badRequest")
-  assert_eq(dispatch_request("1.0", true, false, "", 1, 0), "request")
+  assert_eq(dispatch_request("1.1", true, false, false, "", 1, 0), "badRequest")
+  assert_eq(dispatch_request("1.0", true, false, false, "", 1, 0), "request")
   assert_eq(
-    dispatch_request("1.1", true, true, "100-ConTinue", 1, 0),
+    dispatch_request("1.1", true, true, true, "100-ConTinue", 1, 0),
     "checkContinue",
   )
   assert_eq(
-    dispatch_request("1.1", true, true, "unexpected", 1, 0),
+    dispatch_request("1.1", true, true, true, "unexpected", 1, 0),
     "checkExpectation",
   )
-  assert_eq(dispatch_request("1.1", true, true, "", 3, 2), "dropRequest")
+  assert_eq(
+    dispatch_request("1.1", true, true, true, "", 1, 0),
+    "checkExpectation",
+  )
+  assert_eq(dispatch_request("1.1", true, true, false, "", 1, 0), "request")
+  assert_eq(dispatch_request("1.1", true, true, false, "", 3, 2), "dropRequest")
+  assert_eq(dispatch_request("1.0", false, true, false, "", 3, 2), "request")
+  assert_eq(
+    dispatch_request("1.1", true, true, true, "100-Continue, custom", 1, 2),
+    "checkContinue",
+  )
   assert_eq(
     connection_header(true, 5300, 4, true),
     "Connection: keep-alive\r\nKeep-Alive: timeout=5, max=4\r\n",
@@ -243,6 +253,16 @@ test "request authority used for connection pooling" {
 }
 
 ///|
+test "client authority preserves bracketed addresses and CONNECT targets" {
+  assert_eq(client_authority("::1", "8000"), "[::1]:8000")
+  assert_eq(client_authority("[::1]", ""), "[::1]")
+  assert_eq(client_authority("localhost", "80"), "localhost:80")
+  assert_eq(client_host("localhost", "GET", "/a", true), "localhost")
+  assert_eq(client_host("localhost", "CONNECT", "local:55", true), "local:55")
+  assert_eq(client_host("localhost", "GET", "/a", false), "")
+}
+
+///|
 test "request close selects the owner of each failure" {
   assert_eq(client_close(false, true, false, false), "close")
   assert_eq(client_close(false, false, false, false), "hangup")
@@ -274,4 +294,16 @@ test "standalone parser limits are scoped to each field block" {
   assert_eq(p.event, "error")
   assert_eq(p.payload, "HPE_HEADER_OVERFLOW")
   assert_eq(wire[pos:].to_owned(), b" 4\r\n\r\n")
+}
+
+///|
+test "coalesced chunk framing follows hexadecimal digit boundaries" {
+  assert_eq(pending_chunk_size(0, 75), 0.0)
+  assert_eq(pending_chunk_size(15, 75), 95.0)
+  assert_eq(pending_chunk_size(16, 75), 97.0)
+  assert_eq(pending_chunk_size(256, 0), 263.0)
+  assert_eq(pending_chunk_size(4294967296.0, 0), 4294967309.0)
+  assert_eq(chunk_prefix(0), "0\r\n")
+  assert_eq(chunk_prefix(255), "ff\r\n")
+  assert_eq(chunk_prefix(4294967296.0), "100000000\r\n")
 }

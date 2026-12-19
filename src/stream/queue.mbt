@@ -183,11 +183,15 @@ fn WriteQueue::drain(self : WriteQueue) -> Bool {
 }
 
 ///|
-fn WriteQueue::cancel(self : WriteQueue) -> FixedArray[Value] {
-  let entries = snapshot(self.chunks)
-  self.chunks.clear()
-  self.length = self.active
-  entries
+/// Failure callbacks observe the size of the requests still queued behind
+/// them. An earlier write may still be running and retains its active bytes.
+fn WriteQueue::cancel(self : WriteQueue) -> Value {
+  if self.chunks.is_empty() {
+    return empty_read()
+  }
+  let item = self.chunks.remove(0)
+  self.length -= write_size(item)
+  item
 }
 
 ///|
@@ -231,7 +235,7 @@ extern "js" fn write_methods(
   begin : (Bool) -> FixedArray[Value],
   complete : () -> Unit,
   drain : () -> Bool,
-  cancel : () -> FixedArray[Value],
+  cancel : () -> Value,
 ) -> Value =
   #| (length, queued, writing, needDrain, contents, put, accept, begin, complete, drain, cancel) =>
   #|   ({ length, queued, writing, needDrain, contents, put, accept, begin, complete, drain, cancel })

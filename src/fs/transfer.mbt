@@ -7,6 +7,7 @@ priv enum Stage {
   Aborting
   Sizing
   Reading
+  CheckingOverflow
   Writing
   Flushing
   Closing
@@ -22,6 +23,8 @@ priv struct Transfer {
   mut total : Int32
   mut position : Int32
   mut amount : Int32
+  mut capacity : Int32
+  mut borrowed_callback : Bool
 }
 
 ///|
@@ -31,7 +34,29 @@ fn new_transfer(
   size : Int32,
   flush : Bool,
 ) -> Transfer {
-  { reading, own, flush, stage: Pending, total: size, position: 0, amount: 0, }
+  {
+    reading,
+    own,
+    flush,
+    stage: Pending,
+    total: size,
+    position: 0,
+    amount: 0,
+    capacity: -1,
+    borrowed_callback: false,
+  }
+}
+
+///|
+/// For a caller-provided buffer on a pipe, consume only its capacity and
+/// then one extra byte to distinguish EOF from overflow.
+fn Transfer::bound_read(
+  self : Transfer,
+  capacity : Int32,
+  callback : Bool,
+) -> Unit {
+  self.capacity = capacity
+  self.borrowed_callback = !self.own && callback
 }
 
 ///|
@@ -110,6 +135,14 @@ fn Transfer::step(
         return self.finish()
       }
     }
+    CheckingOverflow => {
+      // A callback read on a borrowed fd returns the populated view even
+      // when the extra byte exists. Sync and owned reads report the error.
+      if result == 0.0 || self.borrowed_callback {
+        return self.finish()
+      }
+      return "overflow"
+    }
     Writing => {
       if result == 0.0 {
         return "noProgress"
@@ -123,7 +156,16 @@ fn Transfer::step(
     self.stage = Reading
     // Procfs and pipes can report a zero size even when data is available.
     self.amount = if self.total == 0 {
-      65536
+      if self.capacity == self.position {
+        self.stage = CheckingOverflow
+        self.amount = 1
+        return "probe"
+      }
+      if self.capacity < 0 {
+        65536
+      } else {
+        (self.capacity - self.position).min(65536)
+      }
     } else {
       (self.total - self.position).min(524288)
     }
@@ -139,4 +181,28 @@ fn Transfer::step(
     return "fsync"
   }
   self.finish()
+}
+
+///|
+/// A short read from a borrowed descriptor still has the regular file's
+/// full backing capacity, even when the descriptor started past byte zero.
+/// The synchronous API uses Buffer's small-allocation pool. The callback
+/// and promise APIs produce a transferable backing store.
+fn read_storage(
+  size : Double,
+  owned : Bool,
+  synchronous : Bool,
+  pool_limit : Int32,
+) -> String {
+  if size <= 0.0 || size > 2147483647.0 {
+    return "chunks"
+  }
+  if synchronous && size < pool_limit.to_double() {
+    return "pooled"
+  }
+  if !owned || size > 524288.0 {
+    return "dedicated"
+  }
+  // A single complete libuv read can supply the returned storage directly.
+  "direct"
 }

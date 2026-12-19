@@ -26,10 +26,18 @@ SHA = "b41e7fba2d7ecb25d3a6155bb6a4308023ac1df783e05ae078d3e24340235f4b"
 # These are upstream files, including the test harness. No rewriting, preload,
 # environment flag for skipping checks, or substitutions in the tested code.
 FIXTURES = {
+    "test-runner/mock-nm.js", "test-runner/rerun.js", "test-runner/rerun-todo.js", "test-runner/rerun-duration.js",
+    "test-runner/rerun-shared-helper-swallows-failure.mjs",
+    "source-map/disk-relative-path.js", "source-map/disk.map", "source-map/disk-index.map",
+    "source-map/typescript-throw.js", "source-map/typescript-throw.js.map",
+    "source-map/get-call-sites-mapped.js", "source-map/get-call-sites-mapped.map",
+    "source-map/get-call-sites-function-name-mapped.js", "source-map/get-call-sites-function-name-mapped.map",
+    "snapshot/typescript.js", "test-runner/test-runner-global-hooks.mjs",
     "repl-load-multiline.js", "repl-load-multiline-no-trailing-newline.js",
+    "value.cjs", "es-modules/message.mjs", "node_modules/bar.js", "simple.wasm", "shared-memory.wasm",
     "empty.txt", "x.txt", "loop.js", "baz.js", "a.js", "path-resolve.js",
     "mime-whatwg.js", "mime-whatwg-generated.js", "url-tests-additional.js",
-    "url-searchparams.js", "wpt/url/resources/urltestdata.json",
+    "url-searchparams.js", "url-setter-tests-additional.js", "wpt/url/resources/urltestdata.json",
     "wpt/url/resources/urltestdata-javascript-only.json", "wpt/url/resources/setters_tests.json",
     "worker-data.cjs", "worker-data.mjs", "pseudo-multimember-gzip.z",
     "pseudo-multimember-gzip.gz", "person.jpg",
@@ -65,10 +73,17 @@ def sha(file):
     return h.hexdigest()
 
 
+def source_path(name, spec):
+    directory = spec.get("directory", "parallel")
+    if directory not in {"parallel", "module-hooks", "es-module"} or Path(name).name != name:
+        raise ValueError(f"Unreviewed source location: {directory}/{name}")
+    return f"{directory}/{name}"
+
+
 def prepare(archive, destination, tests):
     if sha(archive) != SHA:
         raise ValueError(f"Use the unmodified nodejs.org/dist/{VERSION}/{ARCHIVE}")
-    wanted = {"parallel/" + key for key in tests} | {"fixtures/" + key for key in FIXTURES}
+    wanted = {source_path(key, spec) for key, spec in tests.items()} | {"fixtures/" + key for key in FIXTURES}
     hashes = {}
     prefix = f"node-{VERSION}/test/"
     with tarfile.open(archive, "r|xz") as tar:
@@ -77,6 +92,14 @@ def prepare(archive, destination, tests):
                 continue
             suffix = item.name[len(prefix):]
             support = suffix.startswith("common/") and suffix.endswith((".js", ".mjs", ".cjs", ".json"))
+            support |= suffix.startswith(("fixtures/module-mocking/", "fixtures/module-hooks/", "fixtures/es-modules/custom-condition/")) \
+                       and suffix.endswith((".js", ".mjs", ".cjs", ".json", ".ts", ".mts", ".cts"))
+            support |= suffix.startswith(("fixtures/test-runner/global-setup-teardown/",
+                                          "fixtures/test-runner/worker-id/", "fixtures/test-runner/shards/",
+                                          "fixtures/test-runner/randomize/")) and suffix.endswith(
+                                              (".js", ".mjs", ".cjs", ".ts"))
+            support |= suffix.startswith("fixtures/typescript/") and suffix.endswith(
+                (".js", ".cjs", ".mjs", ".ts", ".cts", ".mts", ".tsx", ".json"))
             support |= suffix.startswith("fixtures/copy/") and suffix.endswith((".js", ".json", ".md"))
             support |= suffix.startswith(("fixtures/test-runner/no-isolation/", "fixtures/test-runner/plan/")) \
                        and suffix.endswith((".js", ".mjs", ".cjs"))
@@ -90,7 +113,7 @@ def prepare(archive, destination, tests):
                 shutil.copyfileobj(src, out)
             hashes[suffix] = sha(path)
     for name, spec in tests.items():
-        if hashes.get("parallel/" + name) != spec["sha256"]:
+        if hashes.get(source_path(name, spec)) != spec["sha256"]:
             raise ValueError(f"Mismatched source: {name}")
     if not {"common/index.js", "common/tmpdir.js"} <= set(hashes):
         raise ValueError("Missing test helper")
@@ -164,7 +187,10 @@ def run(binary, source, cwd, timeout, flags, terminal, file_stdio=False):
                 elapsed_ms=round(1000 * (time.monotonic() - start), 3))
 
 
-def normalized(text):
+def normalized(text, console_time=False):
+    # Preserve the timer names and units. The wall time between timeLog calls varies.
+    if console_time:
+        text = re.sub(r"^([^\n]+: )[0-9]+(?:\.[0-9]+)?ms$", r"\1<elapsed>ms", text, flags=re.MULTILINE)
     # Preserve repeated close operands and identities within a set of log
     # messages. The two unmanaged-mode warnings originate in separate Workers
     # with different opens. OS descriptor reuse across Workers is optional.
@@ -228,7 +254,10 @@ def exercise(source, spec, opts):
     flags = [arg for line in source.read_text().splitlines() if line.startswith("// Flags:")
              for arg in line.split()[2:]]
     if set(flags) - {"--expose-gc", "--expose_gc", "--expose-internals", "--no-warnings",
-                     "--no-node-snapshot", "--pending-deprecation"}:
+                     "--experimental-test-module-mocks", "--experimental-require-module", "--enable-source-maps",
+                     "--network-family-autoselection-attempt-timeout=123", "--no-network-family-autoselection",
+                     "--no-node-snapshot", "--pending-deprecation", "--experimental-stream-iter",
+                     "--no-experimental-strip-types", "--experimental-eventsource", "--no-experimental-websocket", "--test-only"}:
         return dict(row, status="NOT_RUN", reason=f"Unreviewed upstream flags: {flags}")
     with tempfile.TemporaryDirectory(prefix="node-mbt-official-") as work:
         cwd = Path(work) / "cwd"
@@ -236,21 +265,25 @@ def exercise(source, spec, opts):
         def one(executable):
             cwd.mkdir()
             entry = source
-            if spec.get("copy_fixtures"):
+            if spec.get("copy_fixtures") or spec.get("project_fixtures"):
                 # Some cases pass fixture directories as destinations in
                 # failing operations. Keep even unexpected writes isolated.
-                entry = cwd / "test/parallel" / name
+                entry = cwd / "test" / source_path(name, spec)
                 entry.parent.mkdir(parents=True)
                 shutil.copyfile(source, entry)
-                for subdir in ("common", "fixtures/copy"):
+                # Some native runner tests assert location keys relative to the project root.
+                folders = spec.get("project_fixtures", ["copy"])
+                for subdir in ("common", *("fixtures/" + name for name in folders)):
                     shutil.copytree(source.parents[1] / subdir, cwd / "test" / subdir)
-            return run(executable, entry, cwd, opts.timeout, flags, terminal, spec.get("file_stdio", False))
+            return run(executable, entry, cwd, spec.get("timeout", opts.timeout), flags, terminal,
+                       spec.get("file_stdio", False))
         left = one(opts.node)
         shutil.rmtree(cwd)
         right = one(opts.runtime)
         diff = [key for key in ("exit", "files") if left[key] != right[key]]
         for key in ("stdout", "stderr"):
-            if normalized(left[key]) != normalized(right[key]):
+            timer = spec.get("console_time", False) and key == "stdout"
+            if normalized(left[key], timer) != normalized(right[key], timer):
                 diff.append(key)
         return dict(row, reference=left, candidate=right, status=classify(left, right, diff), differences=diff)
 
@@ -285,7 +318,7 @@ def main():
         report["source_sha256"] = prepare(opts.archive, tree, tests)
         with ThreadPoolExecutor(max_workers=opts.jobs) as executor:
             def compare(name):
-                return exercise(tree / "test/parallel" / name, tests[name], opts)
+                return exercise(tree / "test" / source_path(name, tests[name]), tests[name], opts)
             for row in executor.map(compare, tests):
                 report["tests"].append(row)
                 if row["status"] != "PASS":

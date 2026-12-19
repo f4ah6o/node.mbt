@@ -27,6 +27,9 @@ VM_TESTS = ('ipc_send', 'main_loader_ipc', 'main_loader_authority', 'menu_quit',
             'preload_sandbox_isolation')
 APP_GROUPS = ('semver', 'commander', 'yaml', 'tsc', 'prettier', 'acorn', 'marked',
               'eslint', 'webpack', 'babel', 'terser', 'postcss', 'asar')
+EXTRA_APPS = ('vue', 'svelte', 'protobuf', 'rollup', 'mocha', 'kysely', 'hydrate')
+NETWORK_APPS = ('express', 'ws', 'hono', 'fastify', 'socketio', 'axios', 'undici',
+                'node-fetch', 'react', 'graphql')
 
 
 def sha256(path):
@@ -519,7 +522,7 @@ class Pair:
                                      rejections=len(record['rejections']))
         write_json(self.output / f'{self.label}.clone-details.json', summary)
 
-    def apps(self, modules):
+    def apps(self, modules, groups):
         """Reuse the package fixtures and entrypoints of the standalone CLI suite."""
         self.env.pop('HOME', None)
         for name, program in [('node', self.src / 'out/Release/node'),
@@ -528,7 +531,7 @@ class Pair:
             self.run(name + '-apps-suite', [sys.executable, HERE.parent / 'apps/run.py',
                      '--node', self.node, '--runtime', program, '--modules', modules.resolve(),
                      '--semver', self.src / 'deps/npm/node_modules/semver', '--out', result,
-                     *(['--as-node'] if name != 'node' else []), *APP_GROUPS],
+                     *(['--as-node'] if name != 'node' else []), *groups],
                      cwd=self.temp, required=False, timeout=900)
 
 
@@ -543,11 +546,15 @@ def main():
     parser.add_argument('--step', action='append', choices=(*STEPS, 'apps'))
     parser.add_argument('--modules', type=Path, default=HERE.parent / 'apps/node_modules',
                         help='Existing dependencies from tests/apps for the optional --step apps')
+    parser.add_argument('--app-group', action='append', choices=APP_GROUPS + EXTRA_APPS + NETWORK_APPS,
+                        help='Select a package group for --step apps. May be repeated.')
     options = parser.parse_args()
     if options.jobs < 1:
         parser.error('--jobs must be positive')
     pair = Pair(options)
     steps = options.step or STEPS
+    if options.app_group and 'apps' not in steps:
+        parser.error('--app-group requires --step apps')
     if 'prepare' in steps:
         pair.prepare()
     if set(steps) - {'prepare'}:
@@ -561,7 +568,7 @@ def main():
                 if step in steps:
                     getattr(pair, step)()
             if 'apps' in steps:
-                pair.apps(options.modules)
+                pair.apps(options.modules, options.app_group or APP_GROUPS)
     if pair.failures:
         raise SystemExit('Failed checks: ' + ', '.join(pair.failures))
 

@@ -18,26 +18,57 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 ENV = {"PATH": "/nonexistent", "LANG": "C.UTF-8", "TZ": "UTC"}
+NETWORK_ARGUMENTS = {
+    "network-order": ["--dns-result-order=ipv4first", "--no-network-family-autoselection",
+                      "--network-family-autoselection-attempt-timeout=1"],
+    "network-environment": ["--dns-result-order", "ipv6first", "--enable-network-family-autoselection"],
+    "network-worker": ["--dns-result-order=ipv6first", "--no-network-family-autoselection",
+                       "--network-family-autoselection-attempt-timeout", "90"],
+}
+NETWORK_ENV = ("--dns-result-order ipv4first --network-family-autoselection-attempt-timeout=37 "
+               "--no-network-family-autoselection")
 CASES = {
+    "async-offline": ["async-hooks.cjs", "offline"],
+    "async-tcp": ["async-hooks.cjs", "tcp"],
+    "async-udp": ["async-hooks.cjs", "udp"],
+    "network-order": ["network-options.cjs"],
+    "network-environment": ["network-options.cjs"],
+    "network-worker": ["network-options.cjs", "worker"],
     "api": ["api.cjs"],
     "peer-end": ["peer-end.cjs"],
     "address": ["address.cjs"],
+    "address-sharing": ["address-sharing.cjs"],
     "address-parse": ["parse.cjs"],
     "lookup": ["lookup.cjs"],
+    "lookup-errors": ["lookup-errors.cjs"],
+    "lookup-options": ["lookup-options.cjs"],
     "lookup-requests": ["lookup-requests.cjs"],
     "lookup-performance": ["lookup-performance.cjs"],
     "dns-api": ["dns-api.cjs"],
+    "dns-options": ["dns-options.cjs"],
     "dns-records": ["dns.cjs"],
+    "dns-records-v6": ["dns.cjs", "ipv6"],
     "dns-requests": ["dns.cjs", "requests"],
     "diagnostics": ["diagnostics.cjs"],
     "diagnostics-offline": ["diagnostics.cjs", "offline"],
     "dns-tcp": ["dns-tcp.cjs"],
+    "dns-tcp-v6": ["dns-tcp.cjs", "ipv6"],
     "dns-failover": ["dns-failover.cjs"],
+    "dns-backoff": ["dns-backoff.cjs"],
+    "dns-lifecycle": ["dns-lifecycle.cjs"],
     "lifecycle": ["lifecycle.cjs"],
     "duplex-v4": ["duplex.cjs", "127.0.0.1"],
     "duplex-v6": ["duplex.cjs", "::1"],
+    "family-v4": ["family.cjs", "127.0.0.1"],
+    "family-v6": ["family.cjs", "::1"],
+    "family-after-connect-v4": ["family.cjs", "127.0.0.1", "after-connect"],
+    "family-after-connect-v6": ["family.cjs", "::1", "after-connect"],
     "unref": ["unref.cjs"],
     "restart": ["restart.cjs"],
+    "listen-race": ["listen-race.cjs"],
+    "bound-options": ["bound.cjs"],
+    "bound-v4": ["bound.cjs", "127.0.0.1"],
+    "bound-v6": ["bound.cjs", "::1"],
     "reconnect": ["reconnect.cjs"],
     "abort": ["abort.cjs"],
     "limits": ["limits.cjs"],
@@ -52,6 +83,9 @@ CASES = {
     "timeout": ["timeout.cjs"],
     "external": ["external.cjs"],
     "datagram-api": ["datagram-api.cjs"],
+    "datagram-lookup": ["datagram-lookup.cjs"],
+    "datagram-lookup-v4": ["datagram-lookup.cjs", "127.0.0.1"],
+    "datagram-lookup-v6": ["datagram-lookup.cjs", "::1"],
     "datagram-handles": ["datagram-handles.cjs"],
     "datagram-block": ["datagram-block.cjs"],
     "datagram-v4": ["datagram.cjs", "127.0.0.1"],
@@ -77,7 +111,9 @@ OFFICIAL = (
     "test-dgram-sendto", "test-net-socket-no-halfopen-enforcer",
     "test-dns-resolve-null-bytes", "test-net-autoselectfamily-attempt-timeout-default-value",
     "test-crypto-randomfillsync-regression",
-    "test-diagnostics-channel-udp",
+    "test-diagnostics-channel-udp", "test-net-options-lookup",
+    "test-blocklist", "test-blocklist-clone", "test-net-connect-destroy",
+    "test-net-connect-reset", "test-net-socket-unref-timer-parent-chain",
 )
 
 
@@ -125,15 +161,17 @@ def external_peers(port):
         return evidence
 
 
-def dns_sockets(stack):
+def dns_sockets(stack, ipv6):
     # DNS requires UDP and TCP at the same address. Let the kernel pick the
     # ephemeral TCP port, pairing the datagram socket only after assignment.
+    family = socket.AF_INET6 if ipv6 else socket.AF_INET
+    host = "::1" if ipv6 else "127.0.0.1"
     for _ in range(8):
         with ExitStack() as attempt:
-            stream = attempt.enter_context(socket.socket())
+            stream = attempt.enter_context(socket.socket(family, socket.SOCK_STREAM))
             stream.settimeout(5)
-            stream.bind(("127.0.0.1", 0))
-            datagrams = attempt.enter_context(socket.socket(type=socket.SOCK_DGRAM))
+            stream.bind((host, 0))
+            datagrams = attempt.enter_context(socket.socket(family, socket.SOCK_DGRAM))
             datagrams.settimeout(5)
             try:
                 datagrams.bind(stream.getsockname())
@@ -174,21 +212,24 @@ def dns_fallback(datagrams, stream):
 
 def run(exe, name, cwd, source=None):
     script, *params = [source] if source else CASES[name]
-    args = [str(exe), str(HERE / script), *params]
+    args = [str(exe), *NETWORK_ARGUMENTS.get(name, ()), str(HERE / script), *params]
     record = {"argv": args, "side_effects": []}
+    env = {**ENV, "NODE_TEST_DIR": cwd}
+    if name == "network-environment":
+        env["NODE_OPTIONS"] = record["NODE_OPTIONS"] = NETWORK_ENV
     first_line = b""
     with ExitStack() as stack:
-        if name == "dns-tcp":
+        if name in ("dns-tcp", "dns-tcp-v6"):
             try:
-                datagrams, listener = dns_sockets(stack)
+                datagrams, listener = dns_sockets(stack, name == "dns-tcp-v6")
             except OSError as exc:
                 return dict(record, exit=None, stdout="", stderr="", blocked=str(exc))
             args.append(str(listener.getsockname()[1]))
         process = stack.enter_context(subprocess.Popen(
-            args, env={**ENV, "NODE_TEST_DIR": cwd}, cwd=cwd, stdin=subprocess.DEVNULL,
+            args, env=env, cwd=cwd, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0))
         try:
-            if name == "dns-tcp":
+            if name in ("dns-tcp", "dns-tcp-v6"):
                 record["side_effects"] = dns_fallback(datagrams, listener)
             if name == "external":
                 with selectors.DefaultSelector() as sel:
@@ -201,7 +242,9 @@ def run(exe, name, cwd, source=None):
                     record["side_effects"] = external_peers(int(match[1]))
                 else:
                     record["driver_error"] = "no dynamic loopback port"
-            out, err = process.communicate(timeout=8)
+            # Keep the original pre-connect end() cases observable through
+            # a longer timeout, separately from ending on 'connect'.
+            out, err = process.communicate(timeout=20 if name in ("family-v4", "family-v6") else 8)
         except (subprocess.TimeoutExpired, TimeoutError, EOFError, OSError, ValueError) as exc:
             record["driver_error"] = str(exc)
             record["timeout"] = isinstance(exc, (subprocess.TimeoutExpired, TimeoutError))
@@ -223,8 +266,10 @@ def comparable(record):
 def classify(baseline, native):
     if baseline.get("blocked") or native.get("blocked"):
         return "BLOCKED"
-    if baseline.get("timeout") or native.get("timeout"):
+    if native.get("timeout"):
         return "TIMEOUT"
+    if baseline.get("timeout"):
+        return "REFERENCE_TIMEOUT"
     if baseline["exit"] < 0 or native["exit"] < 0:
         return "CRASH"
     if baseline["exit"] != 0 or baseline.get("driver_error"):

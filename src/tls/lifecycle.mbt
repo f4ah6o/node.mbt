@@ -166,6 +166,21 @@ fn select_trust(
 }
 
 ///|
+/// The public signature list preserves OpenSSL's order and duplicate names.
+/// Some distinct wire identifiers use the same algorithm and digest names.
+fn signature_name(sign : String, digest : String) -> String {
+  let name = match sign {
+    "rsaEncryption" => "RSA"
+    "RSASSA-PSS" => "RSA-PSS"
+    "id-ecPublicKey" => "ECDSA"
+    "ED25519" => "Ed25519"
+    "ED448" => "Ed448"
+    _ => sign
+  }
+  name + "+" + digest
+}
+
+///|
 extern "js" fn expose(
   session : (Bool, Bool) -> Session,
   step : (Session, String) -> Bool,
@@ -177,15 +192,16 @@ extern "js" fn expose(
   account : (Session, Bool, Int32) -> Double,
   fragment : (Int32) -> Bool,
   trust : (Bool, Int32, Int32, Bool) -> String,
+  signature : (String, String) -> String,
 ) -> Unit =
-  #| (session, step, ready, version, protocols, matches, identity, account, fragment, trust) => {
-  #|   globalThis.__nodeMbt.tls = { session, step, ready, version, protocols, matches, identity, account, fragment, trust }
+  #| (session, step, ready, version, protocols, matches, identity, account, fragment, trust, signature) => {
+  #|   globalThis.__nodeMbt.tls = { session, step, ready, version, protocols, matches, identity, account, fragment, trust, signature }
   #| }
 
 ///|
 pub fn install() -> Unit {
   expose(
     create, advance, negotiate, version, valid_protocols, match_context, peer_name,
-    application_bytes, fragment_size, select_trust,
+    application_bytes, fragment_size, select_trust, signature_name,
   )
 }

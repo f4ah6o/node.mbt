@@ -1,5 +1,6 @@
 'use strict';
 const https = require('node:https');
+const tls = require('node:tls');
 const fs = require('node:fs');
 async function run(agent, port) {
   const ca = fs.readFileSync('ca.pem');
@@ -42,6 +43,16 @@ async function run(agent, port) {
     }
     if (!failed) throw new Error('TLS connection incorrectly reused');
   }
+  const names = [];
+  const checkServerIdentity = (name, cert) => {
+    names.push(name);
+    return tls.checkServerIdentity(name, cert);
+  };
+  for (const path of ['/checked/1', '/checked/2']) await request(path, null, { checkServerIdentity });
+  if (names.length !== 2 || names.some(name => name !== 'localhost')) {
+    throw new Error('missing per-request identity check');
+  }
+  records.push(['identity', names]);
   await request('/stop');
   agent.destroy();
   console.log(JSON.stringify(records));

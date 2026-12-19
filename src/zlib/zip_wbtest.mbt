@@ -84,3 +84,32 @@ test "streaming ZIP member reserves local sizes and supplies a descriptor" {
   assert_eq(zip_descriptor_size(descriptor, -1, 99, 200, true), -1)
   assert_eq(zip_descriptor_size(b"", 0, 0, 0, false), -1)
 }
+
+///|
+test "wide directory counts round-trip with a prefix and a regular comment" {
+  for count in [65534, 65535, 65536] {
+    let extra = if count < 65535 { 0 } else { 76 }
+    let size = count * 47
+    let start = count * 31
+    let end = zip_end(count, size, start, b"comment")
+    assert_eq(end.length(), extra + 29)
+    let found = []
+    let capture = (n, at, width, prefix, comment) => {
+      found.push((n, at, width, prefix, comment))
+    }
+    let total = 9 + start + size + end.length()
+    assert_eq(zip_find_end(end, total, capture), "")
+    assert_eq(found, [(count, start + 9, size, 9, 22 + extra)])
+  }
+}
+
+///|
+test "wide member fields consume values only for header sentinels" {
+  let extra = b"\x01\x00\x10\x00\x0a\x00\x00\x00\x00\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00"
+  let pair = zip_expand_fields(extra, 0, extra.length(), -1, -1, 12, 0)
+  assert_eq(pair, (10, 8, 12, 0))
+  let narrow = zip_expand_fields(extra, 0, extra.length(), 12, -1, -1, 0)
+  assert_eq(narrow, (12, 10, 8, 0))
+  let short = zip_expand_fields(extra, 0, extra.length() - 1, -1, -1, 0, 0)
+  assert_eq(short, (-1, -1, -1, -1))
+}

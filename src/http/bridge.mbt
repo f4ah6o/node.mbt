@@ -35,6 +35,28 @@ fn outgoing(
 }
 
 ///|
+/// A corked HTTP/1.1 message emits one chunk for the entire batch. Its
+/// prefix, trailing CRLF and unsent headers count towards backpressure.
+/// Use the byte count, even when a JS socket measures strings in code units.
+fn pending_chunk_size(length : Double, headers : Int32) -> Double {
+  if length <= 0 {
+    return 0
+  }
+  let mut total = length + headers.to_double() + 5
+  let mut units = length
+  while units >= 16 {
+    units = units / 16
+    total = total + 1
+  }
+  total
+}
+
+///|
+fn chunk_prefix(length : Double) -> String {
+  length.to_uint64().to_string(radix=16) + "\r\n"
+}
+
+///|
 extern "js" fn register(
   make : (String, Int32, Int32, Bool) -> Parser,
   release : (Parser) -> Unit,
@@ -55,11 +77,13 @@ extern "js" fn register(
   pair_limit : (Parser, Int32) -> Unit,
   methods_json : String,
   frame : (Bool, String, Int32, Bool, Bool, String, Bool, Bool, Bool, Bool) -> String,
+  pending_chunk_size : (Double, Int32) -> Double,
+  chunk_prefix : (Double) -> String,
 ) -> Unit =
-  #| (make, release, resize, capacity, advance, event, payload, bodyStart, idle, token, value, link, hasToken, fieldJoin, asciiMatch, skipBody, pairLimit, methods, frame) => {
+  #| (make, release, resize, capacity, advance, event, payload, bodyStart, idle, token, value, link, hasToken, fieldJoin, asciiMatch, skipBody, pairLimit, methods, frame, pendingChunkSize, chunkPrefix) => {
   #|   globalThis.__nodeMbt.httpCodec = {
   #|     make, release, resize, capacity, advance, event, payload, bodyStart, idle, token, value, link, frame,
-  #|     hasToken, fieldJoin, asciiMatch, skipBody, pairLimit, methods: JSON.parse(methods)
+  #|     hasToken, fieldJoin, asciiMatch, skipBody, pairLimit, methods: JSON.parse(methods), pendingChunkSize, chunkPrefix
   #|   };
   #| }
 
@@ -86,10 +110,12 @@ pub fn install() -> Unit {
     Parser::set_pair_limit,
     Json(methods).stringify(),
     outgoing,
+    pending_chunk_size,
+    chunk_prefix,
   )
   install_policy(
     dispatch_request, body_by_default, connection_header, fetch_value, websocket_mask,
     release_action, idle_timeout, request_expired, valid_target, authority_host,
-    client_close,
+    client_authority, client_host, client_close,
   )
 }

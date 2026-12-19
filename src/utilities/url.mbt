@@ -376,6 +376,62 @@ fn host_fields(host : String, scheme : String) -> FixedArray[String] {
 }
 
 ///|
+/// Component offsets in the serialized URL, including delimiters for an
+/// empty query or fragment. The JS-facing URLContext uses UINT32_MAX for an
+/// absent component. Its host_start points to '@' before the host, if any.
+fn url_positions(
+  protocol : String,
+  slashes : String,
+  username : String,
+  password : String,
+  hostname : String,
+  port : String,
+  path : String,
+  query : String,
+  fragment : String,
+) -> FixedArray[Int32] {
+  let scheme = match protocol {
+    "http:" => 0
+    "https:" => 2
+    "ws:" => 3
+    "ftp:" => 4
+    "wss:" => 5
+    "file:" => 6
+    _ => 1
+  }
+  let user = protocol.length() + slashes.length() + username.length()
+  let start = if password.is_empty() {
+    user
+  } else {
+    user + 1 + password.length()
+  }
+  let auth = if username.is_empty() && password.is_empty() { 0 } else { 1 }
+  let end = start + auth + hostname.length()
+  let colon = if port.is_empty() { 0 } else { 1 + port.length() }
+  let prefix = if slashes.is_empty() && path.has_prefix("//") { 2 } else { 0 }
+  let pathname = end + colon + prefix
+  let search = pathname + path.length()
+  [
+    protocol.length(),
+    user,
+    start,
+    end,
+    pathname,
+    if query.is_empty() {
+      -1
+    } else {
+      search
+    },
+    if fragment.is_empty() {
+      -1
+    } else {
+      search + query.length()
+    },
+    scheme,
+  ]
+}
+
+///|
 extern "js" fn bind_urls(
   parse : (String, String, Bool) -> FixedArray[String],
   host : (String, String) -> FixedArray[String],
@@ -383,15 +439,27 @@ extern "js" fn bind_urls(
   domain : (String, Bool) -> String,
   port : (String) -> String,
   special : (String) -> Bool,
+  positions : (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+  ) -> FixedArray[Int32],
 ) -> Unit =
-  #| (parseURL, parseHost, urlPath, urlDomain, defaultPort, special) => {
+  #| (parseURL, parseHost, urlPath, urlDomain, defaultPort, special, urlPositions) => {
   #|   Object.assign(globalThis.__nodeMbt.utilsCore,
-  #|     { parseURL, parseHost, urlPath, urlDomain, defaultPort, special });
+  #|     { parseURL, parseHost, urlPath, urlDomain, defaultPort, special, urlPositions });
   #| }
 
 ///|
 fn install_urls() -> Unit {
   bind_urls(
     parse_url_fields, host_fields, url_path, url_domain, scheme_port, is_special,
+    url_positions,
   )
 }

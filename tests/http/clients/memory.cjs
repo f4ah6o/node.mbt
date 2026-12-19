@@ -6,6 +6,9 @@ const sockets = [];
 require('./client.cjs')(8443, () => {
   const [a, b] = pair();
   sockets.push(a, b);
+  // Duplex.final() models a graceful half-close. A client that aborts
+  // instead must also release its server-side request and transport.
+  b.once('close', () => a.destroy());
   server.emit('connection', a);
   return b;
 }).then(() => console.log('APPLICATION_DONE'), err => {

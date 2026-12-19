@@ -37,7 +37,7 @@ extern "js" fn expose(
     (String) -> Unit,
     (String) -> Unit,
     (String) -> Unit,
-  ) -> Unit,
+  ) -> Int32,
 ) -> Unit =
   #| (open, changeRef, hasRef, start, listening, release, receive, request, acknowledge, flags) => {
   #|   globalThis.__nodeMbt.workerCore = {

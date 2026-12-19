@@ -16,13 +16,108 @@ def adapt(before, after):
     source = source.replace(before, after)
 
 
-# Keep identifier spelling in ReferenceError consistent across engines.
-adapt('''JS_ThrowReferenceError(ctx, "'%s' is not defined",''',
-      '''JS_ThrowReferenceError(ctx, "%s is not defined",''')
+# Keep the syntax diagnostic attached to the real parser failure, including
+# the original line and column when a worker compiles its input as a module.
+adapt('"missing initializer for const variable"', '"Missing initializer in const declaration"')
+adapt("""    default:
+        return js_parse_error(s, "unexpected token in expression: '%.*s'",\n""",
+      """    case '@':
+        return js_parse_error(s, "Invalid or unexpected token");
+    default:
+        return js_parse_error(s, "unexpected token in expression: '%.*s'",\n""")
+
+# A private name is an operand too. Treating division following it as a
+# regexp in the parenthesis lookahead leaves an unrelated pending SyntaxError.
+adapt("    case TOK_IDENT:\n        return FALSE;\n    default:\n        return TRUE;\n    }\n}\n\n#define SKIP_HAS_SEMI",
+      "    case TOK_IDENT:\n    case TOK_PRIVATE_NAME:\n        return FALSE;\n    default:\n        return TRUE;\n    }\n}\n\n#define SKIP_HAS_SEMI")
+
+# The automatic heap threshold and explicit requests both enter JS_RunGC.
+# Keep the observer per runtime, so a worker never reports on another loop.
+# The collector used by runtime teardown stays outside the observed path.
+adapt("struct JSRuntime {\n    JSMallocContext malloc_ctx;", """
+struct JSRuntime {
+    JSMallocContext malloc_ctx;
+    void *nm_gc_monitor;""")
+adapt("""void JS_RunGC(JSRuntime *rt)
+{
+    JS_RunGCInternal(rt, TRUE);
+}""", """
+void *nm_qjs_gc_observer(JSRuntime *rt) { return rt->nm_gc_monitor; }
+void nm_qjs_set_gc_observer(JSRuntime *rt, void *monitor) { rt->nm_gc_monitor = monitor; }
+void JS_RunGC(JSRuntime *rt)
+{
+    extern uint64_t nm_gc_now(void);
+    extern void nm_gc_complete(void *, uint64_t);
+    void *monitor = rt->nm_gc_monitor;
+    uint64_t start = monitor ? nm_gc_now() : 0;
+    JS_RunGCInternal(rt, TRUE);
+    if (monitor) nm_gc_complete(monitor, start);
+}""")
+
+# Recognize actual ES module frames. A .mjs-looking script name supplied
+# by vm is not by itself an ES module.
+adapt('''static JSValue JS_ThrowReferenceErrorNotDefined(JSContext *ctx, JSAtom name)
+{
+    char buf[ATOM_GET_STR_BUF_SIZE];
+    return JS_ThrowReferenceError(ctx, "'%s' is not defined",
+                                  JS_AtomGetStr(ctx, buf, sizeof(buf), name));
+}''','''static JSModuleDef *js_find_loaded_module(JSContext *ctx, JSAtom name);
+static JSValue JS_ThrowReferenceErrorNotDefined(JSContext *ctx, JSAtom name)
+{
+    char buf[ATOM_GET_STR_BUF_SIZE];
+    const char *identifier = JS_AtomGetStr(ctx, buf, sizeof(buf), name);
+    if (!strcmp(identifier, "require") || !strcmp(identifier, "exports") ||
+        !strcmp(identifier, "module") || !strcmp(identifier, "__filename") ||
+        !strcmp(identifier, "__dirname")) {
+        JSAtom file = JS_GetScriptOrModuleName(ctx, 0);
+        BOOL esm = file != JS_ATOM_NULL && js_find_loaded_module(ctx, file);
+        JS_FreeAtom(ctx, file);
+        if (esm)
+            return JS_ThrowReferenceError(ctx, "%s is not defined in ES module scope%s",
+                                          identifier,
+                                          !strcmp(identifier, "require") ? ", you can use import instead" : "");
+    }
+    return JS_ThrowReferenceError(ctx, "%s is not defined", identifier);
+}''')
+
+adapt('''JS_ThrowSyntaxError(ctx, "Could not find export '%s' in module '%s'",
+                            JS_AtomGetStr(ctx, buf1, sizeof(buf1), export_name),
+                            JS_AtomGetStr(ctx, buf2, sizeof(buf2), m->module_name));''',
+      '''JS_ThrowSyntaxError(ctx, "The requested module '%s' does not provide an export named '%s'",
+                            JS_AtomGetStr(ctx, buf2, sizeof(buf2), m->module_name),
+                            JS_AtomGetStr(ctx, buf1, sizeof(buf1), export_name));''')
 
 # Expose stack depth failures as the standard JS exception used by V8.
 adapt('    return JS_ThrowInternalError(ctx, "stack overflow");',
       '    return JS_ThrowRangeError(ctx, "Maximum call stack size exceeded");')
+
+# Expose the dynamic import promise to the loader once per import() call.
+# The queued job retains the original resolvers. It may settle a chained
+# promise returned by tracing, without changing how modules are evaluated.
+adapt("    JS_EnqueueJob(ctx, js_dynamic_import_job, 5, args);", """
+    JS_EnqueueJob(ctx, js_dynamic_import_job, 5, args);
+    extern JSValue nm_trace_dynamic_import(JSContext *, JSValueConst, JSValueConst, JSValueConst);
+    ret = nm_trace_dynamic_import(ctx, promise, specifier_str, basename_val);
+    JS_FreeValue(ctx, promise);
+    promise = ret;""")
+
+# The legacy normalize callback omits attributes. Keep them on the JS
+# runtime only for the synchronous callback, restoring an outer resolution
+# when a hook itself requests another module.
+adapt("    JSModuleNormalizeFunc *module_normalize_func;",
+      "    JSValue nm_import_attributes;\n    JSModuleNormalizeFunc *module_normalize_func;")
+adapt("""        cname = rt->module_normalize_func(ctx, base_cname, cname1,
+                                          rt->module_loader_opaque);""", """
+        JSValue previous = rt->nm_import_attributes;
+        rt->nm_import_attributes = attributes;
+        cname = rt->module_normalize_func(ctx, base_cname, cname1,
+                                          rt->module_loader_opaque);
+        rt->nm_import_attributes = previous;""")
+adapt("static JSModuleDef *js_host_resolve_imported_module(JSContext *ctx,", """
+JSValueConst nm_qjs_import_attributes(JSContext *ctx) {
+    return ctx->rt->nm_import_attributes;
+}
+static JSModuleDef *js_host_resolve_imported_module(JSContext *ctx,""")
 
 # The engine's module map is keyed solely by name. The host must also
 # validate a new import's type when it hits a previously loaded module.

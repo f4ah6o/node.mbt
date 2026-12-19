@@ -4,6 +4,7 @@ priv struct Resolution {
   names : Map[String, Int32]
   servers : Int32
   mut index : Int32
+  mut round : Int32
   mut remaining : Int32
   mut done_ : Bool
 }
@@ -11,6 +12,38 @@ priv struct Resolution {
 ///|
 fn domain_key(host : String) -> String {
   host.trim_end(chars=".").to_lower().to_owned()
+}
+
+///|
+/// A complete IP literal takes precedence over a trailing port. Brackets
+/// remove the ambiguity for IPv6. Leave port range errors to the adapter
+/// so that it can report the supplied value without integer truncation.
+fn resolver_endpoint(input : String) -> FixedArray[String] {
+  if ip_version(input) != 0 {
+    return [input, ""]
+  }
+  let (address, port) = match input.strip_prefix("[") {
+    Some(rest) => {
+      guard rest.split_once("]") is Some((address, suffix)) else { return [] }
+      let port = match suffix.strip_prefix(":") {
+        Some(value) if value.all(c => c.is_ascii_digit()) => value.to_owned()
+        _ => ""
+      }
+      (address.to_owned(), port)
+    }
+    None => {
+      guard input.rev_split_once(":") is Some((address, port)) &&
+        !port.is_empty() &&
+        port.all(c => c.is_ascii_digit()) else {
+        return []
+      }
+      (address.to_owned(), port.to_owned())
+    }
+  }
+  if ip_version(address) == 0 {
+    return []
+  }
+  [address, port]
 }
 
 ///|
@@ -22,7 +55,15 @@ fn resolution(
 ) -> Resolution {
   let names : Map[String, Int32] = Map([])
   names[domain_key(host)] = 2147483647
-  { names, question, servers, index: 0, remaining: tries, done_: false, }
+  {
+    names,
+    question,
+    servers,
+    index: 0,
+    round: -1,
+    remaining: tries,
+    done_: false,
+  }
 }
 
 ///|
@@ -33,12 +74,46 @@ fn next_server(q : Resolution) -> Int32 {
     return -1
   }
   let i = q.index
+  if i == 0 {
+    q.round += 1
+  }
   q.index += 1
   if q.index >= q.servers {
     q.index = 0
     q.remaining -= 1
   }
   i
+}
+
+///|
+/// All name servers in a round receive the same retry budget. Later
+/// rounds double the budget, then apply bounded jitter. Saturate before
+/// multiplying to keep retry delays representable by the host timer.
+fn retry_delay(
+  q : Resolution,
+  initial : Int32,
+  maximum : Int32,
+  jitter : Double,
+) -> Int32 {
+  let cap = if maximum > 0 { maximum } else { 2147483647 }
+  let base = if initial < cap { initial } else { cap }
+  if q.round <= 0 {
+    return base
+  }
+  let mut limit = base
+  for _ in 0..<q.round {
+    if limit > cap / 2 {
+      limit = cap
+      break
+    }
+    limit *= 2
+  }
+  let delay = limit - (limit.to_double() * jitter * 0.5).to_int()
+  if delay > base {
+    delay
+  } else {
+    base
+  }
 }
 
 ///|
@@ -141,8 +216,10 @@ fn retry_resolution(code : String) -> Bool {
 
 ///|
 extern "js" fn publish_dns(
+  endpoint : (String) -> FixedArray[String],
   create : (String, Int32, Int32, Int32) -> Resolution,
   next : (Resolution) -> Int32,
+  delay : (Resolution, Int32, Int32, Double) -> Int32,
   finish : (Resolution) -> Bool,
   alias_name : (Resolution, String, String, Int32) -> Bool,
   ttl : (Resolution, String, Int32) -> Int32,
@@ -152,14 +229,14 @@ extern "js" fn publish_dns(
   error : (Int32) -> String,
   retry : (String) -> Bool,
 ) -> Unit =
-  #| (create, next, finish, alias, ttl, priority, accept, reverse, error, retry) => {
-  #|   globalThis.__nodeMbt.net.dns = { create, next, finish, alias, ttl, priority, accept, reverse, error, retry }
+  #| (endpoint, create, next, delay, finish, alias, ttl, priority, accept, reverse, error, retry) => {
+  #|   globalThis.__nodeMbt.net.dns = { endpoint, create, next, delay, finish, alias, ttl, priority, accept, reverse, error, retry }
   #| }
 
 ///|
 fn install_dns() -> Unit {
   publish_dns(
-    resolution, next_server, finish_query, add_alias, address_ttl, answer_priority,
-    accepts, reverse_name, response_error, retry_resolution,
+    resolver_endpoint, resolution, next_server, retry_delay, finish_query, add_alias,
+    address_ttl, answer_priority, accepts, reverse_name, response_error, retry_resolution,
   )
 }

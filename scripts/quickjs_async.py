@@ -78,6 +78,7 @@ def adapt_async(source: str) -> str:
             "nm_enqueue_job(ctx, promise_reaction_job, 5, args, FALSE, rd->nm_async_frame);", 2)
 
     add_promise_hooks(replace)
+    add_async_iterator_close(replace)
     return source + """
 void nm_qjs_async_observer(JSContext *ctx, JSValueConst observer, int enabled)
 {
@@ -99,6 +100,16 @@ JSValue nm_qjs_async_frame(JSContext *ctx, JSValueConst frame, int replace)
 
 
 def add_promise_hooks(replace):
+    # Async functions called from a different realm create their outer
+    # promise in the function realm. This also keeps domain metadata out of
+    # vm.Context promises even when the caller lives in the main context.
+    marker = "    promise = JS_NewPromiseCapability(ctx, s->resolving_funcs);"
+    replace(marker, """    JSContext *realm = JS_GetFunctionRealm(ctx, func_obj);
+    if (!realm) {
+        async_func_free(ctx->rt, s);
+        return JS_EXCEPTION;
+    }
+    promise = JS_NewPromiseCapability(realm, s->resolving_funcs);""")
     # Initialization must precede executor invocation. Pass the parent only
     # to the private capability executor of .then(), so a subclass constructor
     # creating additional promises cannot accidentally inherit that parent.
@@ -283,3 +294,159 @@ static JSValue nm_promise_event(JSContext *ctx, int event,
 }
 
 """
+
+
+def add_async_iterator_close(replace):
+    """Compile AsyncIteratorClose in the VM so break, return and throw can await.
+
+    The regular QuickJS iterator-close opcode is synchronous. Put an ordinary
+    catch record around binding and body evaluation only. next() errors and
+    normal exhaustion do not invoke return(). The stack verifier can then
+    use its existing catch/leave rules even across labelled jumps.
+    """
+    replace("    uint8_t has_iterator : 1;", """    uint8_t has_iterator : 1;
+    uint8_t nm_async_iterator : 1;""")
+    replace("    be->has_iterator = FALSE;", """    be->has_iterator = FALSE;
+    be->nm_async_iterator = FALSE;""")
+    marker = "static __exception int emit_break(JSParseState *s, JSAtom name, int is_cont)\n{"
+    replace(marker, """/* Pop one iterator. GetMethod(return) may be absent. */
+static void nm_await_iterator_return(JSParseState *s)
+{
+    int absent, done;
+    emit_op(s, OP_get_field2);
+    emit_atom(s, JS_ATOM_return);
+    emit_op(s, OP_dup);
+    emit_op(s, OP_is_undefined_or_null);
+    absent = emit_goto(s, OP_if_true, -1);
+    emit_op(s, OP_call_method);
+    emit_u16(s, 0);
+    emit_op(s, OP_await);
+    emit_op(s, OP_iterator_check_object);
+    done = emit_goto(s, OP_goto, -1);
+    emit_label(s, absent);
+    emit_op(s, OP_drop);
+    emit_label(s, done);
+    emit_op(s, OP_drop);
+}
+
+static void nm_close_async_loop(JSParseState *s)
+{
+    emit_op(s, OP_drop); /* body catch */
+    emit_op(s, OP_drop); /* next */
+    nm_await_iterator_return(s);
+}
+
+""" + marker)
+    replace("""        if (top->has_iterator) {
+            emit_op(s, OP_iterator_close);
+            i += 3;""", """        if (top->has_iterator) {
+            if (top->nm_async_iterator)
+                nm_close_async_loop(s);
+            else
+                emit_op(s, OP_iterator_close);
+            i += 3;""")
+    replace("""            if (top->has_iterator) {
+                if (s->cur_func->func_kind == JS_FUNC_ASYNC_GENERATOR) {
+                    int label_next, label_next2;
+                    emit_op(s, OP_nip); /* next */
+                    emit_op(s, OP_swap);
+                    emit_op(s, OP_get_field2);
+                    emit_atom(s, JS_ATOM_return);
+                    /* stack: iter_obj return_func */
+                    emit_op(s, OP_dup);
+                    emit_op(s, OP_is_undefined_or_null);
+                    label_next = emit_goto(s, OP_if_true, -1);
+                    emit_op(s, OP_call_method);
+                    emit_u16(s, 0);
+                    emit_op(s, OP_iterator_check_object);
+                    emit_op(s, OP_await);
+                    label_next2 = emit_goto(s, OP_goto, -1);
+                    emit_label(s, label_next);
+                    emit_op(s, OP_drop);
+                    emit_label(s, label_next2);
+                    emit_op(s, OP_drop);
+                } else {""", """            if (top->has_iterator) {
+                if (top->nm_async_iterator) {
+                    emit_op(s, OP_nip); /* next */
+                    emit_op(s, OP_swap);
+                    nm_await_iterator_return(s);
+                } else {""")
+    replace("    int label_next, label_expr, label_cont, label_body, label_break;",
+            """    int label_next, label_expr, label_cont, label_body, label_break;
+    int nm_enter = -1, nm_error = -1, nm_slot = -1;""")
+    replace("""        if (is_async)
+            emit_op(s, OP_for_await_of_start);
+        else""", """        if (is_async) {
+            break_entry.nm_async_iterator = TRUE;
+            nm_enter = new_label(s);
+            nm_error = new_label(s);
+            nm_slot = add_var(s->ctx, fd, JS_ATOM__ret_);
+            if (nm_slot < 0)
+                return -1;
+            emit_op(s, OP_for_await_of_start);
+            emit_op(s, OP_drop); /* replace the synchronous sentinel */
+        } else""")
+    replace("""        /* on stack: enum_obj */
+    }
+    emit_goto(s, OP_goto, label_cont);""", """        /* on stack: enum_obj */
+    }
+    emit_goto(s, OP_goto, is_async ? nm_enter : label_cont);""")
+    replace("""    emit_label(s, label_cont);
+    if (is_for_of) {
+        if (is_async) {
+            /* stack: iter_obj next catch_offset */""", """    emit_label(s, label_cont);
+    if (is_for_of) {
+        if (is_async) {
+            emit_op(s, OP_drop); /* completed the previous body */
+            emit_label(s, nm_enter);
+            emit_op(s, OP_undefined); /* space for the iterator sentinel */
+            /* stack: iter_obj next catch_offset */""")
+    replace("""    /* on stack: enum_rec / enum_obj value bool */
+    emit_goto(s, OP_if_false, label_next);""", """    /* on stack: enum_rec / enum_obj value bool */
+    if (is_async) {
+        int exhausted = emit_goto(s, OP_if_true, -1);
+        int ignored = new_label(s), done = new_label(s);
+        /* Keep the catch exactly below the value being bound. */
+        emit_op(s, OP_nip); /* remove temporary iterator sentinel */
+        emit_op(s, OP_put_loc);
+        emit_u16(s, nm_slot);
+        emit_goto(s, OP_catch, nm_error);
+        emit_op(s, OP_get_loc);
+        emit_u16(s, nm_slot);
+        emit_op(s, OP_undefined);
+        emit_op(s, OP_put_loc);
+        emit_u16(s, nm_slot);
+        emit_goto(s, OP_goto, label_next);
+
+        emit_label(s, exhausted);
+        emit_op(s, OP_drop); /* value */
+        emit_op(s, OP_drop); /* sentinel */
+        emit_op(s, OP_drop); /* next */
+        emit_op(s, OP_drop); /* iterator */
+        emit_goto(s, OP_goto, done);
+
+        emit_label(s, label_break);
+        nm_close_async_loop(s);
+        emit_goto(s, OP_goto, done);
+
+        emit_label(s, nm_error); /* iterator, next, original error */
+        emit_op(s, OP_nip);
+        emit_op(s, OP_swap);
+        emit_goto(s, OP_catch, ignored);
+        emit_op(s, OP_dup1);
+        emit_op(s, OP_swap);
+        nm_await_iterator_return(s);
+        emit_op(s, OP_drop); /* cleanup catch */
+        emit_op(s, OP_drop); /* iterator */
+        emit_op(s, OP_throw);
+        emit_label(s, ignored);
+        emit_op(s, OP_drop); /* cleanup error */
+        emit_op(s, OP_drop); /* iterator */
+        emit_op(s, OP_throw);
+
+        emit_label(s, done);
+        pop_break_entry(s->cur_func);
+        pop_scope(s);
+        return 0;
+    }
+    emit_goto(s, OP_if_false, label_next);""")

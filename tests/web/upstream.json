@@ -48,6 +48,12 @@
     "parallel/test-perf-hooks-timerify-histogram-async.mjs": "1fecd865e536ceaa3c1683033bafd893f1a91768120caf98c067058fcde5e884",
     "common/tmpdir.js": "b59ceadb44175081bc39f264a2190e07240136483e126337aed5782a4e044ef8",
     "parallel/test-quotaexceedederror.js": "0c58854d6642e9297898ea86f55b15cd7558ff089569c30f1f92d09978ac6d71",
-    "parallel/test-webstorage.js": "005ea42ca8a06dc754ad705eaaefa35a3745c33d7b84152824340d06913880c4"
+    "parallel/test-webstorage.js": "005ea42ca8a06dc754ad705eaaefa35a3745c33d7b84152824340d06913880c4",
+    "parallel/test-eventsource.js": "e107bba4754cce560bd720fbc58971f583a2bf5b17f40ee0c2bdf2c1641611fd",
+    "parallel/test-eventsource-disabled.js": "525c6a924f170de182369dd8e825ca77ce5ebc65b305252e871384a645314386",
+    "parallel/test-websocket-disabled.js": "ef1fbbdc699aa4be697e40b390a93102003a45eec6d6d41326c3a093f1f8c78a",
+    "parallel/test-performance-gc.js": "be44737018af985c16af361d111923409059a9fd5d45c8f6e4dff96011fd7a4e",
+    "parallel/test-perf-gc-crash.js": "d15e37340737b32585b6a22cd908c58b6532ce427f1a8d6442dec3a2fe79c253",
+    "parallel/test-performanceobserver-gc.js": "48ef983d334df1e4d88c9145581f4df5fcffdd9f9d29e92547e35aa90956ae0c"
   }
 }

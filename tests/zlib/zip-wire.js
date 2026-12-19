@@ -39,6 +39,8 @@ async function main() {
   if (process.argv[2] === 'exchange') {
     await read('plain.zip');
     await read('descriptor.zip');
+    await read('wide-local.zip');
+    await read('wide-stream.zip');
     const entries = [];
     const streams = [];
     for (const [key, value] of payloads) {

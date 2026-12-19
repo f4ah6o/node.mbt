@@ -20,7 +20,12 @@ for (const check of [
 }
 const keys = ['NGHTTP2_NO_ERROR', 'NGHTTP2_CANCEL', 'HTTP2_HEADER_AUTHORITY',
   'HTTP2_HEADER_CONTENT_TYPE', 'HTTP2_METHOD_GET', 'HTTP_STATUS_OK', 'HTTP_STATUS_TEAPOT'];
+const entries = Object.getOwnPropertyNames(h2.constants).sort().map(key => {
+  const d = Object.getOwnPropertyDescriptor(h2.constants, key);
+  return [key, d.value, d.enumerable, d.configurable, d.writable];
+});
 console.log(JSON.stringify({
   defaults, wire: packed.toString('hex'), unpacked, errors, keys: keys.map(key => h2.constants[key]),
+  constants: [Object.getPrototypeOf(h2.constants) === Object.prototype, Object.isExtensible(h2.constants), entries],
   max: h2.getPackedSettings({ maxConcurrentStreams: 4294967295 }).toString('hex'),
 }));

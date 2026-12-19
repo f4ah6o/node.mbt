@@ -180,6 +180,7 @@ fn Parser::finish_headers(self : Parser) -> Unit raise ParseFailure {
     "status": Json(h.status),
     "reason": Json(h.reason),
     "fields": h.fields.view(self.join),
+    "bodyHeaders": Json(h.content_length is Some(_) || !h.encodings.is_empty()),
     "keepAlive": Json(keep),
     "upgrade": Json(upgrade),
     "connect": Json(connect),

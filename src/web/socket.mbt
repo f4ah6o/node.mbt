@@ -266,8 +266,9 @@ extern "js" fn bind_socket(
 ///|
 fn install_socket() -> Unit {
   bind_socket(
-    (compression, max_message, max_fragments) =>
-      SocketReader::new(compression~, max_message~, max_fragments~),
+    (compression, max_message, max_fragments) => {
+      SocketReader::new(compression~, max_message~, max_fragments~)
+    },
     SocketReader::feed,
     frame_prefix,
     close_code,

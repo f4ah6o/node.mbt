@@ -427,6 +427,8 @@ static JSValue child_control(JSContext *ctx, JSValueConst self, int argc, JSValu
             }
             rc = send_bytes(s, argv[3], argv[4], transfer);
             if (rc < 0 && transfer) nm_net_sent(transfer);
+        } else if (op == 6 && n == IPC) {
+            return JS_NewFloat64(ctx, (double)uv_stream_get_write_queue_size((uv_stream_t *)&s->pipe));
         } else if (op == 5 && argc >= 4) {
             if (JS_ToBool(ctx, argv[3])) uv_ref((uv_handle_t *)&s->pipe);
             else uv_unref((uv_handle_t *)&s->pipe);

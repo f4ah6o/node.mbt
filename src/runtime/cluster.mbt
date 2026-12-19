@@ -9,7 +9,7 @@ priv struct ClusterState {
 
 ///|
 fn ClusterState::new() -> ClusterState {
-  { next_id: 0, sequence: 0, active: {} }
+  { next_id: 0, sequence: 0, active: {}, }
 }
 
 ///|
@@ -60,7 +60,7 @@ priv struct RoundRobin {
 
 ///|
 fn RoundRobin::new() -> RoundRobin {
-  { queue: @queue.Queue([]), ready: {}, serial: 0 }
+  { queue: @queue.Queue([]), ready: {}, serial: 0, }
 }
 
 ///|

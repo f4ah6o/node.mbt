@@ -44,13 +44,13 @@ def build(work, cc, report):
     return True
 
 
-def execute(script, source, exe):
+def execute(script, source, exe, args=()):
     with TemporaryDirectory(prefix="node-mbt-wasm-") as tmp:
         for wasm in source.glob("*.wasm"):
             shutil.copyfile(wasm, Path(tmp) / wasm.name)
         shutil.copyfile(script, Path(tmp) / script.name)
         flags = ["--expose-gc"] if script.name == "ownership.cjs" else []
-        return run(exe, [*flags, script.name], tmp, timeout=12)
+        return run(exe, [*flags, script.name, *args], tmp, timeout=12)
 
 
 def package(parser, modules, name, script, wasm):
@@ -73,6 +73,7 @@ def main():
     parser.add_argument("--runtime", type=Path, default=ROOT / "dist/node-mbt")
     parser.add_argument("--modules", type=Path, help="tests/apps/node_modules to include sql.js")
     parser.add_argument("--swc", action="store_true", help="also compile TSX using @swc/wasm")
+    parser.add_argument("--known-gaps", action="store_true", help="include currently unsupported instructions")
     parser.add_argument("--cc", default="cc")
     parser.add_argument("--out", type=Path)
     opts = parser.parse_args()
@@ -105,6 +106,16 @@ def main():
                     row[name] = execute(script, work, exe)
                 row["status"] = classify(row["reference"], row["runtime"])
             report["tests"].append(row)
+        if opts.known_gaps:
+            script = HERE / "unsupported.cjs"
+            for operation in ("wait", "notify"):
+                row = dict(name=operation + ".wasm", kind="wasm-atomics",
+                           script_sha256=digest(script), status="NOT_RUN")
+                if success:
+                    for name, exe in binaries.items():
+                        row[name] = execute(script, work, exe, [operation])
+                    row["status"] = classify(row["reference"], row["runtime"])
+                report["tests"].append(row)
     if opts.modules:
         modules = opts.modules.resolve()
         report["sql_js"] = package(parser, modules, "sql.js", "dist/sql-wasm.js", "dist/sql-wasm.wasm")

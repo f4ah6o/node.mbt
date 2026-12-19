@@ -18,6 +18,8 @@ def main():
     parser.add_argument("--node", default=os.getenv("NODE26", "node"))
     parser.add_argument("--runtime", default=HERE.parents[1] / "dist/node-mbt", type=Path)
     parser.add_argument("--modules", default=HERE / "node_modules", type=Path)
+    parser.add_argument("--as-node", action="store_true",
+                        help="probe an Electron-compatible candidate in Node mode")
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     node = shutil.which(args.node)
@@ -33,11 +35,14 @@ def main():
         raw = alias.with_suffix(".json")
         command = [sys.executable, "-B", HERE / "run.py", "--node", Path(node).resolve(),
                    "--runtime", alias, "--modules", args.modules.resolve(), "--out", raw, "protobuf"]
+        if args.as_node:
+            command.insert(-1, "--as-node")
         child = subprocess.run(command, env={**ENV, "TMPDIR": directory})
         if not raw.is_file():
             return child.returncode or 1
         report = json.loads(raw.read_text())
-        report.update(mode="native-program-name", original_runtime=str(runtime),
+        report.update(mode="run-as-node-program-name" if args.as_node else "native-program-name",
+                      original_runtime=str(runtime),
                       original_runtime_sha256=digest, probe_command=list(map(str, command)))
         if report["runtime_sha256"] != digest or sha256(runtime) != digest:
             report["error"] = "runtime changed during this probe"

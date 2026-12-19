@@ -1,6 +1,6 @@
 'use strict';
 
-const { grpc, Exchange, frame, check, metadata, credentials } = require('./contract.cjs');
+const { grpc, Exchange, frame, check, metadata, listen } = require('./contract.cjs');
 const records = [];
 const server = new grpc.Server();
 const secure = process.argv[2] === 'tls';
@@ -55,12 +55,4 @@ const handlers = {
 };
 server.addService(Exchange.service, handlers);
 module.exports = server;
-if (require.main === module) server.bindAsync('127.0.0.1:0', credentials(secure, true), (err, port) => {
-  if (err) {
-    const code = err.message.match(/EPERM|EACCES/)?.[0] || err.code || err.name;
-    console.error('LISTEN_ERROR', code);
-    process.exitCode = 1;
-    return;
-  }
-  console.log('LISTEN', port);
-});
+if (require.main === module) listen(server, secure);

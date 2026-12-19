@@ -158,10 +158,54 @@ fn completion(text : String) -> FixedArray[String] {
 }
 
 ///|
+/// In editor mode a completion inserts just the common prefix. A separator
+/// between independent groups prevents a partial insertion across groups.
+fn editor_prefix(items : FixedArray[String]) -> String {
+  if items.length() == 0 {
+    return ""
+  }
+  let first = items[0]
+  let mut size = first.length()
+  for candidate in items {
+    let mut i = 0
+    while i < size && i < candidate.length() && first[i] == candidate[i] {
+      i += 1
+    }
+    size = i
+    if size == 0 {
+      return ""
+    }
+  }
+  first[:size].to_owned()
+}
+
+///|
+fn editor_indent(line : String) -> String {
+  let mut i = 0
+  while i < line.length() && space(line[i].to_int()) {
+    i += 1
+  }
+  line[:i].to_owned()
+}
+
+///|
 extern "js" fn bind_completion(
   compile : (String) -> FixedArray[String],
+  prefix : (FixedArray[String]) -> String,
+  indent : (String) -> String,
 ) -> Unit =
-  #| compile => { globalThis.__nodeMbt.replCore.completion = compile; }
+  #| (completion, editorPrefix, editorIndent) => {
+  #|   Object.assign(globalThis.__nodeMbt.replCore, { completion, editorPrefix, editorIndent });
+  #| }
+
+///|
+test "editor prefixes stop at a separator and indentation is preserved" {
+  assert_eq(editor_prefix(["Uint8Array", "Uint16Array"]), "Uint")
+  assert_eq(editor_prefix(["TypeError", "", "TypedArray"]), "")
+  assert_eq(editor_prefix(["console.log"]), "console.log")
+  assert_eq(editor_indent("  let n = 0"), "  ")
+  assert_eq(editor_indent("  \t "), "  \t ")
+}
 
 ///|
 test "computed-property completion never emits calls or setters" {

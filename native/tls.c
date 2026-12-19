@@ -631,6 +631,79 @@ static JSValue tls_info(JSContext *ctx, JSValueConst self, int argc, JSValueCons
     return out;
 }
 
+/* Keep the provider's actual order and duplicates. MoonBit gives the
+ * public algorithm aliases their Node.js spellings. */
+static JSValue tls_shared(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 1) return JS_ThrowTypeError(ctx, "TLS session required");
+    Session *s = JS_GetOpaque2(ctx, argv[0], session_class);
+    if (!s) return JS_EXCEPTION;
+    JSValue names = JS_NewArray(ctx);
+    if (JS_IsException(names)) return names;
+    int count = SSL_get_shared_sigalgs(s->ssl, 0, NULL, NULL, NULL, NULL, NULL);
+    for (int i = 0; i < count; i++) {
+        int sign = NID_undef, hash = NID_undef;
+        if (SSL_get_shared_sigalgs(s->ssl, i, &sign, &hash, NULL, NULL, NULL) <= 0) {
+            JS_FreeValue(ctx, names);
+            return JS_Throw(ctx, tls_error(ctx, "ERR_TLS_INVALID_STATE", "No shared algorithm metadata"));
+        }
+        const char *sig = OBJ_nid2sn(sign), *md = OBJ_nid2sn(hash);
+        JSValue pair = JS_NewArray(ctx);
+        if (JS_IsException(pair) ||
+            JS_SetPropertyUint32(ctx, pair, 0, JS_NewString(ctx, sig ? sig : "UNDEF")) < 0 ||
+            JS_SetPropertyUint32(ctx, pair, 1, JS_NewString(ctx, md ? md : "UNDEF")) < 0) {
+            JS_FreeValue(ctx, pair);
+            JS_FreeValue(ctx, names);
+            return JS_EXCEPTION;
+        }
+        if (JS_SetPropertyUint32(ctx, names, (uint32_t)i, pair) < 0) {
+            JS_FreeValue(ctx, names);
+            return JS_EXCEPTION;
+        }
+    }
+    return names;
+}
+
+/* Metadata only. The short-lived OpenSSL reference never escapes this call. */
+static JSValue tls_ephemeral(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 1) return JS_ThrowTypeError(ctx, "TLS session required");
+    Session *s = JS_GetOpaque2(ctx, argv[0], session_class);
+    if (!s) return JS_EXCEPTION;
+    if (SSL_is_server(s->ssl)) return JS_NULL;
+    JSValue info = JS_NewObject(ctx);
+    if (JS_IsException(info) || !SSL_is_init_finished(s->ssl)) return info;
+    EVP_PKEY *peer = NULL;
+    char curve[128];
+    const char *type = NULL, *name = NULL;
+    int bits = 0;
+    if (SSL_get_peer_tmp_key(s->ssl, &peer) == 1 && peer) {
+        if (EVP_PKEY_is_a(peer, "DH")) type = "DH";
+        else if (EVP_PKEY_is_a(peer, "X25519")) name = "X25519";
+        else if (EVP_PKEY_is_a(peer, "X448")) name = "X448";
+        else if (EVP_PKEY_is_a(peer, "EC") &&
+                 EVP_PKEY_get_group_name(peer, curve, sizeof(curve), NULL) == 1) name = curve;
+        if (name) type = "ECDH";
+        if (type) bits = EVP_PKEY_get_bits(peer);
+    }
+    EVP_PKEY_free(peer);
+    if (!type) {
+        int group = SSL_get_negotiated_group(s->ssl);
+        if (group && (name = SSL_group_to_name(s->ssl, group))) type = "TLSGroup";
+    }
+    set_text(ctx, info, "type", type);
+    set_text(ctx, info, "name", name);
+    if (bits > 0) JS_SetPropertyStr(ctx, info, "size", JS_NewInt32(ctx, bits));
+    return info;
+}
+
+static JSValue tls_disable_renegotiation(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 1) return JS_ThrowTypeError(ctx, "TLS session required");
+    Session *s = JS_GetOpaque2(ctx, argv[0], session_class);
+    if (!s) return JS_EXCEPTION;
+    if (!(SSL_set_options(s->ssl, SSL_OP_NO_RENEGOTIATION) & SSL_OP_NO_RENEGOTIATION))
+        return JS_Throw(ctx, tls_error(ctx, "ERR_TLS_INVALID_STATE", "Cannot disable renegotiation"));
+    return JS_UNDEFINED;
+}
+
 static JSValue tls_chain(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     if (argc < 2) return JS_ThrowTypeError(ctx, "Incomplete certificate request");
     Session *s = JS_GetOpaque2(ctx, argv[0], session_class);
@@ -690,6 +763,8 @@ int nm_install_tls(JSContext *ctx, JSValueConst host) {
         {"tlsIdentity", tls_identity, 3}, {"tlsFragment", tls_fragment, 2},
         {"tlsExchange", tls_exchange, 3}, {"tlsClose", tls_close, 1},
         {"tlsInfo", tls_info, 1}, {"tlsChain", tls_chain, 3},
+        {"tlsShared", tls_shared, 1}, {"tlsEphemeral", tls_ephemeral, 1},
+        {"tlsDisableRenegotiation", tls_disable_renegotiation, 1},
         {"tlsCheckName", tls_check_name, 2}, {"tlsCiphers", tls_ciphers, 0}
     };
     for (size_t i = 0; i < sizeof(methods) / sizeof(*methods); i++)

@@ -2,7 +2,9 @@
 // resolver below receives queries. Addresses inside RDATA are never dialled.
 const dns = require('node:dns')
 const { Resolver } = require('node:dns/promises')
-const udp = require('node:dgram').createSocket('udp4')
+const ipv6 = process.argv[2] === 'ipv6'
+const loopback = ipv6 ? '::1' : '127.0.0.1'
+const udp = require('node:dgram').createSocket(ipv6 ? 'udp6' : 'udp4')
 const bytes = values => Buffer.from(values)
 const join = (...values) => Buffer.concat(values)
 function word(n) {
@@ -37,6 +39,7 @@ function record(type, who = owner, ttl = 45, body = values.get(type)) {
   return join(who, word(type), word(1), number(ttl), word(body.length), body)
 }
 let answered = 0
+const international = []
 udp.on('message', (request, peer) => {
   let off = 12
   const labels = []
@@ -46,12 +49,17 @@ udp.on('message', (request, peer) => {
     off += size
   }
   const host = labels.join('.').toLowerCase()
+  if (host.includes('xn--')) international.push(host)
   const type = request.readUInt16BE(++off)
   const question = request.subarray(12, off + 4)
   let status = 0, records = []
   if (host === 'cancel.dns.test' || host === 'timeout.dns.test') return
   if (host === 'absent.dns.test') status = 3
   else if (host === 'empty.dns.test') records = []
+  else if (host === 'many.dns.test') {
+    records = Array.from({ length: 257 }, (_, i) =>
+      record(1, owner, 60 + i, bytes(i === 256 ? [198, 51, 100, 1] : [192, 0, 2, i])))
+  }
   else if (host === 'alias.dns.test') records = [record(5), record(1, name('target.dns.test'))]
   else if (host === 'chain.dns.test') {
     records = [
@@ -71,10 +79,10 @@ udp.on('message', (request, peer) => {
 })
 async function run() {
   const settings = { tries: 1, timeout: 500 }
-  const endpoints = ['127.0.0.1:' + udp.address().port]
+  const endpoints = [(ipv6 ? '[::1]:' : '127.0.0.1:') + udp.address().port]
   const resolver = new Resolver(settings)
   resolver.setServers(endpoints)
-  resolver.setLocalAddress('127.0.0.1')
+  resolver.setLocalAddress(loopback)
   const ordinary = new dns.Resolver(settings)
   ordinary.setServers(endpoints)
   if (process.argv[2] === 'requests') return require('./dns-requests.cjs')(ordinary, resolver)
@@ -82,6 +90,11 @@ async function run() {
     ordinary.resolve('dns.test', (err, addresses) => err ? reject(err) : resolve(addresses))
   })
   console.log('callback', JSON.stringify(direct))
+  // Only the synthetic loopback resolver sees these UTS #46 names.
+  for (const domain of ['例え.dns.test', 'faß。dns.test', 'e\u0301.dns.test']) {
+    console.log('idn', JSON.stringify(await resolver.resolve4(domain)))
+  }
+  console.log('questions', international.join(','))
   for (const type of ['A','AAAA','NS','CNAME','MX','TXT','PTR','SOA','SRV','NAPTR','CAA','TLSA','ANY']) {
     const addresses = await resolver.resolve('dns.test', type)
     if (type === 'TLSA') for (const record of addresses) {
@@ -95,6 +108,15 @@ async function run() {
   try { resolver.setServers(endpoints); console.log('unexpected resolver reconfiguration') }
   catch (err) { console.log('pending', err.code) }
   console.log('mixed', JSON.stringify(await waiting))
+  const many = await resolver.resolveAny('many.dns.test')
+  if (many.length !== 257) throw new Error('incomplete record set')
+  for (const [i, item] of many.entries()) {
+    const address = i === 256 ? '198.51.100.1' : '192.0.2.' + i
+    if (item.ttl !== 60 + i || item.address !== address) {
+      throw new Error('address or ttl mismatch at ' + i)
+    }
+  }
+  console.log('many', many.length, many.at(-1).ttl)
   console.log('chain4', JSON.stringify(await resolver.resolve4('chain.dns.test', { ttl: true })))
   console.log('chain6', JSON.stringify(await resolver.resolve6('chain.dns.test', { ttl: true })))
   console.log('ttl', JSON.stringify(await resolver.resolve6('dns.test', { ttl: true })))
@@ -113,6 +135,6 @@ async function run() {
   }
   console.log('answers', answered)
 }
-udp.bind(0, '127.0.0.1', () => {
+udp.bind(0, loopback, () => {
   run().catch(err => { console.error(err); process.exitCode = 1 }).finally(() => udp.close())
 })

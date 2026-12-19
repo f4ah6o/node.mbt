@@ -33,6 +33,12 @@ fn Flow::step(self : Flow, event : String) -> Bool {
     "remoteEnd" => self.remote_end
     "received" => self.received
     "didRead" => self.did_read
+    "unreadUpload" =>
+      self.headers &&
+      self.local_end &&
+      !self.did_read &&
+      !self.remote_end &&
+      !self.closed
     "read" => {
       self.did_read = true
       true
@@ -125,6 +131,7 @@ extern "js" fn register(
   pack : (FixedArray[Byte], Int32, Int32, Double) -> Unit,
   unpack : (Bytes, (Int32, Double) -> Unit) -> Unit,
   field_error : (String, String, String, Bool) -> String,
+  field_mode : (String) -> String,
   request_kind : (String, Bool, Bool, Bool, Bool) -> String,
   default_end : (String) -> Bool,
   body_allowed : (String, Int32) -> Bool,
@@ -135,9 +142,9 @@ extern "js" fn register(
   diagnostic_flags : (Flow, Bool, Bool) -> Int32,
   shutdown : (Bool, Bool, Bool, Bool, Bool) -> String,
 ) -> Unit =
-  #| (valid, pack, unpack, fieldError, requestKind, defaultEnd, bodyAllowed, fileLength, flow, step, consume, diagnosticFlags, shutdown) => {
+  #| (valid, pack, unpack, fieldError, fieldMode, requestKind, defaultEnd, bodyAllowed, fileLength, flow, step, consume, diagnosticFlags, shutdown) => {
   #|   globalThis.__nodeMbt.http2Codec = {
-  #|     valid, pack, unpack, fieldError, requestKind, defaultEnd, bodyAllowed, fileLength, flow, step, consume, diagnosticFlags, shutdown
+  #|     valid, pack, unpack, fieldError, fieldMode, requestKind, defaultEnd, bodyAllowed, fileLength, flow, step, consume, diagnosticFlags, shutdown
   #|   };
   #| }
 
@@ -148,6 +155,7 @@ pub fn install() -> Unit {
     pack,
     unpack,
     field_error,
+    field_mode,
     request_kind,
     default_end_stream,
     payload_allowed,
@@ -164,6 +172,11 @@ pub fn install() -> Unit {
     StreamMetrics::record,
     StreamMetrics::finish,
     SessionMetrics::summary,
+  )
+  register_inbound(
+    InboundBudget::new,
+    InboundBudget::open_stream,
+    InboundQueue::update,
   )
   register_origins(
     Origins::new,

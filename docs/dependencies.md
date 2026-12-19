@@ -8,6 +8,8 @@
 | justjavac/quickjs 0.2.4 | [Mooncakes 配布物](https://mooncakes.io/docs/justjavac/quickjs@0.2.4) の QuickJS 2026-06-04 | [パッケージ](notices/justjavac-quickjs.txt)、[QuickJS](notices/quickjs.txt)、[ソース別の表示](notices/quickjs-sources.txt) |
 | nodecute | [31bfd4a](https://github.com/f4ah6o/nodecute/tree/31bfd4ae1d1eb532ad4ada7bce733aae856c8c45/modules) の MoonBit モジュールを移植 | [path](../src/path/NOTICE)、[punycode と querystring](../src/utilities/NOTICE) |
 | Wasmtime 51.0.2 | [Linux x64 C API](https://github.com/bytecodealliance/wasmtime/releases/tag/v51.0.2) の WebAssembly 実行エンジン | [Apache 2.0 with LLVM Exceptions](notices/wasmtime.txt) |
+| Amaro 1.3.0 | [SWC バインディング](https://github.com/nodejs/node/tree/v26.15.0/deps/amaro) の Wasm と JS を型除去に使用 | [Amaro](notices/amaro.txt)、[SWC](notices/amaro-swc.txt) |
+| Node-API | [v26.15.0 の公開ヘッダー](https://github.com/nodejs/node/tree/v26.15.0/src) の型と関数宣言 | [Node.js](notices/node.txt) |
 | SQLite 3.54.1 | [Node.js v26.15.0 ソース](https://github.com/nodejs/node/tree/v26.15.0/deps/sqlite) 内の sqlite3.c と sqlite3.h | [原著者の表示](notices/sqlite.txt) |
 | Chromium zlib 1.4 | [Node.js v26.15.0 ソース](https://github.com/nodejs/node/tree/v26.15.0/deps/zlib) 内の汎用 C 圧縮ライブラリ | [zlib](notices/zlib.txt)、[Chromium の変更](notices/zlib-chromium.txt)、[Node.js](notices/node.txt) |
 
@@ -22,7 +24,11 @@ Chromium zlib の入力は [scripts/build_zlib.py](../scripts/build_zlib.py) の
 SQLite の 2 ファイルは [scripts/build_sqlite.py](../scripts/build_sqlite.py) で個別に照合し、拡張ライブラリを読み込む機能を除いてコンパイルします。
 `scripts/audit.py` は `host.a` から取り出した `sqlite3.o` と入力、ビルド時の記録、リンクマップを照合します。
 Wasmtime の静的ライブラリ、リンクマップとモジュール生成用のシンボルも同時に検査します。
-Node.js 本体、libnode、V8、npm の JavaScript と試験用パッケージは独立実行ファイルに含みません。
+[Amaro の抽出](../scripts/build_amaro.py)では型の除去に使う `lib/wasm.js` とライセンス 2 件を個別に照合し、実行ファイル内のバイト列を検査します。
+[Node-API の抽出](../scripts/build_addon.py)は 4 個の C ヘッダーに限定しています。
+ABI の実装は [native/addon.c](../native/addon.c) と [lib/addon.js](../lib/addon.js) にあります。
+監査の `node_api.exported` は実際に公開したシンボル、`unavailable` は取得したヘッダーに宣言があっても提供していないシンボルです。
+Node.js 本体、libnode、V8、npm CLI と試験用パッケージは独立実行ファイルに含みません。
 
 ## OS 側で用意するもの
 

@@ -89,3 +89,42 @@ fn family_rank(order : String, family : Int32) -> Int32 {
     _ => 0
   }
 }
+
+///|
+/// Preserve the resolver's preference within each family. Interleave valid
+/// destinations starting with the first usable answer and skip duplicates.
+fn connection_order(
+  names : FixedArray[String],
+  families : FixedArray[Int32],
+) -> FixedArray[Int32] {
+  let seen : Map[String, Bool] = Map([])
+  let first : Array[Int32] = []
+  let second : Array[Int32] = []
+  for i in 0..<names.length().min(families.length()) {
+    let address = names[i]
+    let family = families[i]
+    if (family == 4 || family == 6) &&
+      !seen.contains(address) &&
+      ip_version(address) == family {
+      seen[address] = true
+      if first.is_empty() || families[first[0]] == family {
+        first.push(i)
+      } else {
+        second.push(i)
+      }
+    }
+  }
+  let order = FixedArray::make(first.length() + second.length(), 0)
+  let mut offset = 0
+  for i in 0..<first.length().max(second.length()) {
+    if i < first.length() {
+      order[offset] = first[i]
+      offset += 1
+    }
+    if i < second.length() {
+      order[offset] = second[i]
+      offset += 1
+    }
+  }
+  order
+}

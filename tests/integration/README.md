@@ -154,6 +154,40 @@ webpack、Babel、Terser、PostCSS、Electron ASAR を実行する。任意の�
 python3 tests/integration/nodecute.py --work "$work" --node "$NODE26" --step apps
 ```
 
+`--app-group` は複数指定できる。追加分は別の出力先を使い、基本の 13 グループの
+記録を残す。下の 2 本目にはループバック接続が必要である。
+
+```sh
+python3 tests/integration/nodecute.py --work "$work" --node "$NODE26" --step apps \
+  --output "$work/apps-extra" --app-group vue --app-group svelte --app-group protobuf \
+  --app-group rollup --app-group mocha --app-group kysely
+python3 tests/integration/nodecute.py --work "$work" --node "$NODE26" --step apps \
+  --output "$work/apps-network" --app-group express --app-group ws --app-group hono \
+  --app-group fastify --app-group socketio --app-group axios --app-group undici \
+  --app-group node-fetch --app-group react --app-group graphql
+python3 tests/integration/nodecute.py --work "$work" --node "$NODE26" --step apps \
+  --output "$work/apps-ui" --app-group hydrate
+```
+
+- `hydrate` は React の JSX と Vue の単一ファイルコンポーネントを webpack でビルドし、
+  サーバーが生成した HTML を LinkeDOM で読み込む。クライアント側の初期化後にボタンの
+  要素が保たれることと、クリックで値が 42 から 63 に変わることを調べる。
+  実ブラウザでの試験とは別に数える。
+- `cute-emoon` は `--without-sqlite` を使う。Kysely の TypeScript コンパイルと、
+  生成物が `node:sqlite` を読み込む段階の結果を区別する。
+- Mocha の `--parallel` は workerpool が子プロセスを起動する。
+  emoon の `native/libnode_shim/src/emoon_node_shim.cpp` は
+  `node::Start` の前に `ELECTRON_RUN_AS_NODE` を環境から削除するため、
+  そのまま起動した子は通常のアプリ起動経路に入る。
+- protobuf のヘルプと引数エラーは実行ファイル名で変わる。通常の判定を残したまま、
+  同じバイナリを一時的に `node` という名前で使う追加診断を実行できる。
+
+```sh
+python3 tests/apps/program_name.py --node "$NODE26" --as-node \
+  --runtime "$work/replacement-runtime/moon/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe" \
+  --out "$work/replacement-emoon-renamed.json"
+```
+
 ## 無改造の DSH CLI と Desktop ホスト
 
 `prepare` で展開済みの emoon と、`fetch.py --dsh` で取得した DSH と pnpm を使う。
@@ -229,5 +263,10 @@ python3 tests/integration/loopback.py --work "$work" --node "$NODE26" \
 
 ```sh
 python3 tests/integration/status.py --results "$work/results" \
-  --local "$work/local" --dsh "$work/dsh-pair" > "$work/pair.json"
+  --local "$work/local" --dsh "$work/dsh-pair" \
+  --extra-apps "$work/apps-extra" --extra-apps "$work/apps-network" \
+  --extra-apps "$work/apps-ui" > "$work/pair.json"
 ```
+
+未実施の追加グループは `--extra-apps` を省略できる。指定した場合は同じ実行ファイルを
+使ったかどうかも、path 試験時のバイナリと各アプリ試験時のバイナリの SHA-256 で照合する。

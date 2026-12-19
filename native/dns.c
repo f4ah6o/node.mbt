@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <unicode/uidna.h>
 
 typedef struct {
     JSValue root;
@@ -50,6 +51,35 @@ static JSValue dns_servers(JSContext *ctx, JSValueConst self, int argc, JSValueC
     }
     res_nclose(&config);
     return servers;
+}
+
+/* A DNS name is not a URL host. UTS #46 conversion must leave percent
+ * escapes, slashes and numeric labels alone. The request object still
+ * carries the caller's original spelling for errors and diagnostics. */
+static JSValue dns_name(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (!argc) return JS_ThrowTypeError(ctx, "DNS hostname required");
+    size_t len;
+    const char *input = JS_ToCStringLen(ctx, &len, argv[0]);
+    if (!input) return JS_EXCEPTION;
+    UErrorCode status = U_ZERO_ERROR;
+    UIDNA *idna = uidna_openUTS46(UIDNA_CHECK_BIDI | UIDNA_CHECK_CONTEXTJ |
+                                  UIDNA_NONTRANSITIONAL_TO_ASCII, &status);
+    UIDNAInfo info = UIDNA_INFO_INITIALIZER;
+    char output[NS_MAXDNAME];
+    int32_t n = -1;
+    if (idna && len <= INT32_MAX && !memchr(input, 0, len)) {
+        n = uidna_nameToASCII_UTF8(idna, input, (int32_t)len, output, sizeof output, &info, &status);
+    }
+    uidna_close(idna);
+    JS_FreeCString(ctx, input);
+    const uint32_t hyphens = UIDNA_ERROR_LEADING_HYPHEN | UIDNA_ERROR_TRAILING_HYPHEN |
+                              UIDNA_ERROR_HYPHEN_3_4;
+    if (status == U_MEMORY_ALLOCATION_ERROR) return JS_ThrowOutOfMemory(ctx);
+    if (U_FAILURE(status) || (info.errors & ~hyphens) || n <= 0 || n >= (int32_t)sizeof output ||
+        memchr(output, 0, (size_t)n)) {
+        return JS_Throw(ctx, nm_error(ctx, UV_EAI_NONAME, "getaddrinfo", NULL));
+    }
+    return JS_NewStringLen(ctx, output, (size_t)n);
 }
 
 static JSValue dns_query(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
@@ -330,6 +360,7 @@ static JSValue dns_system(JSContext *ctx, JSValueConst self, int argc, JSValueCo
 
 int nm_install_dns(JSContext *ctx, JSValueConst host) {
     if (nm_bind(ctx, host, "dnsServers", dns_servers, 0) < 0 ||
+        nm_bind(ctx, host, "dnsName", dns_name, 1) < 0 ||
         nm_bind(ctx, host, "dnsQuery", dns_query, 2) < 0 ||
         nm_bind(ctx, host, "dnsRead", dns_read, 2) < 0 ||
         nm_bind(ctx, host, "dnsSystem", dns_system, 4) < 0) return -1;

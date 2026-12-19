@@ -25,7 +25,7 @@ function probe(type, options) {
 module.exports = async function run() {
   const common = ['insecureHTTPParser', 'joinDuplicateHeaders', 'maxHeaderSize', 'uniqueHeaders', 'highWaterMark'];
   const fields = {
-    server: [...common, 'requireHostHeader', 'rejectNonStandardBodyWrites', 'shouldUpgradeCallback',
+    server: [...common, 'requireHostHeader', 'rejectNonStandardBodyWrites', 'shouldUpgradeCallback', 'optimizeEmptyRequests',
       'connectionsCheckingInterval', 'requestTimeout', 'headersTimeout', 'keepAliveTimeout', 'keepAliveTimeoutBuffer'],
     client: [...common, 'method', 'setHost', 'setDefaultHeaders', 'host', 'hostname', 'port', 'path',
       'timeout', 'signal', 'headers'],
@@ -40,4 +40,21 @@ module.exports = async function run() {
   }
   await new Promise(resolve => setImmediate(resolve));
   agent.destroy();
+  const { exchange } = require('./duplex.cjs');
+  const records = [];
+  const server = http.createServer({ optimizeEmptyRequests: true }, (req, res) => {
+    const row = [req.method, req.url, req._dumped, req.readableEnded, req.destroyed, req.closed, req.aborted];
+    records.push(row);
+    for (const event of ['data', 'end', 'close']) req.on(event, () => row.push(event));
+    if (req.readableEnded) res.end('empty');
+    else req.on('end', () => res.end('received'));
+  });
+  const result = await exchange(server, [
+    'GET /first HTTP/1.1\r\nHost: localhost\r\n\r\nPOST /second HTTP/1.1\r\nHost: localhost\r\n\r\n',
+    'GET /explicit HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n',
+    'POST /body HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n',
+    '3\r\nabc\r\n0\r\n\r\n',
+  ]);
+  await new Promise(setImmediate);
+  console.log(JSON.stringify([records, (result.toString().match(/HTTP\/1\.1 200 OK/g) || []).length]));
 };

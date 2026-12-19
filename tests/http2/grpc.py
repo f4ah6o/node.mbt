@@ -16,11 +16,14 @@ RUN = runpy.run_path(str(HERE / "run.py"))
 VERSIONS = {"@grpc/grpc-js": "1.14.7", "@grpc/proto-loader": "0.8.1"}
 
 
-def exercise(server, client, modules, transport):
+def exercise(server, client, modules, transport, recovery=False):
     with tempfile.TemporaryDirectory(prefix="node-mbt-grpc-") as temp:
         cwd = Path(temp)
         for source in (HERE / "grpc").iterdir():
             if source.suffix in (".cjs", ".proto"):
+                shutil.copyfile(source, cwd / source.name)
+        if recovery:
+            for source in (HERE / "grpc/recovery").glob("*.cjs"):
                 shutil.copyfile(source, cwd / source.name)
         (cwd / "node_modules").symlink_to(modules, target_is_directory=True)
         if transport == "codec":
@@ -40,7 +43,7 @@ def main():
     parser.add_argument("--runtime", type=Path, default=ROOT / "dist/node-mbt")
     parser.add_argument("--modules", type=Path, default=ROOT / "tests/apps/node_modules")
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--mode", choices=("all", "codec", "wire", "tcp", "tls"), default="all")
+    parser.add_argument("--mode", choices=("all", "codec", "wire", "tcp", "tls", "recovery"), default="all")
     args = parser.parse_args()
     node, runtime, modules = args.node.resolve(), args.runtime.resolve(), args.modules.resolve()
     version = subprocess.check_output([node, "--version"], env=RUN["ENV"], text=True).strip()
@@ -55,20 +58,26 @@ def main():
         "packages": VERSIONS, "normalization": "Only the ephemeral LISTEN port. Codec is a local "
         "serialization test. Wire uses a JS Duplex with a grpc-js server and HTTP/2 client. "
         "TCP and mTLS run unary, client, server and bidirectional streaming, "
-        "binary metadata, status trailers, an application error and graceful shutdown.",
+        "binary metadata, status trailers, an application error and graceful shutdown. "
+        "Recovery uses cancellation, a transient application error and a subsequent success. "
+        "Only the TCP and mTLS profiles use grpc-js's own retry policy.",
         "cases": [],
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    for transport in ("codec", "wire-h2c", "wire-tls", "tcp", "tls"):
-        if args.mode not in ("all", transport.split("-")[0]):
+    profiles = [(kind, False) for kind in ("codec", "wire-h2c", "wire-tls", "tcp", "tls")]
+    profiles.extend((kind, True) for kind in ("wire-h2c", "wire-tls", "tcp", "tls"))
+    for transport, recovery in profiles:
+        if args.mode not in ("all", transport.split("-")[0]) and not (args.mode == "recovery" and recovery):
             continue
-        reference = exercise(node, node, modules, transport)
+        reference = exercise(node, node, modules, transport, recovery)
         cases = [(transport, runtime, runtime)] if transport not in ("tcp", "tls") else [
             (transport + "-client", node, runtime), (transport + "-server", runtime, node),
             (transport + "-both", runtime, runtime),
         ]
         for name, server, client in cases:
-            actual = exercise(server, client, modules, transport)
+            if recovery:
+                name = "recovery-" + name
+            actual = exercise(server, client, modules, transport, recovery)
             status = RUN["classify"](reference, actual)
             print(name, status, flush=True)
             report["cases"].append(dict(case=name, status=status, reference=reference, actual=actual))

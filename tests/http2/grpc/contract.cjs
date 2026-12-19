@@ -33,4 +33,29 @@ function credentials(secure, server) {
   return grpc.credentials.createSsl(ca, readFileSync('client.key'), readFileSync('client.pem'));
 }
 
-module.exports = { grpc, Exchange, frame, check, metadata, credentials };
+function listen(server, secure) {
+  server.bindAsync('127.0.0.1:0', credentials(secure, true), (err, port) => {
+    if (err) {
+      const code = err.message.match(/EPERM|EACCES/)?.[0] || err.code || err.name;
+      console.error('LISTEN_ERROR', code);
+      process.exitCode = 1;
+      return;
+    }
+    console.log('LISTEN', port);
+  });
+}
+
+function wire(secure, server) {
+  const [a, b] = require('./duplex.cjs')();
+  const injector = server.createConnectionInjector(credentials(secure, true));
+  injector.injectConnection(a);
+  const client = require('node:http2').connect((secure ? 'https' : 'http') + '://localhost', {
+    createConnection: () => secure ? require('node:tls').connect({
+      socket: b, servername: 'localhost', ALPNProtocols: ['h2'], ca: readFileSync('ca.pem'),
+      cert: readFileSync('client.pem'), key: readFileSync('client.key'),
+    }) : b,
+  });
+  return { client, injector };
+}
+
+module.exports = { grpc, Exchange, frame, check, metadata, credentials, listen, wire };

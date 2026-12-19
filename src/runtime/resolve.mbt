@@ -174,8 +174,7 @@ priv enum PackageTarget {
 
 ///|
 fn index_key(key : String) -> Bool {
-  if key == "" || key.length() > 10 ||
-    (key.length() > 1 && key.has_prefix("0")) {
+  if key == "" || key.length() > 10 || (key.length() > 1 && key.has_prefix("0")) {
     return false
   }
   for ch in key {
@@ -215,24 +214,32 @@ fn select_conditions(
   internal : Bool,
 ) -> PackageTarget {
   match value {
-    String(s) => {
+    String(s) =>
       if s.has_prefix("./") {
-        if forbidden_segment(s[2:].to_owned()) { Invalid } else { Match(s) }
-      } else if internal && s != "" && !s.has_prefix("../") &&
-        !s.has_prefix("/") && !s.contains(":") {
+        if forbidden_segment(s[2:].to_owned()) {
+          Invalid
+        } else {
+          Match(s)
+        }
+      } else if internal &&
+        s != "" &&
+        !s.has_prefix("../") &&
+        !s.has_prefix("/") &&
+        !s.contains(":") {
         Match(s)
       } else {
         Invalid
       }
-    }
     Null => Blocked
     Object(map) => {
       for key, _ in map {
-        if index_key(key) { return BadConfig }
+        if index_key(key) {
+          return BadConfig
+        }
       }
       for key, item in map {
-        if key == "default" || conditions.contains(key) ||
-          key == (if esm { "import" } else { "require" }) {
+        let implicit = key == (if esm { "import" } else { "require" })
+        if key == "default" || conditions.get(key).unwrap_or(implicit) {
           match select_conditions(item, esm, conditions, internal) {
             Absent => continue
             target => return target
@@ -258,7 +265,12 @@ fn select_conditions(
 }
 
 ///|
-fn find_target(value : Json, sub : String, esm : Bool, conditions : Map[String, Bool]) -> PackageTarget {
+fn find_target(
+  value : Json,
+  sub : String,
+  esm : Bool,
+  conditions : Map[String, Bool],
+) -> PackageTarget {
   let internal = sub.has_prefix("#")
   if value is Object(fields) {
     let mut subpaths = internal
@@ -274,7 +286,9 @@ fn find_target(value : Json, sub : String, esm : Bool, conditions : Map[String, 
       return BadConfig
     }
     if subpaths {
-      if !sub.contains("*") && !sub.has_suffix("/") && fields.get(sub) is Some(exact) {
+      if !sub.contains("*") &&
+        !sub.has_suffix("/") &&
+        fields.get(sub) is Some(exact) {
         return select_conditions(exact, esm, conditions, internal)
       }
       let mut best = -1
@@ -282,20 +296,31 @@ fn find_target(value : Json, sub : String, esm : Bool, conditions : Map[String, 
       let mut matched = None
       for key, item in fields {
         if key.split_once("*") is Some((head, tail)) &&
-          !tail.contains("*") && sub.has_prefix(head) && sub.has_suffix(tail) &&
+          !tail.contains("*") &&
+          sub.has_prefix(head) &&
+          sub.has_suffix(tail) &&
           head.length() + tail.length() < sub.length() &&
-          (head.length() > best ||
-          (head.length() == best && key.length() > best_len)) {
+          (
+            head.length() > best ||
+            (head.length() == best && key.length() > best_len)
+          ) {
           best = head.length()
           best_len = key.length()
-          matched = Some((item, sub[head.length():sub.length() - tail.length()].to_owned()))
+          matched = Some(
+            (item, sub[head.length():sub.length() - tail.length()].to_owned()),
+          )
         }
       }
       guard matched is Some((item, middle)) else { return Absent }
       match select_conditions(item, esm, conditions, internal) {
         Match(target) => {
           if forbidden_segment(middle) {
-            ignore(loader_error("ERR_INVALID_MODULE_SPECIFIER", "Invalid package subpath '" + sub + "'"))
+            ignore(
+              loader_error(
+                "ERR_INVALID_MODULE_SPECIFIER",
+                "Invalid package subpath '" + sub + "'",
+              ),
+            )
           }
           return Match(target.replace_all(old="*", new=middle))
         }
@@ -303,7 +328,11 @@ fn find_target(value : Json, sub : String, esm : Bool, conditions : Map[String, 
       }
     }
   }
-  if sub == "." { select_conditions(value, esm, conditions, internal) } else { Absent }
+  if sub == "." {
+    select_conditions(value, esm, conditions, internal)
+  } else {
+    Absent
+  }
 }
 
 ///|
@@ -352,20 +381,43 @@ fn Resolver::mapped(
   let internal = sub.has_prefix("#")
   let target = match find_target(mapping, sub, esm, self.conditions) {
     Match(target) => target
-    Invalid => return loader_error("ERR_INVALID_PACKAGE_TARGET", "Invalid package target for '" + sub + "'")
-    BadConfig => return loader_error("ERR_INVALID_PACKAGE_CONFIG", "Invalid package config " + root)
-    Blocked | Absent => {
+    Invalid =>
+      return loader_error(
+        "ERR_INVALID_PACKAGE_TARGET",
+        "Invalid package target for '" + sub + "'",
+      )
+    BadConfig =>
+      return loader_error(
+        "ERR_INVALID_PACKAGE_CONFIG",
+        "Invalid package config " + root,
+      )
+    Blocked | Absent =>
       return if internal {
-        loader_error("ERR_PACKAGE_IMPORT_NOT_DEFINED", "Package import '" + sub + "' is not defined in " + root)
+        loader_error(
+          "ERR_PACKAGE_IMPORT_NOT_DEFINED",
+          "Package import '" + sub + "' is not defined in " + root,
+        )
       } else {
-        loader_error("ERR_PACKAGE_PATH_NOT_EXPORTED", "Package subpath '" + sub + "' is not exported from " + root)
+        loader_error(
+          "ERR_PACKAGE_PATH_NOT_EXPORTED",
+          "Package subpath '" + sub + "' is not exported from " + root,
+        )
       }
-    }
   }
   if internal && !target.has_prefix("./") {
-    return self.resolve(target, below(root, "package.json"), esm, depth + 1, meta)
+    return self.resolve(
+      target,
+      below(root, "package.json"),
+      esm,
+      depth + 1,
+      meta,
+    )
   }
-  let file = if target.contains("%") { decode_package_path(target) } else { target }
+  let file = if target.contains("%") {
+    decode_package_path(target)
+  } else {
+    target
+  }
   self.exact(absolute(root, file), parent, esm, meta)
 }
 
@@ -465,12 +517,14 @@ extern "js" fn bind_resolver(
   resolve : (String, String, Bool, Bool) -> String,
   format : (String) -> String,
   condition : (String, Bool) -> Unit,
+  scoped : (String, String, Bool, Bool, FixedArray[String]) -> String,
 ) -> Unit =
-  #| (resolve, format, condition) => {
+  #| (resolve, format, condition, scoped) => {
   #|   const R = globalThis.__nodeMbt;
   #|   R.resolve = (id, parent, esm, meta = false) => resolve(id, parent, esm, meta);
   #|   R.format = format;
   #|   R.condition = condition;
+  #|   R.resolveScoped = scoped;
   #| }
 
 ///|
@@ -487,6 +541,14 @@ fn install_resolver() -> Unit {
         } else {
           conditions.remove(key)
         }
+      },
+      (id, parent, esm, meta, names) => {
+        let conditions = { "import": false, "require": false }
+        for name in names {
+          conditions[name] = true
+        }
+        let scoped = { ..r, conditions, }
+        scoped.resolve(id, parent, esm, 0, meta)
       },
     )
   })
@@ -510,19 +572,28 @@ test "conditional exports preserve manifest order and match patterns by specific
 ///|
 test "exports alternatives and conditional failures are distinct" {
   let conditions = { "node": true }
-  let choices = @json.parse((
-    #|["../sibling",null,{"browser":"./alternate.js"},"./ok.mjs"]
-  ))
+  let choices = @json.parse(
+    (
+      #|["../sibling",null,{"browser":"./alternate.js"},"./ok.mjs"]
+    ),
+  )
   assert_eq(find_target(choices, ".", true, conditions), Match("./ok.mjs"))
-  let mixed = @json.parse((
-    #|{".":"./ok.mjs","node":"./ambiguous.mjs"}
-  ))
+  let mixed = @json.parse(
+    (
+      #|{".":"./ok.mjs","node":"./ambiguous.mjs"}
+    ),
+  )
   assert_eq(find_target(mixed, ".", false, conditions), BadConfig)
-  let numeric = @json.parse((
-    #|{"99":"./ambiguous.mjs","default":"./ok.mjs"}
-  ))
+  let numeric = @json.parse(
+    (
+      #|{"99":"./ambiguous.mjs","default":"./ok.mjs"}
+    ),
+  )
   assert_eq(find_target(numeric, ".", false, conditions), BadConfig)
   for target in ["./%2e%2E/lib", "./dir/NODE_MODULES/p", "../other"] {
-    assert_eq(find_target(@json.to_json(target), ".", true, conditions), Invalid)
+    assert_eq(
+      find_target(@json.to_json(target), ".", true, conditions),
+      Invalid,
+    )
   }
 }

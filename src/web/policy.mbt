@@ -83,6 +83,7 @@ pub fn install() -> Unit {
   install_headers()
   install_forms()
   install_socket()
+  install_event_stream()
   install_timing()
   install_histogram()
   install_storage()

@@ -22,7 +22,22 @@ def status(path):
     return 'RUNNING' if 'started' in receipt else 'NOT_RUN'
 
 
-def collect(results, local, dsh, variant):
+def app_results(folder, prefix, expected_hash):
+    raw = read(folder / (prefix + '-apps.json'))
+    actual = raw.get('runtime_sha256')
+    binary = 'NOT_RUN'
+    if actual and expected_hash:
+        binary = 'PASS' if actual == expected_hash else 'DIFF'
+    return {
+        'status': status(folder / (prefix + '-apps-suite.json')),
+        'same_executable': binary,
+        'summary': raw.get('summary'),
+        'cases': {r['name']: r['status'] for r in raw.get('tests', [])},
+        'lock_sha256': raw.get('package_lock_sha256'),
+    }
+
+
+def collect(results, local, dsh, variant, extra_apps=()):
     def command(name):
         return status(results / f'{variant}.{name}.json')
 
@@ -44,21 +59,18 @@ def collect(results, local, dsh, variant):
     for program in ('node', 'shim', 'emoon'):
         prefix = f'{variant}.{program}'
         path = read(results / (prefix + '-path.json'))
-        apps = read(results / (prefix + '-apps.json'))
+        digest = path.get('target_sha256')
         entry = {
             'link': command(program + '-ldd'),
             'proof': command(program + '-proof'),
-            'executable_sha256': path.get('target_sha256'),
+            'executable_sha256': digest,
             'path': path.get('status', 'NOT_RUN'),
             'input_sha256': path.get('cases_sha256'),
             'case_count': path.get('actual_count'),
             'official': path.get('official_counts'),
             'official_cases': {r['file']: r['status'] for r in path.get('official', [])},
-            'apps': {
-                'status': command(program + '-apps-suite'), 'summary': apps.get('summary'),
-                'cases': {r['name']: r['status'] for r in apps.get('tests', [])},
-                'lock_sha256': apps.get('package_lock_sha256'),
-            },
+            'apps': app_results(results, prefix, digest),
+            'extra_apps': {folder.name: app_results(folder, prefix, digest) for folder in extra_apps},
             'vm': {case: command(program + '-' + case) for case in VM_TESTS},
             'vm_comparison': {case: vm_result(results, case, f'{variant}.oracle-{case}',
                                              f'{prefix}-{case}') for case in VM_TESTS},
@@ -99,7 +111,7 @@ def comparison(left, right):
                 yield from rows(value, path)
             elif isinstance(value, str) and (
                     value in {'PASS', 'FAIL', 'DIFF', 'SKIP', 'REFERENCE_FAIL',
-                              'CRASH', 'TIMEOUT', 'RUNNING', 'NOT_RUN'}
+                              'CRASH', 'TIMEOUT', 'RUNNING', 'NOT_RUN', 'UNSUPPORTED'}
                     or field in ('input_sha256', 'entry_sha256', 'lock_sha256', 'source_sha256',
                                  'config_sha256', 'other_sources_sha256')):
                 yield path, value
@@ -121,11 +133,15 @@ def main():
     parser.add_argument('--results', type=Path, required=True)
     parser.add_argument('--local', type=Path, help='Results from loopback.py --headless')
     parser.add_argument('--dsh', type=Path, help='Results from dsh.py --variant ...')
+    parser.add_argument('--extra-apps', action='append', type=Path, default=[],
+                        help='Additional --step apps output folder. May be repeated.')
     opt = parser.parse_args()
+    if len({folder.name for folder in opt.extra_apps}) != len(opt.extra_apps):
+        parser.error('Give each additional application result directory a unique name')
     report = {'config': read(opt.results / 'features.json'),
               'ffi_stub_owner_reply': status(opt.results / 'common.owner-reply-fixture.json')}
     for label in ('baseline', 'replacement'):
-        report[label] = collect(opt.results, opt.local, opt.dsh, label)
+        report[label] = collect(opt.results, opt.local, opt.dsh, label, opt.extra_apps)
     report['comparison'] = comparison(report['baseline'], report['replacement'])
     print(json.dumps(report, ensure_ascii=False, indent=2))
 

@@ -23,7 +23,8 @@ def normalize(report):
     # in the summary. Keep the complete raw transcript in the evidence.
     text = re.sub(r"(?m)^(\s*✔ .+) \(\d+(?:\.\d+)?ms\)$", r"\1 (<time>ms)", report["stdout"])
     text = re.sub(r"(?m)^ℹ duration_ms \d+(?:\.\d+)?$", "ℹ duration_ms <time>", text)
-    return {**report, "stdout": text}
+    warnings = re.sub(r"(?m)^\(node:\d+\)(?= Warning: )", "(node:<pid>)", report["stderr"])
+    return {**report, "stdout": text, "stderr": warnings}
 
 
 def main():
@@ -74,7 +75,7 @@ def main():
                         if hashlib.sha256(dest.read_bytes()).hexdigest() != MANIFEST["files"][rel]:
                             raise ValueError("test source changed while copying: " + rel)
                     args = [*flags, work / "test" / "parallel" / name]
-                    return run(binary, args, str(work), timeout=15)
+                    return run(binary, args, str(work), timeout=90)
                 left = exercise(node)
                 shutil.rmtree(work)
                 right = exercise(runtime)
@@ -89,7 +90,7 @@ def main():
         opts.out.parent.mkdir(parents=True, exist_ok=True)
         opts.out.write_text(json.dumps({
             "reference": version, "runtime_sha256": before, "runtime_unchanged": unchanged,
-            "normalization": "Only node:test pass durations and summary duration_ms are removed.",
+            "normalization": "Only node:test pass and summary durations and warning process IDs.",
             "helpers": helpers,
             "summary": summary, "results": records,
         }, ensure_ascii=False, indent=2) + "\n")

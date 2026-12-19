@@ -40,7 +40,7 @@ fn Scheduler::schedule(
 ) -> Int32 {
   self.sequence += 1
   let id = self.sequence
-  self.tasks[id] = { run, referenced, immediate: deadline < 0.0 }
+  self.tasks[id] = { run, referenced, immediate: deadline < 0.0, }
   if referenced {
     self.refs += 1
   }

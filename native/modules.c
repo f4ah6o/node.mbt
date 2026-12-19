@@ -30,6 +30,8 @@ void nm_free_modules(JSContext *ctx, ModuleStore *store) {
     free(store);
 }
 
+extern JSValueConst nm_qjs_import_attributes(JSContext *ctx);
+
 static char *normalize(JSContext *ctx, const char *base, const char *id, void *opaque) {
     if (ctx != ((ModuleStore *)opaque)->main) {
         JSValue error = JS_NewError(ctx);
@@ -40,8 +42,9 @@ static char *normalize(JSContext *ctx, const char *base, const char *id, void *o
         JS_Throw(ctx, error);
         return NULL;
     }
-    JSValue args[] = { JS_NewString(ctx, id), JS_NewString(ctx, base ? base : "") };
-    JSValue result = nm_call(ctx, "esmResolve", 2, args);
+    JSValue args[] = { JS_NewString(ctx, id), JS_NewString(ctx, base ? base : ""),
+                       nm_qjs_import_attributes(ctx) };
+    JSValue result = nm_call(ctx, "esmResolve", 3, args);
     JS_FreeValue(ctx, args[0]);
     JS_FreeValue(ctx, args[1]);
     if (JS_IsException(result)) return NULL;
@@ -82,6 +85,16 @@ static int synthetic_init(JSContext *ctx, JSModuleDef *m) {
     JS_FreeValue(ctx, obj);
     JS_SetModulePrivateValue(ctx, m, JS_UNDEFINED);
     return rc;
+}
+
+JSValue nm_trace_dynamic_import(JSContext *ctx, JSValueConst promise,
+                                JSValueConst specifier, JSValueConst base) {
+    // Imports from a vm realm use their own policy. Never pass their
+    // objects across contexts or deliver events in the main realm.
+    ModuleStore *store = JS_GetContextOpaque(ctx) ? nm_modules(ctx) : NULL;
+    if (!store || ctx != store->main) return JS_DupValue(ctx, promise);
+    JSValue args[] = { promise, specifier, base };
+    return nm_call(ctx, "traceDynamicImport", 3, args);
 }
 
 int nm_cached_import(JSContext *ctx, const char *name, JSValueConst attributes) {

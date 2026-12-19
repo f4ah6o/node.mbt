@@ -25,7 +25,7 @@ HOST = "127.0.0.1"
 CASES = ("headers", "binary", "chunked", "expect", "bodyless", "head", "pipeline",
          "upgrade", "custom", "client", "metadata", "outgoing", "websocket", "url", "drain", "agent",
          "diagnostics", "options", "signals", "internals", "timeouts", "parser", "information", "pool",
-         "cancel", "context", "performance")
+         "cancel", "finish", "chunks", "queued", "framing", "limits", "context", "performance", "client-headers")
 TIMEOUT = 8
 
 
@@ -72,6 +72,14 @@ def exercise(port, records):
     invoke("POST", "/echo", b"2\r\na", b"b\r\n3\r\n", b"def\r\n0\r\nX-Final: ok\r\n\r\n",
            extra=b"Transfer-Encoding: chunked\r\nTrailer: X-Final\r\n")
     invoke("GET", "/write")
+    with connect() as stream:
+        stream.sendall(b"GET /corked HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n")
+        response = http.client.HTTPResponse(stream)
+        response.begin()
+        body = response.read()
+        if response.status != 200 or body != b"first" + b"a" * 131089 + b"last":
+            raise AssertionError("corked response truncated")
+        records.append(["drain", len(body), hashlib.sha256(body).hexdigest()])
     invoke("HEAD", "/value/10")
     invoke("GET", "/missing")
     with connect() as slow:
@@ -82,6 +90,15 @@ def exercise(port, records):
         for index in range(2):
             keep.sendall(f"GET /value/{index} HTTP/1.1\r\nHost: local\r\nX-Input: keep\r\n\r\n".encode())
             records.append(["keepalive", read_response(keep)])
+    with connect() as pipeline:
+        pipeline.sendall(b"GET /value/0 HTTP/1.1\r\nHost: local\r\n\r\n"
+                         b"GET /value/1 HTTP/1.1\r\nHost: local\r\n\r\n"
+                         b"GET /value/2 HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n")
+        with pipeline.makefile("rb") as stream:
+            wire = stream.read()
+        if wire.count(b"HTTP/1.1 200 OK") != 2 or wire.count(b"HTTP/1.1 503 Service Unavailable") != 1:
+            raise AssertionError("missing response at maxRequestsPerSocket")
+        records.append(["pipeline", wire.hex()])
     with connect() as cut:
         cut.sendall(b"POST /echo HTTP/1.1\r\nHost: local\r\nContent-Length: 20\r\n"
                     b"Expect: 100-continue\r\n\r\nabc")

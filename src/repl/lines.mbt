@@ -205,7 +205,7 @@ pub fn install() -> Unit {
     state => state.buffer,
     (state, line) => state.buffer = line,
   )
-  bind_completion(completion)
+  bind_completion(completion, editor_prefix, editor_indent)
 }
 
 ///|

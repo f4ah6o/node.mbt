@@ -105,6 +105,7 @@ extern "js" fn install_api(
 
 ///|
 pub fn install() -> Unit {
+  install_traces()
   install_api(
     Channel::new,
     Channel::active,

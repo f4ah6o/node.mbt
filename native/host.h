@@ -29,6 +29,9 @@ void nm_shutdown_worker(JSContext *ctx);
 int nm_worker_error(JSContext *ctx, JSValueConst error);
 int nm_worker_cancelled(void);
 int nm_install_platform(JSContext *ctx, JSValueConst host);
+int nm_install_performance(JSContext *ctx, JSValueConst host);
+void nm_shutdown_performance(JSContext *ctx);
+void nm_force_gc(JSContext *ctx);
 int nm_install_async_hooks(JSContext *ctx, JSValueConst host);
 int nm_install_dgram(JSContext *ctx, JSValueConst host);
 int nm_install_http2(JSContext *ctx, JSValueConst host);
@@ -47,4 +50,7 @@ int nm_install_signals(JSContext *ctx, JSValueConst host);
 void nm_shutdown_signals(JSContext *ctx);
 int nm_install_wasm(JSContext *ctx, JSValueConst host);
 int nm_install_sqlite(JSContext *ctx, JSValueConst host);
+int nm_install_addon(JSContext *ctx, JSValueConst host);
+void nm_shutdown_addon(JSContext *ctx);
+void nm_free_addon(JSContext *ctx);
 #endif

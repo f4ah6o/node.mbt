@@ -149,16 +149,17 @@ fn numeric(kind : Int32, value : Value) -> Value {
 ///|
 extern "js" fn expose(
   scan : (Bytes, (Int32, Int32, Int32, Int32) -> Unit, (Int32) -> Unit) -> Bool,
+  threads : (Bytes) -> Int32,
   element : (String) -> Int32,
   kind : (Int32) -> String,
   limit : (Double, Double, Double) -> Int32,
   numeric : (Int32, Value) -> Value,
 ) -> Unit =
-  #| (scan, element, kind, limit, numeric) => {
-  #|   globalThis.__nodeMbt.wasm = {scan, element, kind, limit, numeric};
+  #| (scan, threads, element, kind, limit, numeric) => {
+  #|   globalThis.__nodeMbt.wasm = {scan, threads, element, kind, limit, numeric};
   #| }
 
 ///|
 pub fn install() -> Unit {
-  expose(scan, element_type, external_name, limit_error, numeric)
+  expose(scan, thread_support, element_type, external_name, limit_error, numeric)
 }

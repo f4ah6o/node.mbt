@@ -1,4 +1,19 @@
 ///|
+test "buffer pool alignment uses the backing store anchor" {
+  for anchor = 0; anchor < 64; anchor = anchor + 8 {
+    let mut cursor = anchor
+    for width in [8, 16, 32, 64, 64, 16, 8] {
+      let offset = aligned_offset(cursor, anchor, width)
+      assert_true(offset >= cursor && offset < cursor + width)
+      assert_eq((offset - anchor) % width, 0)
+      cursor = offset + 7
+    }
+  }
+  assert_eq(aligned_offset(0x7fffffff, 0, 8), -1)
+  assert_eq(aligned_offset(3, 0, 6), -1)
+}
+
+///|
 test "UTF-8 validation consumes an incomplete final sequence only when flushing" {
   let prefix = b"A\xf0\x9f\x98"
   assert_eq(utf8_read(prefix, true, true), ("A", 3))

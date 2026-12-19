@@ -55,6 +55,25 @@ module.exports = async function () {
   record('restore', http.globalAgent === original);
   second.destroy();
 
+  // Applications using light-my-request stage and then remove a field so
+  // writeHead's additional fields remain visible through getHeaders().
+  for (const before of ['none', 'remove', 'set-remove']) {
+    const res = new http.ServerResponse({ method: 'GET', httpVersionMinor: 1, headers: {} });
+    if (before === 'set-remove') res.setHeader('X-Staged', 'first');
+    if (before !== 'none') res.removeHeader('X-Staged');
+    res.writeHead(404.5, { 'X-Rendered': 'second', 'Content-Type': 'application/json' });
+    record(before, res.statusCode, res.statusMessage, res.getHeaders());
+  }
+  for (const code of ['400.9', Infinity, 4294967497, 200n]) {
+    const res = new http.ServerResponse({ method: 'GET', httpVersionMinor: 1, headers: {} });
+    try {
+      res.writeHead(code);
+      record('status', String(code), res.statusCode, res.statusMessage);
+    } catch (err) {
+      record('status', String(code), err.name, err.code);
+    }
+  }
+
   const raw = ['X-Test', 'one', 'x-test', 'two', 'X-End', 'excluded'];
   const message = new http.IncomingMessage(null);
   message._addHeaderLines(raw, 4);
@@ -63,6 +82,13 @@ module.exports = async function () {
   record('fields', message[incoming.kHeadersCount], message.rawHeaders === raw, message.headers,
     message.headersDistinct, message.trailers, incoming.getRawHeader(message, 'x-test', false),
     incoming.getRawHeader(message, 'x-test', true), incoming.getRawHeader(message, 'x-end', false));
+  const lazy = new http.IncomingMessage(null);
+  lazy._addHeaderLines(['X-Name', 'initial', 'X-Test', 'value', 'X-Skip', 'excluded'], 4);
+  lazy.rawHeaders[1] = 'before';
+  record('lazy', Object.hasOwn(lazy, 'headers'), lazy.headers, lazy.headersDistinct);
+  lazy.headers = null;
+  lazy.rawHeaders[1] = 'after';
+  record('reloaded', lazy.headers, lazy.headersDistinct);
   record('ascii', incoming.asciiEqualIgnoreCase('X-Example', 'x-example'),
     incoming.asciiEqualIgnoreCase('X-Example', 'x-Example'), incoming.asciiEqualIgnoreCase('Ü', 'ü'));
   record('option', outgoing.parseUniqueHeadersOption(null),
@@ -95,6 +121,19 @@ module.exports = async function () {
     'GET / HTTP/1.1\r\nHost: local\r\nx-Test: a\r\nX-test: b\r\nConnection: close\r\n\r\n',
   ]);
   record('reply', reply.toString('latin1'));
+  const trailers = http.createServer((req, res) => {
+    const merged = req.trailers, distinct = req.trailersDistinct, raw = req.rawTrailers;
+    req.once('end', () => {
+      record('retained', merged === req.trailers, distinct === req.trailersDistinct,
+        raw === req.rawTrailers, merged, distinct, req.rawTrailers);
+      res.end('ok');
+    });
+    req.resume();
+  });
+  await exchange(trailers, [
+    'POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n',
+    '3\r\nabc\r\n0\r\nX-Final: yes\r\nX-Final: again\r\n\r\n',
+  ]);
   await upload(1024);
   await upload(131072);
 };

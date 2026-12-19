@@ -29,17 +29,51 @@ static void *shared_allocate(void *opaque, size_t size) {
     return store->bytes;
 }
 
+// Wasmtime owns external linear memories, which have no SharedBytes header.
+int nm_wasm_shared_retain(void *bytes);
+int nm_wasm_shared_release(void *bytes);
+int nm_wasm_shared_length(void *bytes, int length);
+
 static void shared_retain(void *opaque, void *bytes) {
+    if (nm_wasm_shared_retain(bytes)) return;
     atomic_fetch_add_explicit(&owner(bytes)->references, 1, memory_order_relaxed);
 }
 
 static void shared_release(void *opaque, void *bytes) {
+    if (nm_wasm_shared_release(bytes)) return;
     SharedBytes *store = owner(bytes);
     if (atomic_fetch_sub_explicit(&store->references, 1, memory_order_acq_rel) == 1)
         free(store);
 }
 
 int nm_qjs_view_flags(JSValueConst value);
+JSValue nm_qjs_protect_buffer(JSContext *, JSValueConst, int, JSValueConst *);
+
+static JSValue protect_pool(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc != 1) return JS_ThrowTypeError(ctx, "Expected a buffer pool");
+    JSValue status = nm_qjs_protect_buffer(ctx, self, argc, argv);
+    if (JS_IsException(status)) return status;
+    size_t length;
+    uint8_t *base = JS_GetArrayBuffer(ctx, &length, argv[0]);
+    if (!base) return JS_EXCEPTION;
+    // Align each pool's first allocation to a cache line, without exposing
+    // the backing store's address to JS.
+    return JS_NewUint32(ctx, (0u - (uintptr_t)base) & 63u);
+}
+
+// The caller has reserved a full alignment unit of trailing padding.
+// Return only the in-buffer displacement required by the requested view.
+static JSValue aligned_offset(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    uint32_t alignment;
+    if (argc != 2) return JS_ThrowTypeError(ctx, "Expected a buffer and alignment");
+    if (JS_ToUint32(ctx, &alignment, argv[1])) return JS_EXCEPTION;
+    size_t length;
+    uint8_t *base = JS_GetArrayBuffer(ctx, &length, argv[0]);
+    if (!base) return JS_EXCEPTION;
+    if (!alignment || alignment > length || (alignment & (alignment - 1)))
+        return JS_ThrowRangeError(ctx, "Invalid buffer alignment");
+    return JS_NewUint32(ctx, (0u - (uintptr_t)base) & (alignment - 1));
+}
 
 static JSValue view_flags(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     return JS_NewInt32(ctx, argc ? nm_qjs_view_flags(argv[0]) : -1);
@@ -49,6 +83,8 @@ static JSValue view_flags(JSContext *ctx, JSValueConst self, int argc, JSValueCo
 // QuickJS. The logical length, like the payload, belongs to the shared store.
 // Only the thread that owns a JS wrapper updates that wrapper and its views.
 static int shared_length(void *bytes, int desired) {
+    int external = nm_wasm_shared_length(bytes, desired);
+    if (external != -2) return external;
     atomic_int *length = &owner(bytes)->length;
     int current = atomic_load(length);
     if (desired < 0) return current;
@@ -109,6 +145,35 @@ static JSValue from_unicode(JSContext *ctx, const UChar *units, int32_t count) {
     u_strToUTF8(bytes, size, NULL, units, count, &err);
     JSValue result = U_SUCCESS(err) ? JS_NewStringLen(ctx, bytes, size) : JS_NULL;
     js_free(ctx, bytes);
+    return result;
+}
+
+// StringDecoder keeps incomplete sequences in MoonBit/JS. Once a large
+// chunk is complete, use the same ICU replacement semantics in a single
+// native conversion and avoid one interpreted loop iteration per byte.
+static JSValue utf8_chunk(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    size_t offset, length, size;
+    JSValue backing = JS_GetTypedArrayBuffer(ctx, argv[0], &offset, &length, NULL);
+    if (JS_IsException(backing)) return JS_EXCEPTION;
+    const uint8_t *data = JS_GetArrayBuffer(ctx, &size, backing);
+    JSValue result = JS_EXCEPTION;
+    if (!data) goto done;
+    if (offset > size || length > size - offset || length > INT32_MAX) {
+        result = JS_ThrowRangeError(ctx, "Invalid UTF-8 byte range");
+        goto done;
+    }
+    UChar *units = js_malloc(ctx, length * sizeof(*units));
+    if (!units) goto done;
+    UErrorCode err = U_ZERO_ERROR;
+    int32_t written, replaced;
+    u_strFromUTF8WithSub(units, (int32_t)length, &written, (const char *)data + offset,
+                         (int32_t)length, 0xfffd, &replaced, &err);
+    if (U_FAILURE(err)) result = JS_ThrowRangeError(ctx, "UTF-8 conversion failed");
+    else if (replaced) result = from_unicode(ctx, units, written);
+    else result = JS_NewStringLen(ctx, (const char *)data + offset, length);
+    js_free(ctx, units);
+done:
+    JS_FreeValue(ctx, backing);
     return result;
 }
 
@@ -232,6 +297,9 @@ int nm_install_buffer(JSContext *ctx, JSValueConst host) {
     if (!JS_IsRegisteredClass(rt, decoder_class) && JS_NewClass(rt, decoder_class, &klass) < 0)
         return -1;
     if (nm_bind(ctx, host, "viewFlags", view_flags, 1) < 0 ||
+        nm_bind(ctx, host, "protectBuffer", protect_pool, 1) < 0 ||
+        nm_bind(ctx, host, "bufferAlignedOffset", aligned_offset, 2) < 0 ||
+        nm_bind(ctx, host, "utf8Chunk", utf8_chunk, 1) < 0 ||
         nm_bind(ctx, host, "asciiOnly", ascii_only, 1) < 0 ||
         nm_bind(ctx, host, "decoderIndex", decoder_index, 1) < 0 ||
         nm_bind(ctx, host, "decoderOpen", decoder_open, 2) < 0 ||

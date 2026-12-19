@@ -16,6 +16,16 @@ HERE = Path(__file__).resolve().parent
 ENV = {"LANG": "C.UTF-8", "TZ": "UTC", "PATH": "", "NODE_DISABLE_COMPILE_CACHE": "1"}
 
 
+FLAGS = {
+    "gc-observer.mjs": ["--expose-gc", "--no-warnings"],
+    "test-performance-gc.js": ["--expose-gc", "--no-warnings"],
+    "eventsource.mjs": ["--experimental-eventsource", "--no-warnings"],
+    "eventsource-http.mjs": ["--experimental-eventsource", "--no-warnings"],
+    "test-eventsource.js": ["--experimental-eventsource"],
+    "test-websocket-disabled.js": ["--no-experimental-websocket"],
+}
+
+
 def digest(file):
     return hashlib.sha256(file.read_bytes()).hexdigest()
 
@@ -121,8 +131,9 @@ def main():
                 inputs.append((path, "official"))
     for fixture, kind in inputs:
         with tempfile.TemporaryDirectory(prefix="node-mbt-web-") as temp:
-            expected = invoke([node, fixture], temp)
-            actual = invoke([runtime, fixture], temp)
+            flags = FLAGS.get(fixture.name, [])
+            expected = invoke([node, *flags, fixture], temp)
+            actual = invoke([runtime, *flags, fixture], temp)
         record(report, fixture.name, kind, fixture, expected, actual)
     storage_pairs(report, node, runtime)
     report["summary"] = dict(Counter(entry["status"] for entry in report["tests"]))

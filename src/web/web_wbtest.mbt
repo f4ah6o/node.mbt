@@ -345,3 +345,34 @@ test "session keys follow UTF-16LE byte order including prefixes" {
   assert_true(store.put("ab", "value"))
   assert_eq(store.keys(), ["", "☃", "11", "a", "aa", "ab", "b"])
 }
+
+///|
+test "event stream commits blank line, CRLF across chunks and data without colon" {
+  let stream = EventStream::new("", 3000)
+  let log : Array[String] = []
+  let emit = (kind, data, id, retry, present) => {
+    log.push("\{kind}:\{data}:\{id}:\{retry}:\{present}")
+    true
+  }
+  for
+    chunk in [
+      ": ignored\rid: 3\r", "\nretry: 01\nevent: tick\nda", "ta:  一\r", "data: 🌎\r\n\r",
+      "\ndata\n\nid: bad\u0000id\nretry: 2s\n\n", "id\nretry: 2147483648\ndata:final\n\ndata: unfinished\n",
+    ] {
+    stream.feed(chunk, emit)
+  }
+  assert_eq(log, [
+    "tick: 一\n🌎:3:1:true", "message::3:1:true", "message::3:1:false", "message:final::1:true",
+  ])
+}
+
+///|
+test "event stream close inside listener stops dispatch for remaining data" {
+  let stream = EventStream::new("", 3000)
+  let log : Array[String] = []
+  stream.feed("data: one\n\ndata: two\n\n", (_, data, _, _, _) => {
+    log.push(data)
+    false
+  })
+  assert_eq(log, ["one"])
+}

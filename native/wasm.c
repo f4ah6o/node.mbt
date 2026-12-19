@@ -3,6 +3,7 @@
 #include "host.h"
 #include <wasmtime.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -11,6 +12,7 @@
 void nm_qjs_wasm_buffer(JSValueConst value, uint8_t *base, int length, int maximum,
                        int (*resize)(void *, int, uint8_t **));
 int nm_qjs_interrupt_requested(JSRuntime *rt);
+JSValue nm_qjs_managed_shared(JSContext *ctx, uint8_t *data, int length, int maximum);
 
 typedef struct EngineClock {
     wasm_engine_t *engine;
@@ -66,6 +68,10 @@ struct Store {
     int stopped;
 };
 
+// Shared linear memories are portable across stores only when their
+// engine is the same. Stores, JS contexts and callbacks remain thread-local.
+static pthread_mutex_t engine_gate = PTHREAD_MUTEX_INITIALIZER;
+static EngineClock *process_clock;
 static uv_once_t once = UV_ONCE_INIT;
 static JSClassID clock_class, module_class, store_class;
 
@@ -112,8 +118,20 @@ static void tick(void *opaque) {
     uv_mutex_unlock(&clock->mutex);
 }
 
+static void retain_clock(EngineClock *clock) {
+    pthread_mutex_lock(&engine_gate);
+    ++clock->refs;
+    pthread_mutex_unlock(&engine_gate);
+}
+
 static void release_clock(EngineClock *clock) {
-    if (--clock->refs) return;
+    pthread_mutex_lock(&engine_gate);
+    if (--clock->refs) {
+        pthread_mutex_unlock(&engine_gate);
+        return;
+    }
+    process_clock = NULL;
+    pthread_mutex_unlock(&engine_gate);
     uv_mutex_lock(&clock->mutex);
     clock->closing = 1;
     uv_cond_signal(&clock->wake);
@@ -138,9 +156,9 @@ static void finish_module(JSRuntime *rt, JSValue value) {
     free(module);
 }
 
-static JSValue new_clock(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+static EngineClock *create_clock(void) {
     EngineClock *clock = calloc(1, sizeof(*clock));
-    if (!clock) return JS_ThrowOutOfMemory(ctx);
+    if (!clock) return NULL;
     wasm_config_t *config = wasm_config_new();
     // Explicit bounds checks keep trap handling local to this embedded engine.
     wasmtime_config_signals_based_traps_set(config, false);
@@ -149,27 +167,23 @@ static JSValue new_clock(JSContext *ctx, JSValueConst self, int argc, JSValueCon
     // while avoiding the long optimizing pass on multi-megabyte toolchains.
     wasmtime_config_cranelift_opt_level_set(config, WASMTIME_OPT_LEVEL_NONE);
     wasmtime_config_cranelift_regalloc_algorithm_set(config, WASMTIME_REGALLOC_SINGLE_PASS);
-    wasmtime_config_wasm_threads_set(config, false);
+    wasmtime_config_wasm_threads_set(config, true);
+    wasmtime_config_shared_memory_set(config, true);
     wasmtime_config_wasm_memory64_set(config, false);
     wasmtime_config_wasm_exceptions_set(config, false);
     wasmtime_config_wasm_gc_set(config, false);
     wasmtime_config_wasm_function_references_set(config, false);
     wasmtime_config_memory_may_move_set(config, false);
     wasmtime_config_epoch_interruption_set(config, true);
-    wasmtime_config_max_wasm_stack_set(config, 128 * 1024);
+    // Baseline register allocation spills more Rust temporaries to the stack.
+    // Leave headroom for callbacks inside the native thread's host reserve.
+    wasmtime_config_max_wasm_stack_set(config, 1024 * 1024);
     clock->engine = wasm_engine_new_with_config(config);
     if (!clock->engine) goto fail;
     if (uv_mutex_init(&clock->mutex)) goto fail;
     if (uv_cond_init(&clock->wake)) goto fail_mutex;
     if (uv_thread_create(&clock->thread, tick, clock)) goto fail_cond;
-    clock->refs = 1;
-    JSValue handle = JS_NewObjectClass(ctx, clock_class);
-    if (JS_IsException(handle)) {
-        release_clock(clock);
-        return handle;
-    }
-    JS_SetOpaque(handle, clock);
-    return handle;
+    return clock;
 fail_cond:
     uv_cond_destroy(&clock->wake);
 fail_mutex:
@@ -177,7 +191,23 @@ fail_mutex:
 fail:
     if (clock->engine) wasm_engine_delete(clock->engine);
     free(clock);
-    return JS_ThrowInternalError(ctx, "Cannot initialize WebAssembly engine");
+    return NULL;
+}
+
+static JSValue new_clock(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    JSValue handle = JS_NewObjectClass(ctx, clock_class);
+    if (JS_IsException(handle)) return handle;
+    pthread_mutex_lock(&engine_gate);
+    if (!process_clock) process_clock = create_clock();
+    EngineClock *clock = process_clock;
+    if (clock) ++clock->refs;
+    pthread_mutex_unlock(&engine_gate);
+    if (!clock) {
+        JS_FreeValue(ctx, handle);
+        return JS_ThrowInternalError(ctx, "Cannot initialize WebAssembly engine");
+    }
+    JS_SetOpaque(handle, clock);
+    return handle;
 }
 
 static JSValue compile_module(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
@@ -208,7 +238,7 @@ static JSValue compile_module(JSContext *ctx, JSValueConst self, int argc, JSVal
         free(module);
         return handle;
     }
-    ++clock->refs;
+    retain_clock(clock);
     module->clock = clock;
     module->code = code;
     JS_SetOpaque(handle, module);
@@ -260,6 +290,10 @@ static JSValue describe(JSContext *ctx, const wasm_externtype_t *type) {
         const wasm_globaltype_t *g = wasm_externtype_as_globaltype_const(type);
         if (set(ctx, info, "value", JS_NewInt32(ctx, value_kind(wasm_globaltype_content(g)))) < 0 ||
             set(ctx, info, "mutable", JS_NewBool(ctx, wasm_globaltype_mutability(g) == WASM_VAR)) < 0)
+            goto fail;
+    } else if (kind == WASM_EXTERN_MEMORY) {
+        const wasm_memorytype_t *m = wasm_externtype_as_memorytype_const(type);
+        if (set(ctx, info, "shared", JS_NewBool(ctx, wasmtime_memorytype_isshared(m))) < 0)
             goto fail;
     } else if (kind == WASM_EXTERN_TABLE) {
         const wasm_tabletype_t *t = wasm_externtype_as_tabletype_const(type);
@@ -385,7 +419,7 @@ static JSValue new_store(JSContext *ctx, JSValueConst self, int argc, JSValueCon
     }
     store->cx = wasmtime_store_context(store->store);
     store->clock = clock;
-    ++clock->refs;
+    retain_clock(clock);
     store->refs = 1;
     store->runtime = JS_GetRuntime(ctx);
     store->error = JS_UNDEFINED;
@@ -419,7 +453,7 @@ static int same_item(const wasmtime_extern_t *a, const wasmtime_extern_t *b) {
 }
 
 static JSValue intern(JSContext *ctx, Store *store, wasmtime_extern_t item) {
-    if (item.kind > WASMTIME_EXTERN_MEMORY) {
+    if (item.kind > WASMTIME_EXTERN_SHAREDMEMORY) {
         wasmtime_extern_delete(&item);
         return reject(ctx, 4, "WebAssembly export type");
     }
@@ -460,6 +494,110 @@ static Entry *lookup(JSContext *ctx, Store *store, JSValueConst key, int kind) {
     return store->entries[i];
 }
 
+// QuickJS's SAB codec and the Worker queue retain a raw data pointer. Keep
+// the corresponding Wasmtime reference alive even after its original store
+// and thread exit. Ordinary SABs have their own inline header in buffer.c.
+typedef struct Shared {
+    struct Shared *next;
+    EngineClock *clock;
+    wasmtime_sharedmemory_t *memory;
+    uint8_t *base;
+    size_t references;
+} Shared;
+
+static pthread_mutex_t shared_gate = PTHREAD_MUTEX_INITIALIZER;
+static Shared *shared_list;
+static atomic_uint shared_count;
+
+static Shared **find_shared(void *bytes) {
+    Shared **slot = &shared_list;
+    while (*slot && (*slot)->base != bytes) slot = &(*slot)->next;
+    return slot;
+}
+
+int nm_wasm_shared_retain(void *bytes) {
+    if (!atomic_load(&shared_count)) return 0;
+    pthread_mutex_lock(&shared_gate);
+    Shared *item = *find_shared(bytes);
+    if (item) ++item->references;
+    pthread_mutex_unlock(&shared_gate);
+    return item != NULL;
+}
+
+int nm_wasm_shared_release(void *bytes) {
+    if (!atomic_load(&shared_count)) return 0;
+    pthread_mutex_lock(&shared_gate);
+    Shared **slot = find_shared(bytes);
+    Shared *item = *slot;
+    if (!item || --item->references) {
+        pthread_mutex_unlock(&shared_gate);
+        return item != NULL;
+    }
+    *slot = item->next;
+    atomic_fetch_sub(&shared_count, 1);
+    pthread_mutex_unlock(&shared_gate);
+    wasmtime_sharedmemory_delete(item->memory);
+    release_clock(item->clock);
+    free(item);
+    return 1;
+}
+
+int nm_wasm_shared_length(void *bytes, int desired) {
+    if (!atomic_load(&shared_count)) return -2;
+    pthread_mutex_lock(&shared_gate);
+    Shared *item = *find_shared(bytes);
+    int result = -2;
+    if (item) {
+        size_t size = wasmtime_sharedmemory_data_size(item->memory);
+        result = size <= INT32_MAX ? (int)size : -1;
+        if (desired >= 0 && desired != result) {
+            if ((size_t)desired < size || desired % 65536) {
+                result = -1;
+            } else {
+                uint64_t old;
+                wasmtime_error_t *err = wasmtime_sharedmemory_grow(
+                    item->memory, ((size_t)desired - size) / 65536, &old);
+                if (err) {
+                    wasmtime_error_delete(err);
+                    result = -1;
+                } else {
+                    result = desired;
+                }
+            }
+        }
+    }
+    pthread_mutex_unlock(&shared_gate);
+    return result;
+}
+
+static JSValue share_buffer(JSContext *ctx, Entry *entry, int length) {
+    wasmtime_sharedmemory_t *memory = entry->item.of.sharedmemory;
+    uint8_t *bytes = wasmtime_sharedmemory_data(memory);
+    if (!bytes) return reject(ctx, 4, "WebAssembly shared memory without a base address");
+    pthread_mutex_lock(&shared_gate);
+    Shared *item = *find_shared(bytes);
+    if (!item) {
+        item = calloc(1, sizeof(*item));
+        if (!item) {
+            pthread_mutex_unlock(&shared_gate);
+            return JS_ThrowOutOfMemory(ctx);
+        }
+        item->clock = entry->owner->clock;
+        retain_clock(item->clock);
+        item->memory = wasmtime_sharedmemory_clone(memory);
+        item->base = bytes;
+        item->next = shared_list;
+        shared_list = item;
+        atomic_fetch_add(&shared_count, 1);
+    }
+    // Hold a temporary reference while the constructor invokes sab_dup.
+    ++item->references;
+    pthread_mutex_unlock(&shared_gate);
+    JSValue buffer = nm_qjs_managed_shared(ctx, bytes, length, entry->maximum);
+    nm_wasm_shared_release(bytes);
+    return buffer;
+}
+
 static JSContext *enter(Store *store, JSContext *ctx) {
     JSContext *previous = store->active;
     store->active = ctx;
@@ -476,7 +614,8 @@ static void release_buffer(JSRuntime *rt, void *opaque, void *data) {
 }
 
 static void drop_buffer(JSContext *ctx, Entry *entry) {
-    JS_DetachArrayBuffer(ctx, entry->buffer);
+    if (entry->item.kind != WASMTIME_EXTERN_SHAREDMEMORY)
+        JS_DetachArrayBuffer(ctx, entry->buffer);
     JS_FreeValue(ctx, entry->buffer);
     entry->buffer = JS_UNDEFINED;
 }
@@ -510,6 +649,11 @@ static void refresh_buffers(Store *store) {
     for (size_t i = 0; i < store->count; ++i) {
         Entry *entry = store->entries[i];
         if (JS_IsUndefined(entry->buffer)) continue;
+        if (entry->item.kind == WASMTIME_EXTERN_SHAREDMEMORY) {
+            size_t n = wasmtime_sharedmemory_data_size(entry->item.of.sharedmemory);
+            if (n != entry->length && entry->maximum < 0) drop_buffer(store->active, entry);
+            continue;
+        }
         size_t n = wasmtime_memory_data_size(store->cx, &entry->item.of.memory);
         if (n == entry->length) continue;
         if (entry->maximum >= 0) update_buffer(entry, n);
@@ -767,6 +911,9 @@ static JSValue new_instance(JSContext *ctx, JSValueConst self, int argc, JSValue
             JS_FreeValue(ctx, arg);
             if (failed) goto done;
         } else {
+            if (kind == WASM_EXTERN_MEMORY &&
+                wasmtime_memorytype_isshared(wasm_externtype_as_memorytype_const(type)))
+                kind = WASMTIME_EXTERN_SHAREDMEMORY;
             Entry *entry = lookup(ctx, store, arg, kind);
             JS_FreeValue(ctx, arg);
             if (!entry) goto done;
@@ -879,22 +1026,100 @@ static JSValue new_memory(JSContext *ctx, JSValueConst self, int argc, JSValueCo
     uint32_t initial, maximum;
     if (JS_ToUint32(ctx, &initial, argv[1]) || JS_ToUint32(ctx, &maximum, argv[2]))
         return JS_EXCEPTION;
+    bool shared = argc > 3 && JS_ToBool(ctx, argv[3]);
+    if (shared && maximum > INT32_MAX / 65536)
+        return reject(ctx, 4, "WebAssembly shared memory above QuickJS limit");
     wasm_memorytype_t *type;
     wasmtime_error_t *err = wasmtime_memorytype_new(initial, maximum != UINT32_MAX,
-        maximum, false, false, 16, &type);
+        maximum, false, shared, 16, &type);
     if (err) return report(ctx, 5, err);
     wasmtime_extern_t item = { .kind = WASMTIME_EXTERN_MEMORY };
-    err = wasmtime_memory_new(store->cx, type, &item.of.memory);
+    if (shared) {
+        item.kind = WASMTIME_EXTERN_SHAREDMEMORY;
+        err = wasmtime_sharedmemory_new(store->clock->engine, type, &item.of.sharedmemory);
+    } else {
+        err = wasmtime_memory_new(store->cx, type, &item.of.memory);
+    }
     wasm_memorytype_delete(type);
     if (err) return report(ctx, 5, err);
     return intern(ctx, store, item);
 }
 
+static int shared_maximum(const wasmtime_sharedmemory_t *memory) {
+    wasm_memorytype_t *type = wasmtime_sharedmemory_type(memory);
+    uint64_t pages;
+    bool bounded = wasmtime_memorytype_maximum(type, &pages);
+    wasm_memorytype_delete(type);
+    return bounded && pages <= INT32_MAX / 65536 ? (int)(pages * 65536) : -1;
+}
+
+static JSValue adopt_shared(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    Store *store = JS_GetOpaque2(ctx, argv[0], store_class);
+    if (!store) return JS_EXCEPTION;
+    size_t length;
+    uint8_t *data = JS_GetArrayBuffer(ctx, &length, argv[1]);
+    if (!data) return JS_EXCEPTION;
+    pthread_mutex_lock(&shared_gate);
+    Shared *item = *find_shared(data);
+    wasmtime_sharedmemory_t *memory = item && item->clock == store->clock
+        ? wasmtime_sharedmemory_clone(item->memory) : NULL;
+    pthread_mutex_unlock(&shared_gate);
+    if (!memory) return JS_ThrowTypeError(ctx, "Expected shared WebAssembly memory");
+    wasmtime_extern_t value = { .kind = WASMTIME_EXTERN_SHAREDMEMORY, .of.sharedmemory = memory };
+    JSValue key = intern(ctx, store, value);
+    if (JS_IsException(key)) return key;
+    Entry *entry = lookup(ctx, store, key, WASMTIME_EXTERN_SHAREDMEMORY);
+    if (!entry) return JS_EXCEPTION;
+    entry->buffer = JS_DupValue(ctx, argv[1]);
+    entry->length = length;
+    entry->maximum = JS_ToBool(ctx, argv[2]) ? shared_maximum(memory) : -1;
+    return key;
+}
+
+static JSValue shared_memory_op(JSContext *ctx, Entry *entry, int argc, JSValueConst *argv) {
+    wasmtime_sharedmemory_t *memory = entry->item.of.sharedmemory;
+    if (argc >= 3 && JS_IsBool(argv[2])) {
+        int maximum = -1;
+        if (JS_ToBool(ctx, argv[2])) {
+            maximum = shared_maximum(memory);
+            if (maximum < 0)
+                return reject(ctx, 4, "WebAssembly.Memory.toResizableBuffer above QuickJS limit");
+        }
+        if (entry->maximum != maximum && !JS_IsUndefined(entry->buffer)) drop_buffer(ctx, entry);
+        entry->maximum = maximum;
+    } else if (argc >= 3) {
+        uint32_t delta;
+        if (JS_ToUint32(ctx, &delta, argv[2])) return JS_EXCEPTION;
+        uint64_t old;
+        pthread_mutex_lock(&shared_gate);
+        wasmtime_error_t *err = wasmtime_sharedmemory_grow(memory, delta, &old);
+        pthread_mutex_unlock(&shared_gate);
+        if (err) return report(ctx, 5, err);
+        if (entry->maximum < 0 && !JS_IsUndefined(entry->buffer)) drop_buffer(ctx, entry);
+        return JS_NewUint32(ctx, old);
+    }
+    size_t length = wasmtime_sharedmemory_data_size(memory);
+    if (length > INT32_MAX) return reject(ctx, 4, "WebAssembly shared memory above QuickJS limit");
+    if (entry->maximum < 0 && entry->length != length && !JS_IsUndefined(entry->buffer))
+        drop_buffer(ctx, entry);
+    if (JS_IsUndefined(entry->buffer)) {
+        JSValue buffer = share_buffer(ctx, entry, (int)length);
+        if (JS_IsException(buffer)) return buffer;
+        entry->buffer = buffer;
+        entry->length = length;
+    }
+    return JS_DupValue(ctx, entry->buffer);
+}
+
 static JSValue memory_op(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     Store *store = JS_GetOpaque2(ctx, argv[0], store_class);
     if (!store) return JS_EXCEPTION;
-    Entry *entry = lookup(ctx, store, argv[1], WASMTIME_EXTERN_MEMORY);
+    Entry *entry = lookup(ctx, store, argv[1], -1);
     if (!entry) return JS_EXCEPTION;
+    if (entry->item.kind == WASMTIME_EXTERN_SHAREDMEMORY)
+        return shared_memory_op(ctx, entry, argc, argv);
+    if (entry->item.kind != WASMTIME_EXTERN_MEMORY)
+        return JS_ThrowTypeError(ctx, "Invalid WebAssembly memory");
     wasmtime_memory_t *memory = &entry->item.of.memory;
     if (argc >= 3 && JS_IsBool(argv[2])) {
         int maximum = -1;
@@ -1060,7 +1285,8 @@ int nm_install_wasm(JSContext *ctx, JSValueConst host) {
         nm_bind(ctx, host, "wasmType", item_type, 2) < 0 ||
         nm_bind(ctx, host, "wasmCall", call_func, 3) < 0 ||
         nm_bind(ctx, host, "wasmBridge", bridge, 4) < 0 ||
-        nm_bind(ctx, host, "wasmNewMemory", new_memory, 3) < 0 ||
+        nm_bind(ctx, host, "wasmNewMemory", new_memory, 4) < 0 ||
+        nm_bind(ctx, host, "wasmAdoptMemory", adopt_shared, 3) < 0 ||
         nm_bind(ctx, host, "wasmMemory", memory_op, 2) < 0 ||
         nm_bind(ctx, host, "wasmNewGlobal", new_global, 4) < 0 ||
         nm_bind(ctx, host, "wasmGlobal", global_op, 2) < 0 ||

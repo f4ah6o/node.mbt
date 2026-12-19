@@ -8,6 +8,7 @@ priv struct GlobCursor {
   mut matched : Bool
   mut subtree : Bool
   mut directory : Bool
+  mut globstar : Bool
 }
 
 ///|
@@ -18,6 +19,7 @@ fn GlobCursor::new(tokens : FixedArray[String]) -> GlobCursor {
     matched: false,
     subtree: false,
     directory: false,
+    globstar: false,
   }
   cursor.active[0] = true
   cursor.close()
@@ -34,6 +36,7 @@ fn GlobCursor::close(self : GlobCursor) -> Unit {
     }
     self.subtree = true
     if token == "**" {
+      self.globstar = true
       if i + 1 == n {
         self.directory = true
       } else {
@@ -56,6 +59,7 @@ fn GlobCursor::advance(
     matched: false,
     subtree: false,
     directory: false,
+    globstar: false,
   }
   for i, token in self.tokens {
     if !self.active[i] {
@@ -83,9 +87,10 @@ extern "js" fn bind_glob(
   matched : (GlobCursor) -> Bool,
   subtree : (GlobCursor) -> Bool,
   directory : (GlobCursor) -> Bool,
+  globstar : (GlobCursor) -> Bool,
 ) -> Unit =
-  #| (create, advance, matched, subtree, directory) => {
-  #|   globalThis.__nodeMbt.fsGlobCore = { create, advance, matched, subtree, directory };
+  #| (create, advance, matched, subtree, directory, globstar) => {
+  #|   globalThis.__nodeMbt.fsGlobCore = { create, advance, matched, subtree, directory, globstar };
   #| }
 
 ///|
@@ -96,5 +101,6 @@ fn install_glob() -> Unit {
     cursor => cursor.matched,
     cursor => cursor.subtree,
     cursor => cursor.directory,
+    cursor => cursor.globstar,
   )
 }

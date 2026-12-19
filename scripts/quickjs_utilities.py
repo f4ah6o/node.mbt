@@ -3,13 +3,214 @@
 
 def adapt_utilities(source: str) -> str:
     # Avoid storing receivers, functions or other JS values in frame snapshots.
-    # Two flags supplied at entry are sufficient to describe a constructor call
-    # and distinguish a plain function call from one with a receiver.
+    # The active frame borrows its receiver from the caller (or the async
+    # function state's this_val). Only primitive labels enter the snapshot.
     def replace(old: str, new: str) -> None:
         nonlocal source
         if source.count(old) != 1:
             raise SystemExit("QuickJS layout changed; review " + old)
         source = source.replace(old, new)
+
+    # The comparator is observable even for identical values. For small
+    # arrays, compare the incoming element against the existing prefix in
+    # the direction used by V8. Keep all value slots owned by the original
+    # array on both success and exception.
+    replace("""        /* custom sort function is specified as returning 0 for identical
+         * objects: avoid method call overhead.
+         */
+        if (!memcmp(&ap->val, &bp->val, sizeof(ap->val)))
+            goto cmp_same;
+""", "")
+    replace("cmp_same:\n    /* make sort stable: compare array offsets */",
+            "    /* make sort stable: compare array offsets */")
+    field = "    rqsort(array, pos, sizeof(*array), js_array_cmp_generic, &asc);"
+    replace(field, """    if (asc.has_method && pos <= 64) {
+        size_t prefix = 1;
+        if (pos >= 8) {
+            int descending = js_array_cmp_generic(array + 1, array, &asc) < 0;
+            prefix = 2;
+            while (!asc.exception && prefix < pos &&
+                   (js_array_cmp_generic(array + prefix, array + prefix - 1, &asc) < 0) == descending)
+                ++prefix;
+            if (descending && !asc.exception) {
+                for (size_t j = 0; j < prefix / 2; ++j) {
+                    ValueSlot saved = array[j];
+                    array[j] = array[prefix - j - 1];
+                    array[prefix - j - 1] = saved;
+                }
+            }
+        }
+        for (; !asc.exception && prefix < pos; ++prefix) {
+            size_t left = 0, right = prefix;
+            while (!asc.exception && left < right) {
+                size_t mid = left + (right - left) / 2;
+                if (js_array_cmp_generic(array + prefix, array + mid, &asc) < 0)
+                    right = mid;
+                else
+                    left = mid + 1;
+            }
+            if (!asc.exception && left < prefix) {
+                ValueSlot saved = array[prefix];
+                memmove(array + left + 1, array + left, (prefix - left) * sizeof(*array));
+                array[left] = saved;
+            }
+        }
+    } else {
+        rqsort(array, pos, sizeof(*array), js_array_cmp_generic, &asc);
+    }""")
+
+    # A missing accessor's property name belongs in the TypeError. Only
+    # consult built-in class metadata. Never invoke getters or toString.
+    replace("static int call_setter(JSContext *ctx, JSObject *setter,",
+            "static int call_setter(JSContext *ctx, JSAtom prop, JSObject *setter,")
+    for callee in ("pr->u.getset.setter", "setter"):
+        old = f"call_setter(ctx, {callee}, this_obj, val, flags)"
+        if source.count(old) != (2 if callee.startswith("pr") else 1):
+            raise SystemExit("QuickJS setter layout changed")
+        source = source.replace(old, f"call_setter(ctx, prop, {callee}, this_obj, val, flags)")
+    replace('            JS_ThrowTypeError(ctx, "no setter for property");',
+            "            nm_assignment_error(ctx, this_obj, prop, TRUE);")
+    # Keep JS assignment diagnostics separate from lexical binding errors.
+    # Use the actual receiver, even for a property found on its prototype.
+    field = "static int JS_ThrowTypeErrorReadOnly(JSContext *ctx, int flags, JSAtom atom)"
+    replace(field, r"""const char *nm_qjs_object_kind(JSValueConst value);
+
+static const char *nm_assignment_label(JSContext *ctx, JSValueConst value,
+                                      char *buf, size_t capacity)
+{
+    if (!JS_IsObject(value)) {
+        if (JS_IsString(value)) {
+            const char *text = JS_ToCString(ctx, value);
+            snprintf(buf, capacity, "%s", text ? text : "");
+            JS_FreeCString(ctx, text);
+            return "string";
+        }
+        snprintf(buf, capacity, "[object Object]");
+        return "object";
+    }
+    JSObject *obj = JS_VALUE_GET_OBJ(value);
+    int id = obj->class_id;
+    if (id == JS_CLASS_ERROR) {
+        const char *name = get_prop_string(ctx, value, JS_ATOM_name);
+        const char *message = get_prop_string(ctx, value, JS_ATOM_message);
+        snprintf(buf, capacity, "%s%s%s", name ? name : "Error",
+                 message && *message ? ": " : "", message ? message : "");
+        JS_FreeCString(ctx, name);
+        JS_FreeCString(ctx, message);
+        return "object";
+    }
+    if (JS_IsFunction(ctx, value)) {
+        if (js_class_has_bytecode(id)) {
+            JSFunctionBytecode *b = obj->u.func.function_bytecode;
+            if (b->has_debug && b->debug.source) {
+                char file[ATOM_GET_STR_BUF_SIZE];
+                const char *name = JS_AtomGetStr(ctx, file, sizeof(file), b->debug.filename);
+                if (strcmp(name, "node.mbt:bootstrap")) {
+                    snprintf(buf, capacity, "%.*s", (int)b->debug.source_len, b->debug.source);
+                    return "function";
+                }
+            }
+        }
+        const char *name = get_prop_string(ctx, value, JS_ATOM_name);
+        snprintf(buf, capacity, "function %s() { [native code] }", name ? name : "");
+        JS_FreeCString(ctx, name);
+        return "function";
+    }
+    // A custom toString changes the diagnostic to the object's tag. Read
+    // only data descriptors, never invoke toString, accessors or proxy traps.
+    JSValueConst base_value = ctx->class_proto[JS_CLASS_OBJECT];
+    JSObject *base = JS_IsObject(base_value) ? JS_VALUE_GET_OBJ(base_value) : NULL;
+    JSProperty *standard;
+    JSShapeProperty *original = base ? find_own_property(&standard, base, JS_ATOM_toString) : NULL;
+    int seen_method = FALSE, ordinary = FALSE, seen_tag = FALSE;
+    const char *tag = NULL;
+    for (JSObject *p = obj; p && p->class_id != JS_CLASS_PROXY; p = p->shape->proto) {
+        JSProperty *prop;
+        JSShapeProperty *shape;
+        if (!seen_method && (shape = find_own_property(&prop, p, JS_ATOM_toString))) {
+            seen_method = TRUE;
+            ordinary = p == base ||
+                (original && (original->flags & JS_PROP_TMASK) == JS_PROP_NORMAL &&
+                 (shape->flags & JS_PROP_TMASK) == JS_PROP_NORMAL &&
+                 JS_StrictEq(ctx, standard->u.value, prop->u.value));
+        }
+        if (!seen_tag && (shape = find_own_property(&prop, p, JS_ATOM_Symbol_toStringTag))) {
+            seen_tag = TRUE;
+            if ((shape->flags & JS_PROP_TMASK) == JS_PROP_NORMAL && JS_IsString(prop->u.value))
+                tag = JS_ToCString(ctx, prop->u.value);
+        }
+        if (seen_method && seen_tag) break;
+    }
+    const char *kind = nm_qjs_object_kind(value);
+    if (!ordinary && id != JS_CLASS_PROXY) {
+        snprintf(buf, capacity, "[object %s]", tag ? tag : kind ? kind : "Object");
+        JS_FreeCString(ctx, tag);
+        return "object";
+    }
+    JS_FreeCString(ctx, tag);
+    const char *name = NULL;
+    for (JSObject *p = obj; p; p = p->shape->proto) {
+        if (p->class_id == JS_CLASS_PROXY) break;
+        JSProperty *pr;
+        JSShapeProperty *desc = find_own_property(&pr, p, JS_ATOM_constructor);
+        if (!desc) continue;
+        if ((desc->flags & JS_PROP_TMASK) == JS_PROP_NORMAL && JS_IsFunction(ctx, pr->u.value))
+            name = get_prop_string(ctx, pr->u.value, JS_ATOM_name);
+        break;
+    }
+    if (name && *name)
+        snprintf(buf, capacity, "#<%s>", name);
+    else if (id == JS_CLASS_PROXY)
+        snprintf(buf, capacity, "#<Object>");
+    else
+        snprintf(buf, capacity, "[object %s]", kind ? kind : "Object");
+    JS_FreeCString(ctx, name);
+    return "object";
+}
+
+static int nm_assignment_error(JSContext *ctx, JSValueConst receiver, JSAtom prop, int getter)
+{
+    char name[ATOM_GET_STR_BUF_SIZE], key[ATOM_GET_STR_BUF_SIZE + 9], label[384];
+    const char *text = JS_AtomGetStr(ctx, name, sizeof(name), prop);
+    if (!JS_AtomIsString(ctx, prop)) {
+        snprintf(key, sizeof(key), "Symbol(%s)", text);
+        text = key;
+    }
+    const char *type = nm_assignment_label(ctx, receiver, label, sizeof(label));
+    if (getter)
+        JS_ThrowTypeError(ctx, "Cannot set property %s of %s which has only a getter", text, label);
+    else
+        JS_ThrowTypeError(ctx, "Cannot assign to read only property '%s' of %s '%s'", text, type, label);
+    return -1;
+}
+
+static int nm_read_only(JSContext *ctx, JSValueConst receiver, JSAtom prop, int flags)
+{
+    if ((flags & JS_PROP_THROW) || ((flags & JS_PROP_THROW_STRICT) && is_strict_mode(ctx)))
+        return nm_assignment_error(ctx, receiver, prop, FALSE);
+    return FALSE;
+}
+
+""" + field)
+    replace("return JS_ThrowTypeErrorReadOnly(ctx, flags, prop);",
+            "return nm_read_only(ctx, this_obj, prop, flags);")
+    old = "return JS_ThrowTypeErrorReadOnly(ctx, flags, JS_ATOM_length);"
+    if source.count(old) != 3:
+        raise SystemExit("QuickJS array length handling changed")
+    source = source.replace(old, "return nm_read_only(ctx, JS_MKPTR(JS_TAG_OBJECT, p), JS_ATOM_length, flags);")
+    field = "                /* even on a primitive type we can have setters on the prototype */"
+    replace(field, """                if (JS_IsString(this_obj)) {
+                    uint32_t idx;
+                    if (JS_AtomIsArrayIndex(ctx, &idx, prop) && idx < JS_VALUE_GET_STRING(this_obj)->len) {
+                        JS_FreeValue(ctx, val);
+                        return nm_read_only(ctx, this_obj, prop, flags);
+                    }
+                }
+""" + field)
+    replace("""                if (type == JS_THROW_VAR_RO)
+                    JS_ThrowTypeErrorReadOnly(ctx, JS_PROP_THROW, atom);""",
+            """                if (type == JS_THROW_VAR_RO)
+                    JS_ThrowTypeError(ctx, "Assignment to constant variable.");""")
 
     # Match the public TypeError text at the engine throw site. A computed
     # key that is an object must never run user-defined coercion on this path.
@@ -96,37 +297,135 @@ static int nm_keep_weak_target(JSContext *ctx, JSWeakRefData *wrd, JSValueConst 
     }""")
 
     field = "    int js_mode; /* not supported for C functions */"
-    replace(field, field + "\n    uint8_t nm_constructor, nm_toplevel;")
+    replace(field, field + "\n    uint8_t nm_constructor, nm_toplevel;\n    JSValueConst nm_receiver;")
     replace("    sf->js_mode = 0;", """    sf->js_mode = 0;
     sf->nm_constructor = 0;
+    sf->nm_receiver = JS_UNDEFINED;
     sf->nm_toplevel = 1;""")
     replace("    sf->js_mode = b->js_mode;", """    sf->js_mode = b->js_mode;
     sf->nm_constructor = (flags & JS_CALL_FLAG_CONSTRUCTOR) != 0;
+    sf->nm_receiver = this_obj;
     sf->nm_toplevel = JS_IsUndefined(this_obj) || JS_IsNull(this_obj) ||
         JS_StrictEq(caller_ctx, this_obj, b->realm->global_obj);""")
     replace("    sf->js_mode = b->js_mode | JS_MODE_ASYNC;", """    sf->js_mode = b->js_mode | JS_MODE_ASYNC;
     sf->nm_constructor = 0;
+    sf->nm_receiver = this_obj;
     sf->nm_toplevel = JS_IsUndefined(this_obj) || JS_IsNull(this_obj) ||
         JS_StrictEq(ctx, this_obj, b->realm->global_obj);""")
     # Error constructor frames are captured when the object is created. The
     # guest's prepareStackTrace hook may run only when .stack is first read.
     field = "    JSValue global_obj; /* global object */"
-    replace(field, field + "\n    JSValue nm_error_ctor, nm_stack_renderer;")
+    replace(field, field + "\n    JSValue nm_error_ctor, nm_stack_renderer, nm_generated_metadata;\n    BOOL nm_reading_metadata, nm_capturing_error;")
     replace("    ctx->promise_ctor = JS_NULL;", """    ctx->promise_ctor = JS_NULL;
     ctx->nm_error_ctor = JS_UNDEFINED;
-    ctx->nm_stack_renderer = JS_UNDEFINED;""")
+    ctx->nm_stack_renderer = JS_UNDEFINED;
+    ctx->nm_generated_metadata = JS_UNDEFINED;""")
     replace("    JS_MarkValue(rt, ctx->global_obj, mark_func);", """    JS_MarkValue(rt, ctx->global_obj, mark_func);
     JS_MarkValue(rt, ctx->nm_error_ctor, mark_func);
-    JS_MarkValue(rt, ctx->nm_stack_renderer, mark_func);""")
+    JS_MarkValue(rt, ctx->nm_stack_renderer, mark_func);
+    JS_MarkValue(rt, ctx->nm_generated_metadata, mark_func);""")
     replace("    JS_FreeValue(ctx, ctx->global_obj);", """    JS_FreeValue(ctx, ctx->global_obj);
     JS_FreeValue(ctx, ctx->nm_error_ctor);
-    JS_FreeValue(ctx, ctx->nm_stack_renderer);""")
-    definition = "static JSValue js_error_constructor(JSContext *ctx, JSValueConst new_target,"
-    replace(definition, "static int nm_capture_error(JSContext *ctx, JSValueConst obj, JSValueConst target);\n\n" + definition)
+    JS_FreeValue(ctx, ctx->nm_stack_renderer);
+    JS_FreeValue(ctx, ctx->nm_generated_metadata);""")
+    # Keep the compiler's referrer unchanged. The display alias belongs to
+    # the generated script, including functions returned from eval after
+    # its caller has finished. Child definitions borrow only while parsing,
+    # bytecode owns an atom and snapshots expose only a primitive string.
+    field = "    JSAtom func_name; /* JS_ATOM_NULL if no name */"
+    replace(field, field + "\n    struct JSFunctionDef *nm_generated_script;\n    JSAtom nm_source_url;")
+    field = "    JSAtom func_name;\n    JSBytecodeVarDef *vardefs;"
+    replace(field, "    JSAtom func_name, nm_source_url;\n    uint8_t nm_generated, nm_function_ctor;\n    JSBytecodeVarDef *vardefs;")
+    field = """    JS_FreeValue(ctx, s);
+    if (JS_IsException(obj))
+        goto fail1;
+    if (!JS_IsUndefined(new_target)) {"""
+    replace(field, """    JS_FreeValue(ctx, s);
+    if (JS_IsException(obj))
+        goto fail1;
+    if (js_class_has_bytecode(JS_GetClassID(obj)))
+        JS_VALUE_GET_OBJ(obj)->u.func.function_bytecode->nm_function_ctor = TRUE;
+    if (!JS_IsUndefined(new_target)) {""")
+    field = "        fd->parent_scope_level = parent->scope_level;"
+    replace(field, field + "\n        fd->nm_generated_script = parent->nm_generated_script;")
+    field = "    fd->func_name = JS_DupAtom(ctx, JS_ATOM__eval_);"
+    replace(field, field + """
+    if (eval_type == JS_EVAL_TYPE_DIRECT || eval_type == JS_EVAL_TYPE_INDIRECT)
+        fd->nm_generated_script = fd;""")
+    field = "    /* create the function object and all the enclosed functions */"
+    replace(field, """
+    if (fd->nm_generated_script && !ctx->nm_reading_metadata &&
+        !JS_IsUndefined(ctx->nm_generated_metadata) && strstr(input, "sourceURL=")) {
+        JSValue text = JS_NewStringLen(ctx, input, input_len);
+        if (JS_IsException(text)) goto fail;
+        ctx->nm_reading_metadata = TRUE;
+        JSValue alias = JS_Call(ctx, ctx->nm_generated_metadata, JS_UNDEFINED, 1, &text);
+        ctx->nm_reading_metadata = FALSE;
+        JS_FreeValue(ctx, text);
+        if (JS_IsException(alias)) goto fail;
+        if (JS_IsString(alias)) {
+            fd->nm_source_url = JS_ValueToAtom(ctx, alias);
+            JS_FreeValue(ctx, alias);
+            if (fd->nm_source_url == JS_ATOM_NULL) goto fail;
+        } else {
+            JS_FreeValue(ctx, alias);
+        }
+    }
+""" + field)
+    field = "    b->func_name = fd->func_name;"
+    replace(field, field + """
+    if (fd->nm_generated_script) {
+        b->nm_generated = TRUE;
+        if (fd == fd->nm_generated_script) {
+            b->nm_source_url = fd->nm_source_url;
+            fd->nm_source_url = JS_ATOM_NULL;
+        } else if (fd->nm_generated_script->nm_source_url != JS_ATOM_NULL) {
+            b->nm_source_url = JS_DupAtom(ctx, fd->nm_generated_script->nm_source_url);
+        }
+    }""")
+    field = "    JS_FreeAtom(ctx, fd->func_name);"
+    replace(field, field + "\n    JS_FreeAtom(ctx, fd->nm_source_url);")
+    field = "    JS_FreeAtomRT(rt, b->func_name);"
+    replace(field, field + "\n    JS_FreeAtomRT(rt, b->nm_source_url);")
+    definition = "static void build_backtrace(JSContext *ctx, JSValueConst error_obj,"
+    replace(definition, """static int nm_capture_error(JSContext *ctx, JSValueConst obj, JSValueConst target,
+                            const char *filename, int line, int column);
+
+""" + definition)
+    # The VM may already have a pending exception when it builds the
+    # backtrace. Save the owned reference, including its uncatchable flag,
+    # across allocation of the lazy accessors. This path never calls JS.
+    field = """            return;
+        }
+    }
+    for(sf = ctx->rt->current_stack_frame; sf != NULL; sf = sf->prev_frame) {"""
+    replace(field, """            dbuf_free(&dbuf);
+            return;
+        }
+    }
+    if (!JS_IsUndefined(ctx->nm_stack_renderer) && !ctx->nm_capturing_error &&
+        !ctx->rt->in_out_of_memory && JS_GetClassID(error_obj) == JS_CLASS_ERROR &&
+        JS_VALUE_GET_OBJ(error_obj)->extensible &&
+        !find_own_property1(JS_VALUE_GET_OBJ(error_obj), JS_ATOM_stack)) {
+        JSRuntime *rt = ctx->rt;
+        BOOL uncatchable = rt->current_exception_is_uncatchable;
+        JSValue pending = JS_GetException(ctx);
+        ctx->nm_capturing_error = TRUE;
+        int captured = nm_capture_error(ctx, error_obj, JS_UNDEFINED, filename, line_num, col_num);
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        ctx->nm_capturing_error = FALSE;
+        rt->current_exception = pending;
+        rt->current_exception_is_uncatchable = uncatchable;
+        if (captured >= 0) {
+            dbuf_free(&dbuf);
+            return;
+        }
+    }
+    for(sf = ctx->rt->current_stack_frame; sf != NULL; sf = sf->prev_frame) {""")
     replace("    build_backtrace(ctx, obj, NULL, 0, 0, JS_BACKTRACE_FLAG_SKIP_FIRST_LEVEL);",
             """    if (JS_IsUndefined(ctx->nm_stack_renderer)) {
         build_backtrace(ctx, obj, NULL, 0, 0, JS_BACKTRACE_FLAG_SKIP_FIRST_LEVEL);
-    } else if (nm_capture_error(ctx, obj, new_target) < 0) {
+    } else if (nm_capture_error(ctx, obj, new_target, NULL, 0, 0) < 0) {
         goto exception;
     }""")
     # Point invocation metadata at the callee or 'new', as V8 does. Keep
@@ -154,6 +453,13 @@ static int nm_keep_weak_target(JSContext *ctx, JSWeakRefData *wrd, JSValueConst 
     replace("                /* new operator on an object */\n                emit_source_pos(s, s->token.ptr);",
             """                /* new operator on an object */
                 emit_source_pos(s, nm_call_ptr);""")
+    # The tail-call optimizer folds a return opcode into the call. Keep
+    # the call's source coordinates instead of the return keyword's.
+    field = """                /* detect and transform tail calls */
+                int argc;
+                argc = get_u16(bc_buf + pos + 1);
+                if (code_match(&cc, pos_next, OP_return, -1)) {"""
+    replace(field + "\n                    if (cc.line_num >= 0) line_num = cc.line_num;", field)
     # util.inspect needs an object's construction name even after a class
     # instance loses its prototype. Keep only an atom, never the constructor.
     # JS_CLASS_OBJECT has no dedicated union member. Preserve its opaque slot
@@ -442,12 +748,93 @@ JSValue nm_qjs_assertion_line(JSContext *ctx)
     return JS_UNDEFINED;
 }
 
-JSValue nm_qjs_call_sites(JSContext *ctx, JSValueConst skip, uint32_t limit)
+// Look up a class/function label without calling getters, proxy traps or
+// user conversions. Do not expose any of the original values to the guest.
+static JSValue nm_receiver_type(JSContext *ctx, JSValueConst receiver)
+{
+    if (!JS_IsObject(receiver)) {
+        const char *name = JS_IsNumber(receiver) ? "Number" :
+            JS_IsString(receiver) ? "String" : JS_IsBool(receiver) ? "Boolean" :
+            JS_IsSymbol(receiver) ? "Symbol" : JS_IsBigInt(ctx, receiver) ? "BigInt" : NULL;
+        return name ? JS_NewString(ctx, name) : JS_NULL;
+    }
+    JSObject *obj = JS_VALUE_GET_OBJ(receiver);
+    if (obj->class_id == JS_CLASS_PROXY) return JS_NewString(ctx, "Proxy");
+    const char *name = NULL;
+    if (JS_IsFunction(ctx, receiver)) name = get_prop_string(ctx, receiver, JS_ATOM_name);
+    for (JSObject *p = obj->shape->proto; !name && p; p = p->shape->proto) {
+        if (p->class_id == JS_CLASS_PROXY) break;
+        JSProperty *pr;
+        JSShapeProperty *desc = find_own_property(&pr, p, JS_ATOM_constructor);
+        if (!desc) continue;
+        if ((desc->flags & JS_PROP_TMASK) == JS_PROP_NORMAL && JS_IsFunction(ctx, pr->u.value))
+            name = get_prop_string(ctx, pr->u.value, JS_ATOM_name);
+        break;
+    }
+    JSValue label = JS_NewString(ctx, name && *name ? name : "Object");
+    JS_FreeCString(ctx, name);
+    return label;
+}
+
+static JSValue nm_receiver_method(JSContext *ctx, JSStackFrame *sf)
+{
+    if (!JS_IsObject(sf->nm_receiver)) return JS_NULL;
+    JSObject *fn = JS_VALUE_GET_OBJ(sf->cur_func);
+    JSFunctionBytecode *b = fn->u.func.function_bytecode;
+    JSAtom candidate = JS_ATOM_NULL;
+    BOOL ambiguous = FALSE;
+    for (JSObject *p = JS_VALUE_GET_OBJ(sf->nm_receiver); p; p = p->shape->proto) {
+        if (p->class_id == JS_CLASS_PROXY) break;
+        if (b->func_name != JS_ATOM_NULL && JS_AtomIsString(ctx, b->func_name)) {
+            JSProperty *direct;
+            JSShapeProperty *desc = find_own_property(&direct, p, b->func_name);
+            if (desc && (desc->flags & JS_PROP_TMASK) == JS_PROP_NORMAL &&
+                JS_StrictEq(ctx, direct->u.value, sf->cur_func))
+                return JS_AtomToString(ctx, b->func_name);
+        }
+        JSShapeProperty *props = get_shape_prop(p->shape);
+        for (uint32_t i = 0; i < p->shape->prop_count; i++) {
+            JSAtom key = props[i].atom;
+            if (key == JS_ATOM_NULL || !JS_AtomIsString(ctx, key)) continue;
+            JSProperty *pr = &p->prop[i];
+            int kind = props[i].flags & JS_PROP_TMASK;
+            if (kind == JS_PROP_NORMAL) {
+                if (!JS_StrictEq(ctx, pr->u.value, sf->cur_func)) continue;
+            } else if (kind == JS_PROP_GETSET) {
+                if (pr->u.getset.getter != fn && pr->u.getset.setter != fn) continue;
+            } else continue;
+            if (key == b->func_name) return JS_AtomToString(ctx, key);
+            if (candidate != JS_ATOM_NULL && candidate != key) ambiguous = TRUE;
+            candidate = key;
+        }
+    }
+    return ambiguous || candidate == JS_ATOM_NULL ? JS_NULL : JS_AtomToString(ctx, candidate);
+}
+
+static JSValue nm_collect_sites(JSContext *ctx, JSValueConst skip, uint32_t limit,
+                                const char *filename, int line, int column)
 {
     JSValue frames = JS_NewArray(ctx);
     if (JS_IsException(frames)) return frames;
     uint32_t index = 0;
-    int found = 0;
+    int found = JS_IsUndefined(skip);
+    // Parser errors in a script have a location before any function can
+    // run. A failed direct eval, in contrast, reports its active caller.
+    if (filename && strcmp(filename, "<input>") && limit && line > 0) {
+        JSValue frame = JS_NewObjectProto(ctx, JS_NULL);
+        if (JS_IsException(frame)) goto fail;
+        if (nm_site_field(ctx, frame, "functionName", JS_NewString(ctx, "")) < 0 ||
+            nm_site_field(ctx, frame, "scriptName", JS_NewString(ctx, filename)) < 0 ||
+            nm_site_field(ctx, frame, "lineNumber", JS_NewInt32(ctx, line)) < 0 ||
+            nm_site_field(ctx, frame, "columnNumber", JS_NewInt32(ctx, column)) < 0 ||
+            nm_site_field(ctx, frame, "firstLine", JS_NewInt32(ctx, 1)) < 0 ||
+            nm_site_field(ctx, frame, "firstColumn", JS_NewInt32(ctx, 1)) < 0) {
+            JS_FreeValue(ctx, frame);
+            goto fail;
+        }
+        if (JS_DefinePropertyValueUint32(ctx, frames, index++, frame,
+                                        JS_PROP_C_W_E | JS_PROP_THROW) < 0) goto fail;
+    }
     for (JSStackFrame *sf = ctx->rt->current_stack_frame; sf && index < limit; sf = sf->prev_frame) {
         if (sf->js_mode & JS_MODE_BACKTRACE_BARRIER) break;
         if (!found) {
@@ -464,9 +851,12 @@ JSValue nm_qjs_call_sites(JSContext *ctx, JSValueConst skip, uint32_t limit)
         JSValue frame = JS_NewObjectProto(ctx, JS_NULL);
         if (JS_IsException(frame)) goto fail;
         const char *name = get_prop_string(ctx, sf->cur_func, JS_ATOM_name);
-        JSValue function_name = JS_NewString(ctx, name ? name : "");
+        JSValue function_name = JS_NewString(ctx, b->nm_function_ctor ? "eval" : (name ? name : ""));
         JS_FreeCString(ctx, name);
         if (nm_site_field(ctx, frame, "functionName", function_name) < 0 ||
+            (!sf->nm_toplevel && !sf->nm_constructor &&
+             (nm_site_field(ctx, frame, "typeName", nm_receiver_type(ctx, sf->nm_receiver)) < 0 ||
+              nm_site_field(ctx, frame, "methodName", nm_receiver_method(ctx, sf)) < 0)) ||
             nm_site_field(ctx, frame, "scriptName", JS_AtomToString(ctx, b->debug.filename)) < 0 ||
             nm_site_field(ctx, frame, "lineNumber", JS_NewInt32(ctx, line)) < 0 ||
             nm_site_field(ctx, frame, "columnNumber", JS_NewInt32(ctx, column)) < 0 ||
@@ -474,7 +864,9 @@ JSValue nm_qjs_call_sites(JSContext *ctx, JSValueConst skip, uint32_t limit)
             nm_site_field(ctx, frame, "firstColumn", JS_NewInt32(ctx, first_column)) < 0 ||
             nm_site_field(ctx, frame, "constructorCall", JS_NewBool(ctx, sf->nm_constructor)) < 0 ||
             nm_site_field(ctx, frame, "topLevel", JS_NewBool(ctx, sf->nm_toplevel)) < 0 ||
-            nm_site_field(ctx, frame, "evalCall", JS_NewBool(ctx, b->is_direct_or_indirect_eval)) < 0) {
+            (b->nm_source_url != JS_ATOM_NULL &&
+             nm_site_field(ctx, frame, "sourceURL", JS_AtomToString(ctx, b->nm_source_url)) < 0) ||
+            nm_site_field(ctx, frame, "evalCall", JS_NewBool(ctx, b->nm_generated)) < 0) {
             JS_FreeValue(ctx, frame);
             goto fail;
         }
@@ -488,12 +880,20 @@ fail:
     return JS_EXCEPTION;
 }
 
-void nm_qjs_stack_renderer(JSContext *ctx, JSValueConst ctor, JSValueConst renderer)
+JSValue nm_qjs_call_sites(JSContext *ctx, JSValueConst skip, uint32_t limit)
+{
+    return nm_collect_sites(ctx, skip, limit, NULL, 0, 0);
+}
+
+void nm_qjs_stack_renderer(JSContext *ctx, JSValueConst ctor, JSValueConst renderer,
+                           JSValueConst generated)
 {
     JS_FreeValue(ctx, ctx->nm_error_ctor);
     JS_FreeValue(ctx, ctx->nm_stack_renderer);
+    JS_FreeValue(ctx, ctx->nm_generated_metadata);
     ctx->nm_error_ctor = JS_DupValue(ctx, ctor);
     ctx->nm_stack_renderer = JS_DupValue(ctx, renderer);
+    ctx->nm_generated_metadata = JS_DupValue(ctx, generated);
 }
 
 // The two accessor functions share an internal, null-prototype state object.
@@ -524,7 +924,8 @@ static JSValue nm_stack_accessor(JSContext *ctx, JSValueConst receiver, int argc
     return JS_UNDEFINED;
 }
 
-static int nm_capture_error(JSContext *ctx, JSValueConst obj, JSValueConst target)
+static int nm_capture_error(JSContext *ctx, JSValueConst obj, JSValueConst target,
+                            const char *filename, int line, int column)
 {
     JSAtom key = JS_NewAtom(ctx, "stackTraceLimit");
     if (key == JS_ATOM_NULL) return -1;
@@ -542,7 +943,7 @@ static int nm_capture_error(JSContext *ctx, JSValueConst obj, JSValueConst targe
         uint32_t limit = !(count > 0) ? 0 : count >= UINT32_MAX ? UINT32_MAX : (uint32_t)count;
         // In a derived error class, skip through the outermost constructor
         // (new.target), including intermediate super() calls.
-        JSValue frames = nm_qjs_call_sites(ctx, target, limit);
+        JSValue frames = nm_collect_sites(ctx, target, limit, filename, line, column);
         if (JS_IsException(frames) || JS_SetPropertyUint32(ctx, state, 0, frames) < 0) goto fail;
     }
     JSValue getter = JS_NewCFunctionData(ctx, nm_stack_accessor, 0, 0, 1, &state);

@@ -7,6 +7,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+import build_addon
+import build_amaro
 import build_sqlite
 from build_zlib import ARCHIVE_SHA256, LIBRARY, SOURCES, verify_symbols
 
@@ -23,6 +25,7 @@ shutil.copyfile(link_map, out / "node-mbt.map")
 report = {"binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest()}
 for name, cmd in [("libraries", ["ldd", str(binary)]),
                   ("dynamic", ["readelf", "-d", str(binary)]),
+                  ("exports", ["nm", "-D", "--defined-only", str(binary)]),
                   ("host", ["ar", "t", "build/host.a"]),
                   ("symbols", ["nm", "-C", str(binary)]),
                   ("link", ["moon", "build", "--dry-run", "--release", "--target", "native", "src/native"])]:
@@ -63,6 +66,22 @@ report["sqlite_verified"] = (
     "host.a(sqlite3.o)" in inputs and "sqlite3_prepare_v3" in inputs and
     "sqlite3_load_extension" not in inputs
 )
+addon_dir = root / "build/addon"
+header_hashes = {name: build_addon.digest((addon_dir / name).read_bytes())
+                 for name in build_addon.HEADERS}
+headers = b"".join((addon_dir / name).read_bytes() for name in ("node_api.h", "js_native_api.h"))
+public = {s.decode() for s in re.findall(rb"\b((?:napi|node_api)_[a-z0-9_]+)\s*\(", headers)}
+exported = set(re.findall(r"\b(?:napi|node_api)_[a-z0-9_]+$", (out / "exports.txt").read_text(), re.M))
+report["node_api"] = dict(header_sha256=header_hashes, exported=sorted(exported),
+                           undeclared=sorted(exported - public), unavailable=sorted(public - exported))
+report["node_api_verified"] = (
+    header_hashes == build_addon.HEADERS and ARCHIVE_SHA256 == build_addon.ARCHIVE_DIGEST and
+    {"napi_get_version", "napi_module_register", "napi_create_function",
+     "napi_create_buffer", "napi_create_threadsafe_function"} <= exported <= public and
+    "host.a(addon.o)" in inputs and "nm_install_addon" in inputs
+)
+report["amaro"] = dict(version=build_amaro.VERSION, files=build_amaro.SOURCES)
+report["amaro_verified"] = build_amaro.verify(binary, root / "build/amaro")
 wasm = root / ".deps/wasmtime-v51.0.2-x86_64-linux-c-api"
 wasm_digest = build_sqlite.sha(wasm / "lib/libwasmtime.a")
 report["wasmtime"] = dict(version="51.0.2", archive_sha256=wasm_digest)
@@ -94,6 +113,6 @@ with tempfile.TemporaryDirectory() as temp:
 print("libnode/v8", report["libnode_or_v8_hits"], "QuickJS", report["quickjs_linked"],
       "trace", report["trace"]["status"])
 if (report["libnode_or_v8_hits"] or not report["quickjs_linked"] or
-        not report["sqlite_verified"] or not report["wasmtime_verified"] or
+        not report["node_api_verified"] or not report["sqlite_verified"] or not report["wasmtime_verified"] or not report["amaro_verified"] or
         not report["zlib_verified"] or report["trace"]["status"] == "FAIL"):
     raise SystemExit(1)

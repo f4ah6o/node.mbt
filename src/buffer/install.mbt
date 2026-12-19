@@ -29,12 +29,13 @@ extern "js" fn expose(
   swap : (FixedArray[Byte], Int32) -> Unit,
   read_int : (Bytes, Int32, Int32, Bool, Bool) -> Double,
   write_int : (FixedArray[Byte], Int32, Int32, Bool, Double) -> Int32,
+  aligned_offset : (Int32, Int32, Int32) -> Int32,
 ) -> Unit =
   #| (encoding, byteLength, write, read, utf8Into, validUtf8, webEncoding, webRead,
-  #|  webCodec, webIndex, singleRead, trailing, compare, find, swap, readInt, writeInt) => {
+  #|  webCodec, webIndex, singleRead, trailing, compare, find, swap, readInt, writeInt, alignedOffset) => {
   #|   globalThis.__nodeMbt.bytes = { encoding, byteLength, write, read,
   #|     utf8Into, validUtf8, webEncoding, webRead, webCodec, webIndex, singleRead,
-  #|     trailing, compare, find, swap, readInt, writeInt };
+  #|     trailing, compare, find, swap, readInt, writeInt, alignedOffset };
   #| }
 
 ///|
@@ -69,5 +70,6 @@ pub fn install() -> Unit {
     swap,
     read_int,
     write_int,
+    aligned_offset,
   )
 }

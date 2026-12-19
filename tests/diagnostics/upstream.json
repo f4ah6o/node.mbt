@@ -39,6 +39,15 @@
     "parallel/test-diagnostics-channel-tracing-channel-promise-unhandled.js": "bf9b3825c98a89d47dfb477ea046433dfed760443245ada9dfa44a8cd47cd5ff",
     "parallel/test-diagnostics-channel-tracing-channel-sync-early-exit.js": "36d2ce09dc97acd61c9c3bd630b05ca4204e991f2ec259fe760b8d627c2ed07b",
     "parallel/test-diagnostics-channel-tracing-channel-sync-run-stores.js": "3d54d2674fcc699f81cdc3da8d5deaf0c805a9e745cb8184684acb82eb0b2e13",
-    "parallel/test-diagnostics-channel-many-channels.js": "0ac1e09b01c633f1e79508d6bae036d3ad57acf869807f641bb646c73f68c915"
+    "parallel/test-diagnostics-channel-many-channels.js": "0ac1e09b01c633f1e79508d6bae036d3ad57acf869807f641bb646c73f68c915",
+    "common/tmpdir.js": "b59ceadb44175081bc39f264a2190e07240136483e126337aed5782a4e044ef8",
+    "parallel/test-diagnostics-channel-gc-maintains-subcriptions.js": "9cbabf559726f1341df8d6162df9afe3189dd89383bc4b40189c29b8d089b726",
+    "parallel/test-diagnostics-channel-gc-race-condition.js": "024ef02b318f75bad7b3af1d282510ba84c76323d63906b7f84b95a3afdd773e",
+    "parallel/test-diagnostics-channel-child-process.js": "b88eaa6096bd9597ab1bc6ad3c6a426a77be22f890a9584fabd02b6ae63c03e7",
+    "parallel/test-diagnostics-channel-process.js": "95ffdeb4d865918a3f4b1af9f68537e96e43e77a3595881053f7cfa72043581a",
+    "parallel/test-diagnostics-channel-module-import.js": "a2d2ba3ede2fbbe6daa79066078ba2d44ee5eb95f9f86292dc723226638f4dcb",
+    "parallel/test-diagnostics-channel-module-import-error.js": "c4483f725bcf68f42dead83193fda93c1d7932dfa1cd2de812ce275e01f298dd",
+    "parallel/test-diagnostics-channel-module-require.js": "d1fa9d4d07ac3823ff93161b195f4d657086a7016d781531461277c1b43fbdc1",
+    "parallel/test-diagnostics-channel-module-require-error.js": "d4ef618508ab8c444b4963956cc5bbb8f4534301090772100a09545bcfc714a6"
   }
 }

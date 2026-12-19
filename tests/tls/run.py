@@ -27,7 +27,10 @@ CASES = {
     "memory": ["memory.cjs"],
     "memory-sni": ["memory.cjs", "sni"],
     "memory-key": ["memory.cjs", "key"],
+    "upgrade-memory": ["upgrade.cjs", "memory"],
+    "upgrade-tcp": ["upgrade.cjs", "tcp"],
     "chain": ["chain.cjs", "complete"],
+    "application-check": ["chain.cjs", "application"],
     "chain-incomplete": ["chain.cjs", "incomplete"],
     "expired": ["chain.cjs", "expired"],
     "dns-mismatch": ["chain.cjs", "dns-mismatch"],
@@ -36,6 +39,8 @@ CASES = {
     "abort": ["abort.cjs"],
     "traffic-12": ["traffic.cjs", "TLSv1.2"],
     "traffic-13": ["traffic.cjs", "TLSv1.3"],
+    "metadata-12": ["metadata.cjs", "TLSv1.2"],
+    "metadata-13": ["metadata.cjs", "TLSv1.3"],
     "pfx-12": ["pfx.cjs", "TLSv1.2"],
     "pfx-13": ["pfx.cjs", "TLSv1.3"],
     **{f"crl-{role}-1{minor}": ["revocation.cjs", role, "TLSv1." + minor]
@@ -65,6 +70,12 @@ CASES = {
 POLICY = {
     "custom-dns-mismatch": ["chain.cjs", "dns-mismatch", "observe"],
     "custom-ip-mismatch": ["chain.cjs", "ip-mismatch", "observe"],
+}
+# Keep actual provider-dependent names and ordering in their own comparison.
+# No algorithm choice or name is rewritten to make these rows pass.
+NEGOTIATED = {
+    "negotiated-12": ["metadata.cjs", "TLSv1.2", "details"],
+    "negotiated-13": ["metadata.cjs", "TLSv1.3", "details"],
 }
 
 
@@ -147,7 +158,7 @@ def drive_server(directory, listener):
 
 
 def run(exe, name, directory):
-    script, *params = (POLICY if name in POLICY else CASES)[name]
+    script, *params = {**CASES, **POLICY, **NEGOTIATED}[name]
     args = [str(exe), str(HERE / script), *params]
     result = {"argv": args, "side_effects": {}}
     with ExitStack() as context:
@@ -223,6 +234,8 @@ def main():
     select.add_argument("--only", choices=CASES, nargs="+")
     select.add_argument("--policy", action="store_true",
                         help="Compare application callback timing for rejected peer identities")
+    select.add_argument("--negotiated", action="store_true",
+                        help="Compare unmodified negotiated names and algorithm lists from the TLS providers")
     opts = p.parse_args()
     reference = opts.node.resolve()
     runtime = opts.runtime.resolve()
@@ -235,7 +248,8 @@ def main():
         data[name] = {"argv": cmd, "stdout": result.stdout, "stderr": result.stderr, "exit": result.returncode}
     if json.loads(data["reference"]["stdout"])["node"] != "26.15.0":
         p.error("Node.js v26.15.0 is required")
-    for name in POLICY if opts.policy else (opts.only or CASES):
+    selected = POLICY if opts.policy else NEGOTIATED if opts.negotiated else (opts.only or CASES)
+    for name in selected:
         with tempfile.TemporaryDirectory(prefix="node-mbt-tls-") as path:
             directory = Path(path)
             pfx = name.startswith("pfx-")

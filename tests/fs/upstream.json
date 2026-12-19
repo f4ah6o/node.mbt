@@ -222,7 +222,13 @@
     "parallel/test-fs-writestream-open-write.js": "fa5c0f6f1b47e5d475f691d27dfaff627786d23f21d1dec051791d614ddfdb7d",
     "parallel/test-fs-internal-assertencoding.js": "6ed1c3650dc0e25aa43446aa0196db094f4c2425ee10de081621a2adb462b66b",
     "parallel/test-fs-symlink-longpath.js": "ae1cb71c2d0ed9ec1b7a5b2aa1e4ff6288c87cad42bf65db0393cdf9bc094b49",
-    "parallel/test-fs-mkdtemp.js": "61c137c9506128a3fc76f818ca3e70f9c0af091e2013d434a3d28336c84fd733"
+    "parallel/test-fs-mkdtemp.js": "61c137c9506128a3fc76f818ca3e70f9c0af091e2013d434a3d28336c84fd733",
+    "parallel/test-fs-promises-file-handle-pull.js": "c1832df1ee3fc8023fbef3f055eef52e8a7d1ecf4e3f547c0d530d754810e7ac",
+    "parallel/test-fs-promises-file-handle-pullsync.js": "bb155c7f54c0796a3f15c6eb4bc1668c1a67d9390a5cab46e16db3c8388233c0",
+    "parallel/test-fs-promises-file-handle-writer.js": "87ceec6d019dffeabbc5b575b2f526f46c947480989f6ded892504f1f6fd6062",
+    "parallel/test-fs-buffer.js": "d9bdbeda9bdb6efe565c8ef9dbfb50f4a7dc8086c5e7861e763eac07edfca588",
+    "parallel/test-fs-fmap.js": "fb60286e21931e892884d6729cf6b01e05b9102f40c23ddf6f1403ed55daf7ce",
+    "parallel/test-fs-symlink-dir.js": "ff79793c30bfe03184d4a299efb15c7284f282eb95737b7a2699a4b4d77e878d"
   },
   "source_layout": [
     "parallel/test-fs-realpath-native.js"

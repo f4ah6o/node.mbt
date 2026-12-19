@@ -1,53 +1,93 @@
 ///|
-/// Only options with child-runtime effects belong on its command line.
-/// Preserve the parent entry's eval and print flags in process.execArgv
-/// without evaluating the parent script again in every worker.
+/// Return the length of the visible process.execArgv prefix. Only switches
+/// with child-runtime effects go to the child CLI. In particular, an eval
+/// option may be visible without evaluating the parent's script a second time.
 fn worker_flags(
   flags : FixedArray[String],
   inherited : Bool,
   apply : (String) -> Unit,
   invalid : (String) -> Unit,
   heap : (String) -> Unit,
-) -> Unit {
+) -> Int32 {
   let mut i = 0
+  let mut format = ""
   while i < flags.length() {
     let flag = flags[i]
-    i += 1
-    if flag == "--" || !flag.has_prefix("-") {
+    if flag == "--" || flag == "-" || !flag.has_prefix("-") {
       break
     }
-    let (key, inline) = match flag.split_once("=") {
+    i += 1
+    let (raw, inline) = match flag.split_once("=") {
       Some((key, value)) => (key.to_owned(), Some(value.to_owned()))
       None => (flag, None)
     }
+    let key = raw.replace_all(old="_", new="-")
     match key {
-      "--no-warnings"
+      "--trace-warnings"
+      | "--no-trace-warnings"
+      | "--trace-deprecation"
+      | "--no-trace-deprecation"
+      | "--warnings"
+      | "--no-warnings"
+      | "--deprecation"
       | "--no-deprecation"
+      | "--pending-deprecation"
+      | "--no-pending-deprecation"
+      | "--addons"
       | "--no-addons"
+      | "--strip-types"
+      | "--no-strip-types"
+      | "--experimental-strip-types"
+      | "--no-experimental-strip-types"
+      | "--experimental-strip-private-modules"
+      | "--no-experimental-strip-private-modules"
+      | "--require-module"
+      | "--no-require-module"
+      | "--experimental-require-module"
+      | "--no-experimental-require-module"
+      | "--experimental-stream-iter"
+      | "--enable-source-maps"
+      | "--no-enable-source-maps"
+      | "--experimental-eventsource"
+      | "--no-experimental-eventsource"
+      | "--experimental-websocket"
+      | "--no-experimental-websocket"
+      | "--network-family-autoselection"
+      | "--no-network-family-autoselection"
+      | "--enable-network-family-autoselection"
       | "--webstorage"
-      | "--no-webstorage" =>
-        if inline is None {
-          apply(flag)
-        } else {
-          invalid(flag)
-        }
+      | "--no-webstorage" => apply(key)
       "--require"
       | "-r"
       | "--import"
       | "--conditions"
+      | "--disable-warning"
+      | "--dns-result-order"
+      | "--network-family-autoselection-attempt-timeout"
       | "--localstorage-file"
       | "-C"
-      | "--input-type" =>
-        if inline is Some(_) {
-          apply(flag)
-        } else if i < flags.length() {
-          apply(flag)
-          apply(flags[i])
-          i += 1
-        } else {
-          invalid(flag + " requires an argument")
+      | "--input-type" => {
+        let value = match inline {
+          Some(value) if !value.is_empty() => value
+          None if i < flags.length() && !flags[i].has_prefix("-") => {
+            i += 1
+            flags[i - 1]
+          }
+          _ => {
+            invalid(flag + " requires an argument")
+            return i
+          }
         }
-      "--max-old-space-size" | "--max_old_space_size" =>
+        if key == "--input-type" {
+          format = value
+        } else if inline is None {
+          apply(key)
+          apply(value)
+        } else {
+          apply(key + "=" + value)
+        }
+      }
+      "--max-old-space-size" =>
         if !inherited {
           invalid(flag)
         } else if inline is Some(amount) {
@@ -56,16 +96,27 @@ fn worker_flags(
           heap(flags[i])
           i += 1
         }
-      "--eval" | "-e" | "--print" | "-p" => {
-        if !inherited {
-          invalid(flag)
-        }
-        // The entry's source can start with "--" as well.
-        if inline is None && i < flags.length() {
+      "--eval" | "-e" | "-pe" | "-ep" | "--print" | "-p" => {
+        let optional = key == "--print" || key == "-p"
+        if inline is None && i < flags.length() &&
+          (inherited || !flags[i].has_prefix("-")) {
           i += 1
+        } else if !optional && (inline is None || inline is Some("")) {
+          invalid(flag + " requires an argument")
         }
       }
+      "--check" | "-c" | "--interactive" | "-i" => ()
       _ => if !inherited { invalid(flag) }
     }
   }
+  match format {
+    "" => ()
+    "module" | "commonjs" | "module-typescript" | "commonjs-typescript" =>
+      apply("--input-type=" + format)
+    _ =>
+      invalid(
+        "--input-type must be \"module\",\"commonjs\", \"module-typescript\" or \"commonjs-typescript\"",
+      )
+  }
+  i
 }

@@ -45,20 +45,22 @@ static JSValue async_frame(JSContext *ctx, JSValueConst self,
 // callback. Restore the original frame even if a hook or the callback throws.
 static JSValue invoke_resource(JSContext *ctx, JSValueConst self,
                                int argc, JSValueConst *argv, int magic, JSValue *data) {
-    JSValueConst fn = argc ? argv[0] : JS_UNDEFINED;
-    JSValue context = JS_Call(ctx, data[0], self, 1, &fn);
+    JSValue context = JS_Call(ctx, data[0], self, argc > 0 ? 1 : 0, argv);
     if (JS_IsException(context)) return JS_EXCEPTION;
     JSValue previous = nm_qjs_async_frame(ctx, context, 1);
-    JSValue before = JS_Call(ctx, data[1], JS_UNDEFINED, 1, &context);
+    // Pass the context as the hook receiver, keeping its address out of
+    // the arguments array and off the nested resource's callback stack.
+    JSValue before = JS_Call(ctx, data[1], context, 0, NULL);
     JSValue result = JS_EXCEPTION;
     if (!JS_IsException(before)) {
         JS_FreeValue(ctx, before);
-        result = JS_Call(ctx, fn, argc > 1 ? argv[1] : JS_UNDEFINED,
+        result = JS_Call(ctx, argc > 0 ? argv[0] : JS_UNDEFINED,
+                         argc > 1 ? argv[1] : JS_UNDEFINED,
                          argc > 2 ? argc - 2 : 0, argc > 2 ? argv + 2 : NULL);
     }
     int failed = JS_IsException(result);
     JSValue exception = failed ? JS_GetException(ctx) : JS_UNDEFINED;
-    JSValue after = JS_Call(ctx, data[2], JS_UNDEFINED, 1, &context);
+    JSValue after = JS_Call(ctx, data[2], context, 0, NULL);
     JS_FreeValue(ctx, nm_qjs_async_frame(ctx, previous, 1));
     JS_FreeValue(ctx, previous);
     JS_FreeValue(ctx, context);
@@ -76,7 +78,9 @@ static JSValue resource_scope(JSContext *ctx, JSValueConst self,
     if (argc != 3 || !JS_IsFunction(ctx, argv[0]) ||
         !JS_IsFunction(ctx, argv[1]) || !JS_IsFunction(ctx, argv[2]))
         return JS_ThrowTypeError(ctx, "expected resource lookup and hooks");
-    return JS_NewCFunctionData(ctx, invoke_resource, 2, 0, 3, argv);
+    // The callback checks argc itself. A nonzero native arity would force
+    // an extra argument buffer for every runInAsyncScope(fn) invocation.
+    return JS_NewCFunctionData(ctx, invoke_resource, 0, 0, 3, argv);
 }
 
 int nm_install_async_hooks(JSContext *ctx, JSValueConst host) {

@@ -123,9 +123,10 @@ struct Agent {
     AsyncWait *first_wait, *last_wait;
     LockRequest *revoked;
     Worker *workers;
-    Port *ports, *inbox;
+    Port *ports, *last_port, *inbox;
     Environment *environment;
     uint32_t id;
+    unsigned deliveries;
     bool closing;
 };
 
@@ -208,8 +209,16 @@ static void notify(Agent *agent) {
 
 static void dispatch(uv_async_t *signal) {
     Agent *agent = signal->data;
+    agent->deliveries = 0;
     if (!agent->closing && !JS_IsUndefined(agent->dispatch))
         nm_enqueue(agent->ctx, agent->dispatch, 0, NULL);
+}
+
+// A message handler can synchronously enqueue its successor forever.
+// Return to libuv after a bounded batch so timers and I/O can make progress.
+static void continue_dispatch(void) {
+    if (++local->deliveries >= 256) notify(local);
+    else nm_enqueue(local->ctx, local->dispatch, 0, NULL);
 }
 
 // The engine calls this under its waiter mutex. A notifying thread may only
@@ -319,7 +328,7 @@ static int poll_wait(void) {
         bool failed = JS_IsException(result);
         JS_FreeValue(wait->ctx, result);
         release_wait(wait);
-        nm_enqueue(local->ctx, local->dispatch, 0, NULL);
+        continue_dispatch();
         return failed ? -1 : 1;
     }
     return 0;
@@ -409,13 +418,26 @@ static Packet *broadcast_copy(Packet *packet) {
 static void attach(Port *p) {
     p->owner = local;
     p->in_transit_to = NULL;
-    p->next = local->ports;
-    local->ports = p;
+    // Broadcast subscribers drain in creation order on a single loop.
+    // Direct channels and worker control messages retain their priority.
+    if (p->topic && local->last_port) {
+        p->next = NULL;
+        local->last_port->next = p;
+    } else {
+        p->next = local->ports;
+        local->ports = p;
+    }
+    if (!p->next) local->last_port = p;
 }
 
 static void detach(Port *p) {
     Port **slot = &local->ports;
-    while (*slot && *slot != p) slot = &(*slot)->next;
+    Port *previous = NULL;
+    while (*slot && *slot != p) {
+        previous = *slot;
+        slot = &previous->next;
+    }
+    if (local->last_port == p) local->last_port = previous;
     if (*slot) *slot = p->next;
     p->next = NULL;
     p->owner = NULL;
@@ -1290,6 +1312,8 @@ BIND(spawn_worker) {
     if (JS_ToIndex(ctx, &stack, argv[4]) ||
         JS_ToIndex(ctx, &growth, argv[5]) ||
         JS_ToIndex(ctx, &limit, argv[6])) return JS_EXCEPTION;
+    // In addition to the QuickJS stack budget, reserve the Wasmtime guest
+    // stack limit from wasm.c plus 3 MiB for native callbacks and teardown.
     const size_t reserve = 4 * 1024 * 1024;
     if (!stack || stack > SIZE_MAX - reserve || growth > SIZE_MAX || limit > SIZE_MAX)
         return JS_ThrowRangeError(ctx, "Invalid worker limits");
@@ -1550,7 +1574,7 @@ ready:
     if (!kind) return JS_UNDEFINED;
     if (finished) join_worker(finished);
     update_reference();
-    nm_enqueue(ctx, local->dispatch, 0, NULL);
+    continue_dispatch();
     JSValue result = event(ctx, kind, id, packet, status);
     if (sampled && !JS_IsException(result)) {
         JSValue values = usage_value(ctx, cpu);

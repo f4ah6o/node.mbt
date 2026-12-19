@@ -1,6 +1,7 @@
 ///|
 priv enum Phase {
   Idle
+  Reserved
   Opening
   Open
   Closing
@@ -24,7 +25,9 @@ fn new_socket() -> Socket {
 /// demand, so pressure from the stream consumer reaches libuv.
 fn socket_step(s : Socket, op : String) -> Bool {
   match (s.phase, op) {
-    (Idle | Closed, "start") => {
+    (Idle, "reserve") => s.phase = Reserved
+    (Reserved, "reserved") => return true
+    (Idle | Reserved | Closed, "start") => {
       s.phase = Opening
       s.reading = false
       s.eof = false
@@ -36,7 +39,7 @@ fn socket_step(s : Socket, op : String) -> Bool {
       s.eof = true
       s.reading = false
     }
-    (Idle | Opening | Open, "destroy") => s.phase = Closing
+    (Idle | Reserved | Opening | Open, "destroy") => s.phase = Closing
     (Closing, "close") => s.phase = Closed
     (Closed, "initialize") => s.phase = Idle
     (Opening, "connecting") | (Open, "open") => return true
@@ -78,19 +81,29 @@ priv struct Server {
   mut phase : Phase
   mut clients : Int32
   mut bound : Bool
+  mut generation : Int32
 }
 
 ///|
 fn new_server() -> Server {
-  { phase: Idle, clients: 0, bound: false, }
+  { phase: Idle, clients: 0, bound: false, generation: 0, }
 }
 
 ///|
-/// The listening handle and accepted sockets have independent native close
-/// callbacks. Signal server close exactly once after both are drained.
+/// DNS lookup and cluster registration can finish after close or a second
+/// listen. Only the current attempt may install a listening handle. Accepted
+/// sockets survive a restart and continue to count towards the final drain.
+fn listener_id(s : Server) -> Int32 {
+  s.generation
+}
+
+///|
 fn server_step(s : Server, op : String) -> Bool {
   match (s.phase, op) {
-    (Idle | Closed, "start") => s.phase = Opening
+    (_, "start") if !s.bound => {
+      s.generation += 1
+      s.phase = Opening
+    }
     (Opening, "listen") => {
       s.phase = Open
       s.bound = true
@@ -98,7 +111,10 @@ fn server_step(s : Server, op : String) -> Bool {
     (Opening, "failed") => s.phase = Closed
     (Open, "accept") => s.clients += 1
     (_, "disconnect") if s.clients > 0 => s.clients -= 1
-    (Opening | Open, "close") => s.phase = Closing
+    (Opening | Open, "close") => {
+      s.generation += 1
+      s.phase = Closing
+    }
     (Closing, "unbind") => s.bound = false
     (Closing, "drained") if s.clients == 0 && !s.bound => s.phase = Closed
     (Open, "listening") | (Opening, "opening") => return true

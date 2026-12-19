@@ -8,7 +8,7 @@ priv struct SignalSubscriptions {
 
 ///|
 fn SignalSubscriptions::new() -> SignalSubscriptions {
-  { names: {}, counts: {} }
+  { names: {}, counts: {}, }
 }
 
 ///|

@@ -156,6 +156,9 @@ test "copy decisions precede filesystem mutations" {
 ///|
 test "globstar keeps short and long paths live without following dot directories" {
   let matcher = (name, token) => name == token
+  let prefixed = GlobCursor::new(["lib", "**", "index.js"])
+  assert_false(prefixed.globstar)
+  assert_true(prefixed.advance("lib", matcher).globstar)
   let start = GlobCursor::new(["**", "index.js"])
   assert_eq(start.advance("index.js", matcher).matched, true)
   let nested = start.advance("a", matcher)
@@ -219,7 +222,8 @@ test "stream writev resumes across buffers and bounds retries without progress" 
 test "close waits for all pending requests and authorizes one release" {
   let handle = Handle::new(9)
   assert_eq(handle.web_status(), "")
-  handle.web_locked = true
+  assert_eq(handle.web_lock(), "")
+  assert_eq(handle.web_lock(), "locked")
   assert_eq(handle.web_status(), "locked")
   assert_eq(handle.begin(), 9)
   assert_eq(handle.begin(), 9)
@@ -304,4 +308,72 @@ test "cancelled native requests release after completion without notifying twice
   assert_false(requests.finish(first))
   requests.drain()
   assert_true(requests.pending.is_empty())
+}
+
+///|
+test "watch overflow preserves queued entries only in ignore mode" {
+  let q = Backlog::new(1, false)
+  assert_eq(q.enqueue(1), "queued")
+  assert_eq(q.enqueue(2), "drop")
+  assert_eq(q.take(-1), 1)
+  assert_eq(q.take(-1), -1)
+  let q = Backlog::new(1, true)
+  assert_eq(q.enqueue(1), "queued")
+  assert_eq(q.enqueue(2), "error")
+  assert_eq(q.take(-1), -1)
+  let empty = Backlog::new(0, true)
+  assert_eq(empty.enqueue(3), "error")
+  assert_eq(empty.take(-1), -1)
+}
+
+///|
+test "regular file backing and unknown-length storage" {
+  assert_eq(read_storage(0, false, true, 32768), "chunks")
+  assert_eq(read_storage(12, true, true, 32768), "pooled")
+  assert_eq(read_storage(12, true, false, 32768), "direct")
+  assert_eq(read_storage(12, false, false, 32768), "dedicated")
+  assert_eq(read_storage(32768, true, true, 32768), "direct")
+  assert_eq(read_storage(524289, true, false, 32768), "dedicated")
+  assert_eq(read_storage(2147483648.0, true, false, 32768), "chunks")
+}
+
+///|
+test "a bounded unknown-size read takes one probe byte and closes on error" {
+  let task = new_transfer(true, true, 0, false)
+  assert_eq(task.step(0, false, false), "open")
+  assert_eq(task.step(0, false, false), "fstat")
+  task.bound_read(5, true)
+  assert_eq(task.step(0, false, false), "read")
+  assert_eq(task.amount, 5)
+  assert_eq(task.step(3, false, false), "read")
+  assert_eq(task.amount, 2)
+  assert_eq(task.step(2, false, false), "probe")
+  assert_eq(task.amount, 1)
+  assert_eq(task.step(1, false, false), "overflow")
+  assert_eq(task.step(0, true, false), "close")
+  assert_eq(task.step(0, false, false), "done")
+  assert_eq(task.position, 5)
+}
+
+///|
+test "zero-capacity probes and borrowed callback reads" {
+  for callback in [false, true] {
+    let task = new_transfer(true, false, 0, false)
+    assert_eq(task.step(0, false, false), "fstat")
+    task.bound_read(0, callback)
+    assert_eq(task.step(0, false, false), "probe")
+    assert_eq(
+      task.step(1, false, false),
+      if callback {
+        "done"
+      } else {
+        "overflow"
+      },
+    )
+  }
+  let task = new_transfer(true, false, 0, false)
+  assert_eq(task.step(0, false, false), "fstat")
+  task.bound_read(0, false)
+  assert_eq(task.step(0, false, false), "probe")
+  assert_eq(task.step(0, false, false), "done")
 }

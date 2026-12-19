@@ -31,3 +31,21 @@ test "limits check lower and upper page bounds before allocation" {
   assert_eq(limit_error(65537.0, 0.0, 65536.0), 4)
   assert_eq(limit_error(3.5, 3.0, 3.0), 0)
 }
+
+///|
+test "wait instructions and LEB immediates are distinct" {
+  let detect = fn(bytes : Bytes) {
+    let c = Cursor::{ bytes, pos: 0, }
+    if c.needs_check(bytes.length()) {
+      c.check_body(bytes.length())
+    } else {
+      0
+    }
+  }
+  assert_eq(detect(b"\x00\xfe\x01\x02\x00\x0b"), 1)
+  assert_eq(detect(b"\x00\xfe\x82\x00\x03\x00\x0b"), 1)
+  assert_eq(detect(b"\x00\x41\xfe\x01\x0b"), 0)
+  assert_eq(detect(b"\x00\x43\xfe\x01\x00\x00\x0b"), 0)
+  assert_eq(detect(b"\x00\xfe\x1e\x02\xfe\x01\x0b"), 0)
+  assert_eq(detect(b"\x00\x41\xfe\x01\xfe\x00\x02\x00\x0b"), 1)
+}

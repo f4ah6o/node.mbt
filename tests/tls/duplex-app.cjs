@@ -12,4 +12,4 @@ async function run() {
   console.log('handled', ...counts)
   console.log('APPLICATION_DONE')
 }
-run().catch(() => { console.error('memory failed'); process.exitCode = 1 })
+run().catch(err => { console.error('memory failed', err.code || err.name); process.exitCode = 1 })
