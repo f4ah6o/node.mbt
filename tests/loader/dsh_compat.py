@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def run_cmd(argv: list[str], cwd: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -110,6 +115,107 @@ console.log('OK');
     assert p.returncode == 0, p.stderr
     assert p.stdout.strip() == 'function', p.stdout
     print('PASS stage2/opt-in-and-matching')
+
+
+
+def test_stage2_hooks_coexistence(runtime: Path, tmp: Path) -> None:
+    d = tmp / 'stage2_hooks'
+    d.mkdir()
+    make_pkg(d, 'node-addon-require-builtin', '0.1.10')
+
+    # 1. CJS + passthrough resolve hook -> compat must still be selected
+    cjs_resolve = d / 'cjs_resolve.cjs'
+    cjs_resolve.write_text("""
+const { registerHooks } = require('node:module');
+const hook = registerHooks({
+  resolve(specifier, context, nextResolve) {
+    return nextResolve(specifier, context);
+  },
+});
+const m = require('node-addon-require-builtin');
+hook.deregister();
+console.log(JSON.stringify({ mode: m.getBindingInfo?.().mode ?? null, hasReq: typeof m.requireBuiltin === 'function' }));
+""")
+    p = run_cmd([str(runtime), '--node-mbt-compat=dsh', str(cjs_resolve)], d)
+    assert p.returncode == 0, (p.stdout, p.stderr)
+    assert json.loads(p.stdout.strip()) == {'mode': 'node-mbt-compat', 'hasReq': True}, p.stdout
+
+    # 2. CJS + passthrough load hook (delegating to nextLoad) -> compat must still be selected
+    cjs_load = d / 'cjs_load.cjs'
+    cjs_load.write_text("""
+const { registerHooks } = require('node:module');
+const hook = registerHooks({
+  load(url, context, nextLoad) {
+    return nextLoad(url, context);
+  },
+});
+const m = require('node-addon-require-builtin');
+hook.deregister();
+console.log(JSON.stringify({ mode: m.getBindingInfo?.().mode ?? null, hasReq: typeof m.requireBuiltin === 'function' }));
+""")
+    p = run_cmd([str(runtime), '--node-mbt-compat=dsh', str(cjs_load)], d)
+    assert p.returncode == 0, (p.stdout, p.stderr)
+    assert json.loads(p.stdout.strip()) == {'mode': 'node-mbt-compat', 'hasReq': True}, p.stdout
+
+    # 3. CJS + load hook explicitly replacing source (shortCircuit & modified source) -> hook wins
+    cjs_override = d / 'cjs_override.cjs'
+    cjs_override.write_text("""
+const { registerHooks } = require('node:module');
+const h1 = registerHooks({
+  load(url, context, nextLoad) {
+    if (url.endsWith('/node-addon-require-builtin/lib/index.js')) {
+      return { format: 'commonjs', source: 'module.exports = { replaced: "shortCircuit" };', shortCircuit: true };
+    }
+    return nextLoad(url, context);
+  },
+});
+const m1 = require('node-addon-require-builtin');
+h1.deregister();
+delete require.cache[require.resolve('node-addon-require-builtin')];
+
+const h2 = registerHooks({
+  load(url, context, nextLoad) {
+    const res = nextLoad(url, context);
+    if (url.endsWith('/node-addon-require-builtin/lib/index.js')) {
+      return { ...res, source: 'module.exports = { replaced: "modified" };' };
+    }
+    return res;
+  },
+});
+const m2 = require('node-addon-require-builtin');
+h2.deregister();
+console.log(JSON.stringify({ m1, m2 }));
+""")
+    p = run_cmd([str(runtime), '--node-mbt-compat=dsh', str(cjs_override)], d)
+    assert p.returncode == 0, (p.stdout, p.stderr)
+    assert json.loads(p.stdout.strip()) == {
+        'm1': {'replaced': 'shortCircuit'},
+        'm2': {'replaced': 'modified'},
+    }, p.stdout
+
+    # 4. ESM + passthrough resolve & load hooks -> compat must still be selected
+    esm_hooks = d / 'esm_hooks.mjs'
+    esm_hooks.write_text("""
+import { registerHooks } from 'node:module';
+const hook = registerHooks({
+  resolve(specifier, context, nextResolve) {
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    return nextLoad(url, context);
+  },
+});
+const ns = await import('node-addon-require-builtin');
+hook.deregister();
+console.log(JSON.stringify({
+  mode: ns.getBindingInfo?.().mode ?? ns.default?.getBindingInfo?.().mode ?? null,
+  hasReq: typeof (ns.requireBuiltin ?? ns.default?.requireBuiltin) === 'function',
+}));
+""")
+    p = run_cmd([str(runtime), '--node-mbt-compat=dsh', str(esm_hooks)], d)
+    assert p.returncode == 0, (p.stdout, p.stderr)
+    assert json.loads(p.stdout.strip()) == {'mode': 'node-mbt-compat', 'hasReq': True}, p.stdout
+    print('PASS stage2/hooks-coexistence')
 
 
 def test_stage3_five_internals(runtime: Path, node: Path, tmp: Path) -> None:
@@ -417,6 +523,20 @@ writeFileSync(join(otherDir, 'o1.cjs'), "module.exports = 'o1';\n");
 writeFileSync(join(otherDir, 'o2.cjs'), "module.exports = 'o2';\n");
 writeFileSync(otherManifest, JSON.stringify({ name: 'other-pkg', version: '1.0.0', main: './o1.cjs' }));
 
+const _dshReq = createRequire(__PM_URL__);
+const _rb = _dshReq('node-addon-require-builtin');
+const _cjs = _rb.requireBuiltin('internal/modules/cjs/loader').Module;
+const _realm = _rb.requireBuiltin('internal/bootstrap/realm');
+const _binding = _realm.internalBinding('modules');
+const _reader = _rb.requireBuiltin('internal/modules/package_json_reader');
+const _orig = {
+  readPackageJSON: _binding.readPackageJSON,
+  getPackageScopeConfig: _binding.getPackageScopeConfig,
+  getPackageType: _binding.getPackageType,
+  getNearestParentPackageJSON: _reader.getNearestParentPackageJSON,
+  cjsLoad: _cjs._load,
+};
+
 const out = {};
 const pm = new PackageManifests();
 
@@ -477,8 +597,25 @@ writeFileSync(targetManifest, JSON.stringify({
 pm.invalidate(targetManifest);
 out.recoveredCjs = req('hmr-pkg').ver;
 
+out.hooksInstalled = (
+  _binding.readPackageJSON !== _orig.readPackageJSON &&
+  _binding.getPackageScopeConfig !== _orig.getPackageScopeConfig &&
+  _binding.getPackageType !== _orig.getPackageType &&
+  _reader.getNearestParentPackageJSON !== _orig.getNearestParentPackageJSON &&
+  _cjs._load !== _orig.cjsLoad
+);
+
 pm.dispose();
-out.disposed = true;
+out.hooksRestored = (
+  _binding.readPackageJSON === _orig.readPackageJSON &&
+  _binding.getPackageScopeConfig === _orig.getPackageScopeConfig &&
+  _binding.getPackageType === _orig.getPackageType &&
+  _reader.getNearestParentPackageJSON === _orig.getNearestParentPackageJSON &&
+  _cjs._load === _orig.cjsLoad
+);
+// Verify post-dispose resolution still works cleanly through restored loaders
+out.afterDisposeCjs = req('hmr-pkg').ver;
+out.afterDisposeOther = req('other-pkg');
 console.log(JSON.stringify(out));
 """.replace('__PM_URL__', json.dumps(pm_file.as_uri()))
 
@@ -512,7 +649,10 @@ console.log(JSON.stringify(out));
         'identityPreserved': True,
         'invalidJsonCode': 'ERR_INVALID_PACKAGE_CONFIG',
         'recoveredCjs': 'v1',
-        'disposed': True,
+        'hooksInstalled': True,
+        'hooksRestored': True,
+        'afterDisposeCjs': 'v1',
+        'afterDisposeOther': 'o1',
     }, results['compat']
     print('PASS stage6/dsh-package-manifests-oracle-match')
 
@@ -522,17 +662,39 @@ def main() -> int:
     parser.add_argument('--runtime', type=Path, required=True)
     parser.add_argument('--node', type=Path, required=True)
     parser.add_argument('--dsh', type=Path, default=None)
+    parser.add_argument('--out', type=Path, default=None)
     args = parser.parse_args()
     runtime = args.runtime.resolve()
     node = args.node.resolve()
     dsh_root = args.dsh.resolve() if args.dsh else None
+    cases = [
+        ('stage2/opt-in-and-matching', lambda tmp: test_stage2_opt_in_and_matching(runtime, tmp)),
+        ('stage2/hooks-coexistence', lambda tmp: test_stage2_hooks_coexistence(runtime, tmp)),
+        ('stage3/five-internals', lambda tmp: test_stage3_five_internals(runtime, node, tmp)),
+        ('stage4/cjs-esm-interception', lambda tmp: test_stage4_cjs_and_esm_interception(runtime, tmp)),
+        ('stage6/hmr-internals-and-manifests', lambda tmp: test_stage6_hmr_internals_and_package_manifests(runtime, node, tmp, dsh_root)),
+    ]
+    results = []
+    failed = False
     with tempfile.TemporaryDirectory(prefix='node-mbt-dsh-compat-') as td:
         tmp = Path(td)
-        test_stage2_opt_in_and_matching(runtime, tmp)
-        test_stage3_five_internals(runtime, node, tmp)
-        test_stage4_cjs_and_esm_interception(runtime, tmp)
-        test_stage6_hmr_internals_and_package_manifests(runtime, node, tmp, dsh_root)
-    return 0
+        for name, fn in cases:
+            try:
+                fn(tmp)
+                results.append({'name': name, 'status': 'PASS'})
+            except Exception as err:
+                failed = True
+                print(f'FAIL {name}: {err}', file=sys.stderr)
+                results.append({'name': name, 'status': 'FAIL', 'error': str(err)})
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps({
+            'reference': 'Node.js v26.15.0',
+            'reference_sha256': sha256(node),
+            'runtime_sha256': sha256(runtime),
+            'tests': results,
+        }, ensure_ascii=False, indent=2) + '\n')
+    return 1 if failed else 0
 
 
 if __name__ == '__main__':

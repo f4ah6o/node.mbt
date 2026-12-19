@@ -30,9 +30,12 @@ def build(pair, store):
         XDG_CONFIG_HOME=str(pair.work / 'config'),
         XDG_STATE_HOME=str(pair.work / 'state'),
     )
-    for key in ('NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY'):
-        if os.environ.get(key):
-            env[key] = os.environ[key]
+    network_env = {
+        key: os.environ[key]
+        for key in ('NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'HTTPS_PROXY', 'HTTP_PROXY',
+                    'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy')
+        if os.environ.get(key)
+    }
     node = ['nice', '-n', '10', pair.node]
     import_method = 'copy' if store else 'auto'
     command = [*node, pnpm, 'install', '--frozen-lockfile', '--ignore-scripts',
@@ -45,7 +48,7 @@ def build(pair, store):
         pair.env.pop('XDG_CACHE_HOME')
     else:
         command += ['--store-dir', pair.work / 'pnpm-store']
-    pair.run('install', command, env=env, cwd=dsh, timeout=900)
+    pair.run('install', command, env=env, passthrough_env=network_env, cwd=dsh, timeout=900)
     pair.env['XDG_CACHE_HOME'] = str(pair.work / 'cache')
     tools = env | {'PATH': str(dsh / 'node_modules/.bin') + ':' + pair.env['PATH']}
     # These are the three steps of upstream's build:lib:host. Loading tsx as
@@ -151,7 +154,7 @@ def check_cli(pair, label, executable, extra_args=()):
     for profile in ('headless', 'web', 'acp', 'sdk', 'sdk-minimal', 'sdk-preset'):
         cases.append(('dump-' + profile, ['--profile', profile, '--dump-default-config'], 0))
     cases.append(('overlay', ['--profile', 'sdk-minimal', '--dump-config',
-                              '--patch', 'fixture.yml'], 0))
+                               '--patch', 'fixture.yml'], 0))
     summary = {'executable': str(executable), 'sha256': sha256(executable),
                'runtime_args': list(extra_args),
                'entry': str(cli), 'entry_sha256': sha256(cli), 'cases': {}}

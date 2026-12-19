@@ -198,6 +198,7 @@ python3 tests/compare.py --node "$node26" --out "$results/compare.json" || statu
 python3 tests/cli/run.py --node "$node26" --out "$results/cli.json" || status=1
 python3 tests/cli/interactive.py --node "$node26" --out "$results/interactive.json" || status=1
 python3 tests/loader/interop.py --node "$node26" --out "$results/interop.json" || status=1
+python3 tests/loader/dsh_compat.py --runtime dist/node-mbt --node "$node26" --out "$results/dsh-compat.json" || status=1
 python3 tests/path/run.py --node "$node26" --runtime dist/node-mbt --output "$results/path.json" || status=1
 python3 tests/utilities/run.py --node "$node26" --runtime dist/node-mbt --ipc --out "$results/utilities.json" || status=1
 for suite in buffer diagnostics; do

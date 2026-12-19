@@ -4,6 +4,17 @@
 #include "host.h"
 #include <brotli/decode.h>
 #include <brotli/encode.h>
+#ifndef HAVE_BROTLI_SHARED_DICTIONARY
+#  if defined(__has_include)
+#    if __has_include(<brotli/shared_dictionary.h>)
+#      define HAVE_BROTLI_SHARED_DICTIONARY 1
+#    else
+#      define HAVE_BROTLI_SHARED_DICTIONARY 0
+#    endif
+#  else
+#    define HAVE_BROTLI_SHARED_DICTIONARY 1
+#  endif
+#endif
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -24,7 +35,7 @@ typedef struct {
     gz_header header;
     BrotliEncoderState *br_enc;
     BrotliDecoderState *br_dec;
-#ifdef BROTLI_SHARED_DICTIONARY_RAW
+#if HAVE_BROTLI_SHARED_DICTIONARY
     BrotliEncoderPreparedDictionary *br_dict;
 #endif
     ZSTD_CCtx *zs_enc;
@@ -64,7 +75,7 @@ static void release_codec(Codec *codec) {
     }
     if (codec->br_enc) BrotliEncoderDestroyInstance(codec->br_enc);
     if (codec->br_dec) BrotliDecoderDestroyInstance(codec->br_dec);
-#ifdef BROTLI_SHARED_DICTIONARY_RAW
+#if HAVE_BROTLI_SHARED_DICTIONARY
     if (codec->br_dict) BrotliEncoderDestroyPreparedDictionary(codec->br_dict);
 #endif
     if (codec->zs_enc) ZSTD_freeCCtx(codec->zs_enc);
@@ -175,7 +186,7 @@ static int set_parameter(Codec *c, int key, int value) {
 
 static int attach_dictionary(Codec *c) {
     if (!c->dict_size) return 1;
-#ifdef BROTLI_SHARED_DICTIONARY_RAW
+#if HAVE_BROTLI_SHARED_DICTIONARY
     if (c->br_enc) {
         c->br_dict = BrotliEncoderPrepareDictionary(BROTLI_SHARED_DICTIONARY_RAW,
             c->dict_size, c->dict, BROTLI_MAX_QUALITY, NULL, NULL, NULL);
