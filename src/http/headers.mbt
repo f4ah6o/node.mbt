@@ -41,6 +41,35 @@ fn valid_value(s : String) -> Bool {
 }
 
 ///|
+/// The Early Hints API accepts one angle-bracketed link per array item.
+/// Parameter separators may be followed by whitespace, but the actual
+/// parameter name and value form a single contiguous field.
+fn valid_link(link : String) -> Bool {
+  guard link.has_prefix("<") && valid_value(link) else { return false }
+  guard link.split_once(">") is Some((_, params)) else { return false }
+  if params.is_empty() {
+    return true
+  }
+  guard params.has_prefix(";") else { return false }
+  for part in params[1:].split(";") {
+    let mut started = false
+    for c in part {
+      if c == ' ' || c == '\t' {
+        if started {
+          return false
+        }
+      } else {
+        started = true
+      }
+    }
+    if !started {
+      return false
+    }
+  }
+  true
+}
+
+///|
 fn has_token(value : String, token : String) -> Bool {
   value
   .split(",")
@@ -243,12 +272,34 @@ fn Head::add(
 }
 
 ///|
+/// Compare an original header name with an already lowercase token. A Unicode
+/// lowercase conversion would also collapse unrelated non-ASCII characters.
+fn ascii_match(name : String, lower : String) -> Bool {
+  if name == lower {
+    return true
+  }
+  if name.length() != lower.length() {
+    return false
+  }
+  for i in 0..<name.length() {
+    let c = name[i].to_int()
+    let folded = if c >= 65 && c <= 90 { c + 32 } else { c }
+    if folded != lower[i].to_int() {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// The parser's method indices are also exposed by node:_http_common.
+/// The public http.METHODS list is a separately sorted copy.
 let methods : Array[String] = [
-  "ACL", "BIND", "CHECKOUT", "CONNECT", "COPY", "DELETE", "GET", "HEAD", "LINK",
-  "LOCK", "M-SEARCH", "MERGE", "MKACTIVITY", "MKCALENDAR", "MKCOL", "MOVE", "NOTIFY",
-  "OPTIONS", "PATCH", "POST", "PROPFIND", "PROPPATCH", "PURGE", "PUT", "QUERY", "REBIND",
-  "REPORT", "SEARCH", "SOURCE", "SUBSCRIBE", "TRACE", "UNBIND", "UNLINK", "UNLOCK",
-  "UNSUBSCRIBE",
+  "DELETE", "GET", "HEAD", "POST", "PUT", "CONNECT", "OPTIONS", "TRACE", "COPY",
+  "LOCK", "MKCOL", "MOVE", "PROPFIND", "PROPPATCH", "SEARCH", "UNLOCK", "BIND", "REBIND",
+  "UNBIND", "ACL", "REPORT", "MKACTIVITY", "CHECKOUT", "MERGE", "M-SEARCH", "NOTIFY",
+  "SUBSCRIBE", "UNSUBSCRIBE", "PATCH", "PURGE", "MKCALENDAR", "LINK", "UNLINK", "SOURCE",
+  "QUERY",
 ]
 
 ///|

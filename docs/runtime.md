@@ -26,6 +26,7 @@ ESM のリンクと評価には [QuickJS のモジュール API](../native/modul
 | Express、Hono、Fastify | ルート選択、本文、404、切断、終了。Hono では fetch と HTTP アダプターを分けて比較 |
 | ws、Socket.IO | WebSocket のフレーム、メッセージ、クライアントとサーバーの相互接続 |
 | Babel、webpack、ESLint、Prettier | 変換、バンドルと圧縮、失敗時の診断、ファイルの修正 |
+| Terser、PostCSS、@electron/asar | JavaScript の圧縮、CSS の変換、アーカイブの作成、一覧、展開と実行 |
 | npm | ネットワークを制限したローカルパッケージの install、ci、pack |
 
 ```sh
@@ -37,12 +38,33 @@ dist/node-mbt "$SEMVER" -r '^3.0.0' 2.0.0
 最初のコマンドは `1.0.0`、`1.4.0` を各行に表示し、終了コードは 0 です。
 次は標準出力が空で、終了コードは 1 です。
 
+## 対話実行と子プロセス
+
+`dist/node-mbt -i` は JavaScript の式を実行して次の入力を待ちます。
+`.exit` で終了します。
+対話試験はパイプを開いたままプロンプトを一つずつ待ち、複数行の関数定義、モジュールの読込、直前の値、`await` を確認します。
+開始時のバナーはそれぞれの実行環境名を検査し、その後の応答を比較します。
+
+`child_process.fork` は標準で同じ独立実行ファイルを起動します。
+`serialization: 'advanced'` では循環参照、Map、Set、BigInt、Buffer などを含むメッセージを送受信できます。
+実際の子プロセス間で JSON とバイナリの両形式を検証できます。
+
+```sh
+bash tests/scripts_smoke.sh --process
+bash tests/scripts_smoke.sh --interop
+```
+
+2 行目の試験では比較用の Node.js が親となり、独立版の子へデータや接続済みソケットを渡します。
+この結果は独立版どうしの通信と分けて集計します。
+
 ## 実行時の制約
 
 - Linux x86-64 が検証対象です。`path.win32` は Windows パスの文字列処理を提供します。
 - TCP と UDP の待受けはループバックとポート 0 に制限しています。`net.Server.listen(path)`、既存のソケット記述子の引き取り、UDP マルチキャストには未対応です。
 - TLS と暗号処理には OpenSSL を使います。証明書検証を無効化する使い方や、ホスト名の不一致をカスタム検査関数で受け入れる使い方には対応していません。
-- `child_process.fork` は JSON メッセージの IPC を提供します。V8 固有の `advanced` 形式や OS ハンドルの受け渡しには未対応です。切断と送信が競合する場合のイベント順と到達数に差があります。
+- IPC で渡せるのは未読のデータを JS に取り込んでいない TCP ソケットです。TLS セッション、UDP、待受けソケットの直接転送には対応していません。切断と送信が競合する場合のイベント順と到達数に差があります。
+- `cluster` は親が受け付けた TCP 接続を子に順番に渡します。OS に接続分配を任せる `SCHED_NONE` には対応していません。
+- 対話実行時の端末編集、履歴、実行中の JavaScript を Ctrl+C で中断する操作には制約があります。
 - `.node` アドオンの ABI、V8 のスナップショット、Inspector、`vm.SourceTextModule` に依存するプログラムには制約があります。`--max-old-space-size` は QuickJS の割り当て全体に対する上限です。
 - ICU のバージョンによってロケールのデータや結果が異なります。例外のスタックには QuickJS の書式が残る場合があります。
 - `vm` で実行するコードも含め、信頼できるアプリだけを実行してください。`tests/isolation` の読取制限は独立性を調べる試験専用です。

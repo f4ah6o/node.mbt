@@ -1,4 +1,4 @@
-"""Run unmodified Express, ws and Socket.IO over authenticated HTTPS and WSS."""
+"""Compare unmodified web applications over authenticated HTTPS, HTTP/2 and WSS."""
 import argparse
 from collections import Counter
 import hashlib
@@ -23,10 +23,14 @@ def exercise(server, client, modules, fixture, settings):
         directory = Path(tmp)
         for path in (HERE / fixture).glob("*.cjs"):
             shutil.copyfile(path, directory / path.name)
+        if fixture == "framework":
+            shutil.copyfile(HERE.parent / "apps/fixtures/hono-app.mjs", directory / "hono-app.mjs")
+            shutil.copyfile(HERE.parent / "http2/app-client.cjs", directory / "app-client.cjs")
         (directory / "app-settings.json").write_text(json.dumps(settings))
         (directory / "node_modules").symlink_to(modules, target_is_directory=True)
         if client is None:
-            shutil.copyfile(HERE / "apps" / "memory.cjs", directory / "memory.cjs")
+            if not (directory / "memory.cjs").exists():
+                shutil.copyfile(HERE / "apps/memory.cjs", directory / "memory.cjs")
             shutil.copyfile(HERE.parent / "http2" / "duplex.cjs", directory / "duplex.cjs")
             make_credentials(directory)
             return {"application": runner["run"]([server, "memory.cjs"], directory)}
@@ -39,9 +43,13 @@ def main():
     p.add_argument("--runtime", type=Path, default=ROOT / "dist/node-mbt")
     p.add_argument("--modules", type=Path, default=ROOT / "tests/apps/node_modules")
     p.add_argument("--out", required=True, type=Path)
-    p.add_argument("--mode", choices=["all", "memory", "tcp"], default="all")
-    p.add_argument("--app", choices=["all", "express-ws", "socketio"], default="all")
+    p.add_argument("--mode", choices=["all", "memory", "tcp", "client"], default="all",
+                   help="client uses the independent runtime against a Node.js TCP server")
+    p.add_argument("--app", choices=["all", "express-ws", "socketio", "framework"], default="all")
+    p.add_argument("--repeat", type=int, default=1, help="repeat each comparison with fresh credentials")
     args = p.parse_args()
+    if args.repeat < 1:
+        p.error("--repeat must be positive")
     node, runtime, modules = args.node.resolve(), args.runtime.resolve(), args.modules.resolve()
     version = subprocess.check_output([node, "--version"], env=runner["ENV"], text=True).strip()
     if version != runner["PIN"]:
@@ -50,33 +58,41 @@ def main():
     report = {"node": version, "runtime_sha256": hashlib.sha256(runtime.read_bytes()).hexdigest(),
               "normalization": "Only the dynamically assigned LISTEN port. "
                                "The fixtures check mTLS, all 65537 WSS or 32769 Socket.IO response bytes, "
-                               "HTTPS connection reuse and the selected transport.",
+                               "HTTPS connection reuse, ALPN and the selected transport.",
               "packages": {}, "cases": []}
     packages, profiles = [], []
-    if args.app != "socketio":
+    if args.app in ("all", "express-ws"):
         packages.extend(("express", "ws"))
         profiles.extend([
             ("", "apps", {"compression": False, "keepAlive": False}),
             ("compressed-", "apps", {"compression": True, "keepAlive": False}),
             ("keepalive-compressed-", "apps", {"compression": True, "keepAlive": True}),
         ])
-    if args.app != "express-ws":
+    if args.app in ("all", "socketio"):
         packages.extend(("socket.io", "socket.io-client"))
         profiles.extend(("socketio-" + mode + "-", "socketio", {"transport": mode, "keepAlive": False})
                         for mode in ("websocket", "polling", "upgrade"))
+    if args.app in ("all", "framework"):
+        packages.extend(("fastify", "hono", "@hono/node-server", "axios"))
+        profiles.extend((name + "-", "framework", {"framework": name})
+                        for name in ("fastify", "hono"))
     for name in packages:
         manifest = modules / name / "package.json"
         if not manifest.is_file() or json.loads(manifest.read_text())["version"] != pinned[name]:
             p.error(f"Expected {name}@{pinned[name]} under --modules")
         report["packages"][name] = pinned[name]
     cases = []
-    if args.mode != "tcp":
+    if args.mode in ("all", "memory"):
         cases.append(("memory", runtime, None))
-    if args.mode != "memory":
+    if args.mode == "client":
+        cases.append(("client", node, runtime))
+    elif args.mode != "memory":
         cases.extend([("server", runtime, node), ("client", node, runtime), ("both", runtime, runtime)])
     args.out.parent.mkdir(exist_ok=True, parents=True)
     references = {}
-    matrix = [(prefix + name, server, client, prefix, fixture, settings)
+    matrix = [(prefix + name + (f"-{i}" if args.repeat > 1 else ""), server, client,
+               (prefix, i), fixture, settings)
+              for i in range(1, args.repeat + 1)
               for prefix, fixture, settings in profiles
               for name, server, client in cases]
     for name, server, client, prefix, fixture, settings in matrix:

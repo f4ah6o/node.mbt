@@ -24,3 +24,10 @@ for (const to of ['child', '../other?q=1', '/x', '//other.test/path', '?x=1', '#
   const base = 'http://example.test/a/b?c#old';
   print(url.resolve(base, to), url.resolveObject(base, to).href);
 }
+
+for (const [from, to] of [
+  ['http://example.test/docs/a', 'https:/other.test/q'],
+  ['mailto:user@example.test', 'another@example.test#section'],
+  ['foo:alpha/beta', '../gamma'], ['foo:alpha', '.'],
+  ['https://user@example.test', 'https://example.test/path']
+]) print(url.resolveObject(from, to));

@@ -41,6 +41,24 @@
     "parallel/test-buffer-writefloat.js": "3ff692c3f94e677239f3895b0ed3cd52ac31aa5da38ea99072124d7aa7a1600f",
     "parallel/test-buffer-writeint.js": "19c093d8d0413530589a26330f69239931d05f8ccded10611fb0ea32da57552b",
     "parallel/test-buffer-writeuint.js": "5e41385df103a0781e133340833cc3676ed8029c653cb66bb9fbbed577042227",
-    "parallel/test-string-decoder.js": "f556e3745ae83dd118dc38f740fcf23da9b8db9a2c7c301d1938e38f97884393"
+    "parallel/test-string-decoder.js": "f556e3745ae83dd118dc38f740fcf23da9b8db9a2c7c301d1938e38f97884393",
+    "parallel/test-whatwg-encoding-custom-textdecoder-api-invalid-label.js": "5dd3a295d586a45ec28a6d2478886326fa6b47f4a4ae5e04180318baf2de52b3",
+    "parallel/test-whatwg-encoding-custom-textdecoder-streaming.js": "e3a8f62325365f96af4e5378f4fbe34d9f78fed855685fa3c586f8bfd2260886",
+    "parallel/test-whatwg-encoding-custom-textdecoder-ignorebom.js": "768e433b96c04c95f601d2250c0373ef002619c8ef5f52f4a7f9307a4b3da69f",
+    "parallel/test-structuredClone-domexception.js": "c1a97ad85c086f66126ed2924247227b52b062f2eb9d968b4d38bfa353f90fbb",
+    "parallel/test-whatwg-encoding-custom-textdecoder-fatal.js": "de60a6fedf3e6fcfa57e08506e0000a25cd05b260df62bdb914c035e91bd8b23",
+    "parallel/test-whatwg-encoding-custom-textdecoder-utf16-surrogates.js": "6290de25fa907ec50a402f18aa021d38c3e7a67305b51f3df71c0845df92c047",
+    "parallel/test-whatwg-encoding-custom-fatal-streaming.js": "59306c0f863eb3c9f108b84d3a29f99d423b89f2f4ccb141b699652b5e353ab4",
+    "parallel/test-whatwg-encoding-custom-textdecoder-invalid-arg.js": "2d34c820c002e7cf5c26f52093f1b7c522c24416d9987462461bb646d45f3c9f",
+    "parallel/test-whatwg-encoding-custom-api-basics.js": "1a8091be6a227aaba700d86a377fbf130f924a9a80bf507bdabab640dacc51ff",
+    "parallel/test-whatwg-encoding-custom-textencoder-short.js": "cf2b10e2622e94e8ccd04ade55a9445036d1f7aa4010ec5c13ce42031e834d29",
+    "parallel/test-structuredClone-global.js": "30b0da5be043b7cce7291d806c1c5f1ae0eb6692186ee983f4a4efeaeaa43ada",
+    "parallel/test-string-decoder-utf8-large.js": "09ceb86f330939b5c1169377554ca7ba0b7ab4dedfddfaa685a56ee6ddab5b6e",
+    "parallel/test-blob-createobjecturl.js": "5dc3b343d27be4b89d13cc50c036dd9236351e645800fb9359c0e6cb4dd1ab5b"
+  },
+  "flags": {
+    "parallel/test-blob-createobjecturl.js": [
+      "--no-warnings"
+    ]
   }
 }

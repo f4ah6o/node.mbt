@@ -8,6 +8,13 @@
 
 extern int nm_install_async_hooks(JSContext *, JSValueConst);
 
+// This standalone allocator test has no module loader. Fail an accidental
+// import explicitly if the engine asks about a previously loaded module.
+int nm_cached_import(JSContext *ctx, const char *name, JSValueConst attributes) {
+    JS_ThrowInternalError(ctx, "unexpected module import in allocator test");
+    return -1;
+}
+
 int nm_bind(JSContext *ctx, JSValueConst host, const char *name, JSCFunction *fn, int arity) {
     JSValue entry = JS_NewCFunction(ctx, fn, name, arity);
     return JS_SetPropertyStr(ctx, host, name, entry) < 0 ? -1 : 0;

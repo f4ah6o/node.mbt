@@ -17,8 +17,12 @@ extern "js" fn expose(
   write : (String, FixedArray[Byte], String) -> Int32,
   read : (Bytes, String) -> String,
   utf8_into : (String, FixedArray[Byte]) -> Pair,
+  valid_utf8 : (Bytes) -> Bool,
   web_encoding : (String) -> String,
   web_read : (Bytes, String, Bool, Bool) -> Pair,
+  web_codec : (String) -> String,
+  web_index : (String, (String) -> String) -> String,
+  single_read : (Bytes, String, Bool) -> Pair,
   trailing : (Bytes, String) -> Pair,
   compare : (Bytes, Bytes) -> Int32,
   find : (Bytes, Bytes, Int32, Bool, Bool) -> Int32,
@@ -26,10 +30,11 @@ extern "js" fn expose(
   read_int : (Bytes, Int32, Int32, Bool, Bool) -> Double,
   write_int : (FixedArray[Byte], Int32, Int32, Bool, Double) -> Int32,
 ) -> Unit =
-  #| (encoding, byteLength, write, read, utf8Into, webEncoding, webRead,
-  #|  trailing, compare, find, swap, readInt, writeInt) => {
+  #| (encoding, byteLength, write, read, utf8Into, validUtf8, webEncoding, webRead,
+  #|  webCodec, webIndex, singleRead, trailing, compare, find, swap, readInt, writeInt) => {
   #|   globalThis.__nodeMbt.bytes = { encoding, byteLength, write, read,
-  #|     utf8Into, webEncoding, webRead, trailing, compare, find, swap, readInt, writeInt };
+  #|     utf8Into, validUtf8, webEncoding, webRead, webCodec, webIndex, singleRead,
+  #|     trailing, compare, find, swap, readInt, writeInt };
   #| }
 
 ///|
@@ -43,9 +48,16 @@ pub fn install() -> Unit {
       let (read, written) = utf8_into(text, output)
       pair(read, written)
     },
+    data => utf8_read(data, false, true, render=false).1 == 0,
     web_encoding,
     (bytes, enc, stream, fatal) => {
       let (text, pending) = web_read(bytes, enc, stream, fatal)
+      decoded(text, pending)
+    },
+    web_codec,
+    web_index,
+    (bytes, index, fatal) => {
+      let (text, pending) = single_byte_read(bytes, index, fatal)
       decoded(text, pending)
     },
     (bytes, enc) => {

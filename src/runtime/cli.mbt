@@ -3,8 +3,14 @@
 /// directory named "test" opts in all JS files below it.
 fn test_file(file : String) -> Bool {
   guard file.rev_split_once(".") is Some((stem, ext)) &&
-    (ext == "js" || ext == "mjs" || ext == "cjs" || ext == "ts" ||
-    ext == "mts" || ext == "cts") else {
+    (
+      ext == "js" ||
+      ext == "mjs" ||
+      ext == "cjs" ||
+      ext == "ts" ||
+      ext == "mts" ||
+      ext == "cts"
+    ) else {
     return false
   }
   let parts = stem.split("/").collect()
@@ -15,9 +21,14 @@ fn test_file(file : String) -> Bool {
   }
   let name = parts[parts.length() - 1]
   !name.has_prefix(".") &&
-  (name == "test" || name.has_prefix("test-") || name.has_suffix(".test") ||
-  name.has_suffix("-test") || name.has_suffix("_test") ||
-  parts[:parts.length() - 1].contains("test"))
+  (
+    name == "test" ||
+    name.has_prefix("test-") ||
+    name.has_suffix(".test") ||
+    name.has_suffix("-test") ||
+    name.has_suffix("_test") ||
+    parts[:parts.length() - 1].contains("test")
+  )
 }
 
 ///|

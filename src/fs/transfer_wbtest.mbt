@@ -22,6 +22,15 @@ test "reads from a borrowed fd honour EOF even if size is unknown" {
 }
 
 ///|
+test "a borrowed regular file can be positioned before a short tail" {
+  let state = new_transfer(true, false, 0, false)
+  assert_eq(state.step(0, false, false), "fstat")
+  assert_eq(state.step(23, false, false), "read")
+  assert_eq(state.step(8, false, false), "done")
+  assert_eq(state.position, 8)
+}
+
+///|
 test "partial writes continue at the next byte and flush once" {
   let state = new_transfer(false, true, 5, true)
   assert_eq(state.step(0, false, false), "open")
@@ -132,6 +141,12 @@ test "copy decisions precede filesystem mutations" {
   assert_eq(copy_step(1, 1, false, false, true, false, true), "exists")
   assert_eq(copy_step(3, 1, false, false, true, true, true), "symlink")
   assert_eq(copy_step(2, 2, false, false, true, true, true), "merge")
+  assert_eq(copy_step(2, 2, false, false, true, false, true), "exists")
+  assert_eq(copy_step(3, 3, false, false, true, false, true), "symlink")
+  assert_eq(link_step("/a", "/a/b", true, true), "linkInside")
+  assert_eq(link_step("/a/b", "/a", true, true), "linkOutside")
+  assert_eq(link_step("/a", "/a", true, true), "linkInside")
+  assert_eq(link_step("/a", "/a", false, false), "replace")
   assert_eq(copy_step(2, 0, false, false, true, true, true), "mkdir")
   assert_eq(descendant("/tmp/a", "/tmp/ab"), false)
   assert_eq(descendant("/tmp/a", "/tmp/a/b"), true)
@@ -239,4 +254,54 @@ test "file handle transfer requires exclusive idle ownership" {
   assert_eq(handle.begin(), -1)
   assert_eq(handle.release(), -1)
   assert_eq(handle.transfer_status(), "transferred")
+}
+
+///|
+test "watch snapshots distinguish replacement, new children, and vanished roots" {
+  let stopped : Array[Int32] = []
+  let tree = WatchSet::new(true, (id, state) => {
+    if state < 0 {
+      stopped.push(id)
+    }
+  })
+  assert_eq(tree.observe("", 2, true), "init")
+  tree.attach("", 1)
+  assert_eq(tree.observe("a", 2, false), "rename")
+  tree.attach("a", 2)
+  assert_eq(tree.observe("a", 2, false), "scan")
+  assert_eq(tree.observe("a/file", 1, false), "rename")
+  assert_eq(tree.observe("a/file", 1, false), "change")
+  assert_eq(tree.observe("ab", 3, true), "init")
+  tree.attach("ab", 3)
+  assert_eq(tree.observe("ab", 3, false), "rename")
+  assert_eq(tree.observe("a", 1, false), "rename")
+  assert_eq(tree.observe("a/file", 0, false), "skip")
+  assert_eq(stopped, [2])
+  assert_eq(tree.observe("", 0, false), "rename")
+  assert_eq(stopped, [2, 1, 3])
+  assert_true(tree.entries.is_empty())
+  assert_true(tree.handles.is_empty())
+  assert_true(tree.close())
+  assert_eq(tree.observe("late", 1, false), "skip")
+}
+
+///|
+test "cancelled native requests release after completion without notifying twice" {
+  let requests = Requests::new()
+  let first = requests.start("stat", "FSReqCallback")
+  let second = requests.start("fstat", "FSReqPromise")
+  assert_true(requests.cancel(first))
+  assert_false(requests.cancel(first))
+  requests.drain()
+  assert_true(requests.finish(second))
+  assert_false(requests.cancel(second))
+  let visible = []
+  requests.visit((owner, name) => visible.push((owner, name)))
+  assert_eq(visible, [("stat", "FSReqCallback"), ("fstat", "FSReqPromise")])
+  requests.drain()
+  assert_eq(requests.pending.length(), 1)
+  assert_false(requests.finish(first))
+  assert_false(requests.finish(first))
+  requests.drain()
+  assert_true(requests.pending.is_empty())
 }

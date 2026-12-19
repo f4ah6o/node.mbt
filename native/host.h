@@ -24,6 +24,7 @@ void nm_mark_handled(JSContext *ctx, JSValueConst promise);
 void *nm_open_raw(const char *args, size_t length);
 int nm_install_tls(JSContext *ctx, JSValueConst host);
 int nm_install_worker(JSContext *ctx, JSValueConst host);
+void nm_worker_loop_started(void);
 void nm_shutdown_worker(JSContext *ctx);
 int nm_worker_error(JSContext *ctx, JSValueConst error);
 int nm_worker_cancelled(void);
@@ -42,4 +43,6 @@ int nm_install_utilities(JSContext *ctx, JSValueConst host);
 int nm_install_crypto(JSContext *ctx, JSValueConst host);
 int nm_install_vm(JSContext *ctx, JSValueConst host);
 int nm_install_intl(JSContext *ctx, JSValueConst host);
+int nm_install_signals(JSContext *ctx, JSValueConst host);
+void nm_shutdown_signals(JSContext *ctx);
 #endif

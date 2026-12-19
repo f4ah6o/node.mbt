@@ -1,0 +1,173 @@
+"""Filesystem and URL boundaries, checked against the unchanged Node CLI."""
+import json
+
+CASES = {
+    "cache-attributes": {
+        "main.mjs": """import data from './value.json' with { type: 'json' }
+import * as js from './other.mjs'
+for (const [id,attrs] of [
+  ['./value.json', undefined], ['./value.json',{type:'css'}],
+  ['./value.json',{type:'json', language:'en'}], ['./value.json',{type:'json'}],
+  ['./other.mjs',{type:'json'}], ['./other.mjs',{type:'javascript'}],
+  ['./other.mjs',{extra:'true'}], ['node:fs',{type:'json'}]
+]) {
+  try {
+    const ns=await import(id, {with:attrs})
+    console.log('loaded',ns.default===data,ns===js)
+  } catch(e) {console.log(e.name,e.code)}
+}
+""", "value.json": '{"value":1}', "other.mjs": "export default 2"
+    },
+    "json-identities": {
+        "main.mjs": """import {createRequire} from 'node:module'
+import a from './numbers.json' with {type:'json'}
+import b from './numbers.json?alt' with {type:'json'}
+import c from './numbers.json#frag' with {type:'json'}
+const r=createRequire(import.meta.url)
+const d=(await import('./numbers.json?alt',{with:{type:'json'}})).default
+console.log(a===b,b===c,a===r('./numbers.json'),d===b)
+a.push(5)
+console.log(a.join('-'),b.join('-'),c.join('-'))
+""", "numbers.json": "[1,2]"
+    },
+    "escaped-names": {
+        "main.mjs": """for (const id of ['./name%23part.mjs', './name%3Fpart.mjs?value', './a%2525.mjs#x',
+    './a%2525.mjs#x', './a%2525.mjs#y', './a b.mjs', './a%20b.mjs', './sub%2Fbad.mjs']) {
+  try {const {default:[n,file,url]}=await import(id)
+    console.log(n,file.split('/').pop(),url.split('/').pop())
+  } catch(e) {console.log(e.name,e.code)}
+}
+""",
+        **{p: "globalThis.count=(globalThis.count||0)+1;export default [count,import.meta.filename,import.meta.url]"
+           for p in ["name#part.mjs", "name?part.mjs", "a%25.mjs", "a b.mjs"]}
+    },
+    "resolve-urls": {
+        "main.mjs": """for(const id of ['node:fs','fs','node:absent','./file.mjs?option#value','./not created.mjs',
+  './dir/', './dir/index.mjs', 'other/missing.js', 'not-created','./bad%2Fname','https://example.invalid/x',
+  'data:text/javascript,42', 'file://' + import.meta.dirname + '/unknown%20file']) {
+  try {console.log(import.meta.resolve(id).replace(import.meta.dirname,'/case'))}
+  catch(e) {console.log(e.name,e.code)}
+}
+""",
+        "file.mjs": "", "dir/index.mjs": "", "node_modules/other/package.json": '{"name":"other"}'
+    },
+    "data": {
+        "main.mjs": """for (const [id,opts] of [
+  ['data:text/javascript,export%20default%20%22str%22'],
+  ['data:text/javascript,export default 42#fragment'],
+  ['data:text/javascript;charset=utf-8,export default 23'],
+  ['data:text/javascript;base64,ZXhwb3J0IGRlZmF1bHQgNw=='],
+  ['data:application/json,%7B%22a%22:1%7D',{with:{type:'json'}}],
+  ['data:application/json,%5B4%5D'],
+  ['data:text/plain,ok'],
+  ['data:text/javascript,import%20%22./child.mjs%22'],
+  ['data:text/javascript,export default import.meta.main'],
+  ['data:text/javascript,export default import.meta.resolve("node:fs")']
+]) {
+  try {console.log(JSON.stringify((await import(id,opts)).default))}
+  catch(e) {console.log(e.constructor.name,e.code??'none')}
+}
+""", "child.mjs": "export default 1"
+    },
+    "formats": {
+        "main.mjs": """for(const file of ['./read.txt','./run.xyz','./lib.js','./extensionless','./cjs.js','./bad.mjs']) {
+  try {console.log(file,(await import(file)).default)}
+  catch(e){console.log(file,e.name,e.code||'syntax')}
+}
+""",
+        "read.txt": "module.exports='text'", "run.xyz":"export default 'xyz'",
+        "lib.js": "export default 42", "extensionless": "export default 'no-ext'",
+        "cjs.js": "module.exports=17", "bad.mjs": "export default ="
+    },
+    "bare-override": {
+        "main.cjs": """const fs = require('fs')
+const m = require('node:module')
+require.cache.fs={exports:'shadow'}
+console.log(require('fs')==='shadow',require('node:fs')===fs,process.getBuiltinModule('fs')===fs)
+console.log(m.isBuiltin('node:test'),m.isBuiltin('test'),m.isBuiltin('node:node:fs'))
+delete require.cache.fs
+console.log(require('fs')===fs)
+const r = m.createRequire(__dirname+'/inner/')
+console.log(r('./x'),r.resolve('./x')===require.resolve('./inner/x'))
+""", "inner/x.js": "module.exports=5"
+    },
+    "mapped": {
+        "package.json": json.dumps({"name":"host","imports":{"#other":"other", "#local/*":"./lib/*.mjs",
+                            "#format":{"require":"./req.cjs","import":"./imp.mjs"}},
+                            "exports":{".":"./lib/main.mjs"}}),
+        "lib/main.mjs": "export default 5", "lib/a.mjs": "export default 6", "imp.mjs":"export default 7",
+        "req.cjs":"module.exports=8", "node_modules/other/index.js":"module.exports=9",
+        "node_modules/other/package.json":'{"main":"index.js"}'
+    },
+    "package-targets": {
+        "main.mjs": """for(const id of ['a','b','c','d','e','f','g/h','nested/prefix/value.js','mixed']) {
+  try {console.log(id,(await import(id)).default)}catch(e){console.log(id,e.code)}
+}
+""",
+        **{f"node_modules/{name}/package.json": json.dumps({"exports":value}) for name,value in {
+            "a":["../outside.js","./ok.js"], "b":["bogus", None, "./ok.js"],
+            "c":"./%2e%2e/outside.js", "d": {"0":"./ok.js","default":"./ok.js"},
+            "e": "./NODE_MODULES/ignored.js", "f":{"default":14}, "g":{"./*":"./files/*.js"},
+            "nested":{"./prefix/*":"./normal/*","./prefix/*.js":"./specific/*.js"},
+            "mixed":{".":"./ok.js","require":"./bad.js"}}.items()},
+        **{f"node_modules/{name}/ok.js":"module.exports='ok'" for name in ["a","b","d","mixed"]},
+        "node_modules/g/files/h.js":"module.exports='h'",
+        "node_modules/nested/specific/value.js":"module.exports='specific'",
+        "node_modules/nested/normal/value.js":"module.exports='normal'"
+    },
+    "process-tag": {
+        "main.cjs": """console.log(Object.prototype.toString.call(process),process.constructor.name)
+const d=Object.getOwnPropertyDescriptor(process,Symbol.toStringTag)
+console.log(d?.value,d?.writable,d?.configurable,d?.enumerable,process instanceof require('events'))
+"""
+    }
+}
+CASES["mapped"] = {"main.mjs": """import host from 'host'
+import a from '#local/a'
+import other from '#other'
+import f from '#format'
+import {createRequire} from 'node:module'
+console.log(host,a,other,f,createRequire(import.meta.url)('#format'))
+""", **CASES["mapped"]}
+
+# Keep stderr byte-for-byte, including the source position from the compiler.
+CASES.update({
+    "pending-main": {
+        "main.mjs": """process.on('beforeExit', code => console.log('before',code,process.exitCode))
+process.on('exit', code => console.log('exit',code,process.exitCode))
+const words = 'await'; await Promise.resolve(42); const x = await new Promise(()=>{})
+""", "__code__": 13
+    },
+    "pending-dependencies": {
+        "main.mjs": "import './left.mjs';import './right.mjs'; await new Promise(()=>{})",
+        "left.mjs": "const t = 7;\n\tconst left=await new Promise(()=>{})",
+        "right.mjs": "await new Promise(()=>{})",
+        "__code__": 13
+    },
+    "pending-dynamic": {
+        "main.mjs": "console.log('dynamic')\n  await import('./nested.mjs')",
+        "nested.mjs": "await new Promise(()=>{})",
+        "__code__": 13
+    },
+    "pending-quiet": {
+        "main.mjs": "await new Promise(()=>{})",
+        "__flags__": ["--no-warnings"], "__code__": 13
+    },
+    "pending-exit-code": {
+        "main.mjs": "process.exitCode=27; await new Promise(()=>{})", "__code__": 27
+    },
+    "pending-before-exit": {
+        "main.mjs": """let go
+const job=new Promise(r=>go=r)
+process.once('beforeExit',()=>go('continued'))
+console.log(await job)
+"""
+    },
+    "pending-source-changed": {
+        "main.mjs": """import fs from 'node:fs'
+fs.writeFileSync(import.meta.filename,'')
+if (false) await Promise.resolve()
+const hold = await new Promise(()=>{})
+""", "__code__": 13
+    },
+})

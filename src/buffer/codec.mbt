@@ -70,7 +70,12 @@ fn utf8_into(text : String, output : FixedArray[Byte]) -> (Int32, Int32) {
 ///|
 /// A failed continuation consumes only the longest valid prefix. Streaming
 /// callers retain an incomplete suffix. A negative count marks a fatal error.
-fn utf8_read(bytes : Bytes, streaming : Bool, fatal : Bool) -> (String, Int32) {
+fn utf8_read(
+  bytes : Bytes,
+  streaming : Bool,
+  fatal : Bool,
+  render~ : Bool = true,
+) -> (String, Int32) {
   let out = StringBuilder()
   let n = bytes.length()
   let mut i = 0
@@ -78,7 +83,9 @@ fn utf8_read(bytes : Bytes, streaming : Bool, fatal : Bool) -> (String, Int32) {
     let first = bytes[i].to_int()
     i += 1
     if first <= 127 {
-      out.write_char(first.to_byte().to_char())
+      if render {
+        out.write_char(first.to_byte().to_char())
+      }
       continue
     }
     let width = match first {
@@ -108,12 +115,14 @@ fn utf8_read(bytes : Bytes, streaming : Bool, fatal : Bool) -> (String, Int32) {
       count += 1
     }
     if count == width {
-      out.write_char(cp.to_char().unwrap_or('\u{fffd}'))
+      if render {
+        out.write_char(cp.to_char().unwrap_or('\u{fffd}'))
+      }
     } else if count < width && i == n && streaming {
       return (out.to_string(), count)
     } else if fatal {
       return ("", -1)
-    } else {
+    } else if render {
       out.write_char('\u{fffd}')
     }
   }

@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -17,6 +18,15 @@ ENV = {"LANG": "C.UTF-8", "TZ": "UTC", "PATH": "", "NODE_DISABLE_COMPILE_CACHE":
 
 def digest(file):
     return hashlib.sha256(file.read_bytes()).hexdigest()
+
+
+def comparable(fixture, result):
+    out = result["stdout"]
+    if fixture.name == "test-fetch-mock.js":
+        # The node:test reporter prints individual and total durations.
+        out = re.sub(r"\([0-9.]+ms\)$", "(<duration>ms)", out, flags=re.MULTILINE)
+        out = re.sub(r"^ℹ duration_ms [0-9.]+$", "ℹ duration_ms <duration>", out, flags=re.MULTILINE)
+    return result["code"], out, result["stderr"]
 
 
 def invoke(command, cwd):
@@ -54,7 +64,7 @@ def main():
         parser.error("--official-loopback requires --official")
     report = {"mode": "native", "reference": version, "runtime": str(runtime),
               "runtime_sha256": digest(runtime), "commit": upstream["commit"],
-              "normalization": "No transcript rewriting. Compare URL paths without the dynamically assigned port and validate multipart framing against each generated boundary.",
+              "normalization": "Mask only node:test durations in the official fetch mock. Fixtures compare URL paths without assigned ports and validate each generated multipart boundary.",
               "env": {**ENV, "TMPDIR": "<cwd>"}, "tests": []}
     inputs = [(path, "differential") for path in sorted(HERE.glob("*.[cm]js"))]
     if opts.official:
@@ -81,7 +91,7 @@ def main():
             else:
                 status, reason = "REFERENCE_FAIL", expected["status"]
         elif status == "PASS":
-            if any(expected[field] != actual[field] for field in ("code", "stdout", "stderr")):
+            if comparable(fixture, expected) != comparable(fixture, actual):
                 status = "DIFF"
         elif status == "FAIL" and "not implemented in node.mbt" in actual["stderr"]:
             status = "UNSUPPORTED"

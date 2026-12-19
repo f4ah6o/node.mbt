@@ -78,6 +78,17 @@ fn output_flush(
 }
 
 ///|
+/// A convenience method already owns the whole result. Grow only that
+/// buffer, leaving stream chunk boundaries and backpressure unchanged.
+fn next_capacity(size : Int32, collecting : Bool) -> Int32 {
+  if collecting {
+    (size * 2).min(1048576)
+  } else {
+    size
+  }
+}
+
+///|
 /// Decoders that parse their own header accept windowBits=0.
 fn valid_window(mode : Int32, bits : Int32) -> Bool {
   if bits == 0 {
@@ -166,7 +177,7 @@ fn Pump::advance(
   }
   if ended {
     if remaining > 0 {
-      if self.reject_trailing && self.mode != 11 {
+      if self.reject_trailing && (self.mode != 11 || !chain) {
         return "junk"
       }
       return if chain { "again" } else { "trailing" }
@@ -212,6 +223,7 @@ extern "js" fn bind(
   full : (Int32) -> Int32,
   max_flush : (Int32) -> Int32,
   output_flush : (Int32, Int32, Bool, Double) -> Int32,
+  next_capacity : (Int32, Bool) -> Int32,
   pump : (Int32, Int32, Double, Bool) -> Pump,
   advance : (Pump, Int32, Int32, Bool, Bool, Bool) -> String,
   castagnoli : (Bytes, UInt32) -> UInt32,
@@ -220,10 +232,10 @@ extern "js" fn bind(
   complete : (Frame, Int32, Bool) -> Unit,
   reset : (Frame) -> String,
 ) -> Unit =
-  #| (codec, window, validWindow, finish, full, maxFlush, outputFlush, pump, advance, crc32c,
+  #| (codec, window, validWindow, finish, full, maxFlush, outputFlush, nextCapacity, pump, advance, crc32c,
   #|  frame, start, complete, reset) => {
   #|   globalThis.__nodeMbt.zlibCore = {
-  #|     codec, window, validWindow, finish, full, maxFlush, outputFlush, pump, advance, crc32c,
+  #|     codec, window, validWindow, finish, full, maxFlush, outputFlush, nextCapacity, pump, advance, crc32c,
   #|     frame, start, complete, reset
   #|   };
   #| }
@@ -238,6 +250,7 @@ pub fn install() -> Unit {
     full_flush,
     maximum_flush,
     output_flush,
+    next_capacity,
     Pump::new,
     Pump::advance,
     crc32c,

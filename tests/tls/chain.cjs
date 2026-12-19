@@ -53,6 +53,15 @@ client.on('close', () => {
     const issuer = peer.issuerCertificate
     if (!peer.verify(issuer.publicKey) || !issuer.verify(root.publicKey)) throw new Error('broken issuer chain')
     console.log('after close', peer.checkIssued(issuer), issuer.checkIssued(root), issuer.issuerCertificate?.subject)
+    // v8 snapshots the certificate, not the mutable public .raw buffer.
+    const { serialize, deserialize } = require('node:v8')
+    const original = Buffer.from(peer.raw)
+    peer.raw.fill(0)
+    const copy = deserialize(serialize(peer))
+    const signer = copy.issuerCertificate
+    if (!(copy instanceof X509Certificate) || !copy.raw.equals(original) || !copy.checkIssued(signer) ||
+        !copy.verify(signer.publicKey) || !signer.verify(root.publicKey)) throw new Error('incomplete certificate copy')
+    console.log('copied', copy.subject, signer.subject, signer.issuerCertificate?.subject)
   } else {
     if (client.authorized || !failed || (!observeMismatch && checked) || bytes) {
       throw new Error('verification failure ignored')

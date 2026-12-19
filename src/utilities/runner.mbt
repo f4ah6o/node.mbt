@@ -40,6 +40,39 @@ fn TestQueue::idle(self : TestQueue) -> Bool {
 }
 
 ///|
+/// Identifiers follow declaration order, not execution order. An exclusive
+/// test selects its ancestors and filters unrelated tests across this run.
+priv struct TestSelection {
+  mut next : Int32
+  mut exclusive : Bool
+}
+
+///|
+fn test_selection() -> TestSelection {
+  { next: 1, exclusive: false, }
+}
+
+///|
+fn TestSelection::allocate_id(self : TestSelection, only : Bool) -> Int32 {
+  let id = self.next
+  self.next += 1
+  self.exclusive = self.exclusive || only
+  id
+}
+
+///|
+fn TestSelection::visible(
+  self : TestSelection,
+  require_only : Bool,
+  disabled : Bool,
+  parent_match : Bool,
+  child_match : Bool,
+) -> Bool {
+  !disabled &&
+  (!(self.exclusive || require_only) || parent_match || child_match)
+}
+
+///|
 fn test_outcome(
   ok : Bool,
   skipped : Bool,
@@ -106,6 +139,9 @@ fn test_marker(status : String) -> String {
 
 ///|
 extern "js" fn bind_runner(
+  selection : () -> TestSelection,
+  allocate_id : (TestSelection, Bool) -> Int32,
+  visible : (TestSelection, Bool, Bool, Bool, Bool) -> Bool,
   create : (Int32) -> TestQueue,
   register : (TestQueue) -> Int32,
   take : (TestQueue) -> Int32,
@@ -115,13 +151,16 @@ extern "js" fn bind_runner(
   record : (FixedArray[Int32], Bool, String) -> Bool,
   marker : (String) -> String,
 ) -> Unit =
-  #| (create, register, take, complete, idle, outcome, record, marker) => {
-  #|   globalThis.__nodeMbt.testCore = { create, register, take, complete, idle, outcome, record, marker };
+  #| (selection, declare, visible, create, register, take, complete, idle, outcome, record, marker) => {
+  #|   globalThis.__nodeMbt.testCore = { selection, declare, visible, create, register, take, complete, idle, outcome, record, marker };
   #| }
 
 ///|
 fn install_runner() -> Unit {
   bind_runner(
+    test_selection,
+    TestSelection::allocate_id,
+    TestSelection::visible,
     test_queue,
     TestQueue::register,
     TestQueue::take,

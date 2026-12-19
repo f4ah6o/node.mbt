@@ -21,6 +21,8 @@ ENV = {"PATH": "/nonexistent", "LANG": "C.UTF-8", "TZ": "UTC"}
 CASES = {
     "context": ["context.cjs"],
     "x509": ["x509.cjs"],
+    "keys": ["keys.cjs"],
+    "web-keys": ["web-keys.cjs"],
     "names": ["names.cjs"],
     "memory": ["memory.cjs"],
     "memory-sni": ["memory.cjs", "sni"],
@@ -31,6 +33,16 @@ CASES = {
     "dns-mismatch": ["chain.cjs", "dns-mismatch"],
     "ip-mismatch": ["chain.cjs", "ip-mismatch"],
     "timeout": ["timeout.cjs"],
+    "abort": ["abort.cjs"],
+    "traffic-12": ["traffic.cjs", "TLSv1.2"],
+    "traffic-13": ["traffic.cjs", "TLSv1.3"],
+    "pfx-12": ["pfx.cjs", "TLSv1.2"],
+    "pfx-13": ["pfx.cjs", "TLSv1.3"],
+    **{f"crl-{role}-1{minor}": ["revocation.cjs", role, "TLSv1." + minor]
+       for minor in ("2", "3") for role in ("clean", "client", "server")},
+    "onread-static": ["onread.cjs", "static"],
+    "onread-explicit": ["onread.cjs", "explicit"],
+    "onread-dynamic": ["onread.cjs", "dynamic"],
     "pair-12": ["pair.cjs", "TLSv1.2", "server"],
     "pair-13": ["pair.cjs", "TLSv1.3", "server"],
     "mutual": ["pair.cjs", "TLSv1.3", "mutual"],
@@ -222,8 +234,9 @@ def main():
     for name in POLICY if opts.policy else (opts.only or CASES):
         with tempfile.TemporaryDirectory(prefix="node-mbt-tls-") as path:
             directory = Path(path)
-            make_credentials(directory, names=name == "names",
-                             intermediate=name in ("chain", "chain-incomplete"), expired=name == "expired")
+            pfx = name.startswith("pfx-")
+            make_credentials(directory, names=name == "names", revocation=name.startswith("crl-"), pfx=pfx,
+                             intermediate=pfx or name in ("chain", "chain-incomplete"), expired=name == "expired")
             baseline = run(reference, name, directory)
             native = run(runtime, name, directory)
         status = classify(baseline, native)

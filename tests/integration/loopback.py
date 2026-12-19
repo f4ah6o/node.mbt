@@ -31,6 +31,19 @@ UPSTREAM = {
         '5ab59a1f9db79c4eafff27b335557397aae5b91af730a4a19917ad4478cb3d74',
 }
 
+DSH_HOST = {
+    'apps/desktop-host/lib/index.js':
+        '9026e66da6ea13b8e96ee28f91adc29000409b5a1816a193474622cc4dcd7c4a',
+    'apps/cli/lib/profile-boot.js':
+        'efa76c2a5a607adf80264a627fce1c2778569420c4035dd1a8d7ee27712f30fb',
+    'packages/client/connection/lib/types/index.js':
+        '68d653dcb072c6afbaec396f5da634da14d765a98d35d630e4a706a76e9bda82',
+    'packages/host/webserver/lib/index.js':
+        '1f2c83e5326a20fa635e222bb2f2bd1e01335927c0754e08627f8df51f7602b1',
+    'packages/host/authentication-desktop/lib/index.js':
+        'ca2efa25ebb99fd7ba7ec3f5e10f8af688b0581260121c3ebe2a2c7600b18776',
+}
+
 
 def check(out, name, argv, validate):
     record = {'command': list(map(str, argv)), 'started': time.time(), 'status': 'RUNNING'}
@@ -95,14 +108,69 @@ def verify(work, out, node, label, headless):
     return all(passed)
 
 
+def dsh_tree(work):
+    tree = work / 'dsh'
+    for name, expected in DSH_HOST.items():
+        if hashlib.sha256((tree / name).read_bytes()).hexdigest() != expected:
+            raise ValueError(f'Different DSH host build: {name}')
+    return tree
+
+
+def standalone_checks(work, out, node, runtime):
+    tree = dsh_tree(work)
+    folder = Path(__file__).resolve().parent
+    passed = []
+    for name, target in [('oracle', node), ('standalone', runtime)]:
+        passed.append(check(out, name + '.ipc-probe', [node, folder / 'ipc_probe.mjs', target],
+                      lambda s: json.loads(s)['messages'] == [{'type': 'sample', 'n': 42}]))
+        passed.append(check(out, name + '.host-ipc', [node, folder / 'dsh_host.mjs', target, tree],
+                      lambda s: '"messages":["starting","shutdown-complete"]' in s))
+    return all(passed)
+
+
+def dsh_ready(work, out, node, labels, standalone=None):
+    tree = dsh_tree(work)
+    programs = {'oracle': node}
+    if standalone:
+        programs['standalone'] = standalone
+    for label in labels:
+        programs[label + '.node'] = work / label / 'out/Release/node'
+        programs[label + '.shim'] = work / f'{label}-smoke/emoon_node_smoke'
+        programs[label + '.emoon'] = (work / f'{label}-runtime/moon/native/release/build'
+                                      / 'f4ah6o/emoon/cmd/emoon/emoon.exe')
+    script = Path(__file__).resolve().with_name('dsh_ready.mjs')
+
+    def ready(stdout):
+        result = json.loads(stdout)
+        return (result['messages'] == ['starting', 'ready', 'shutdown-complete']
+                and result['http'] == {'status': 404, 'bytes': 0} and result['code'] == 0)
+
+    passed = []
+    for name, target in programs.items():
+        if not target.is_file() or (name not in ('oracle', 'standalone')
+                                    and not target.resolve().is_relative_to(work)):
+            raise ValueError(f'Missing or external build artifact: {target}')
+        passed.append(check(out, name + '.dsh-ready', [node, script, target, tree], ready))
+    return all(passed)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--node', type=Path, required=True)
     parser.add_argument('--variant', choices=('baseline', 'replacement'))
-    parser.add_argument('--headless', action='store_true',
-                        help='Also run the upstream non-graphical subprocess checks')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--headless', action='store_true',
+                       help='Also run the upstream non-graphical subprocess checks')
+    modes.add_argument('--dsh-ready-only', action='store_true',
+                       help='Run only the real DSH Desktop host loopback and IPC test')
+    modes.add_argument('--standalone-only', type=Path, metavar='EXE',
+                       help='Run the IPC probe and Desktop host with only Node and this CLI')
+    parser.add_argument('--standalone', type=Path, metavar='EXE',
+                        help='Include the standalone CLI in the IPC and Desktop host checks')
+    parser.add_argument('--dsh-ready', action='store_true',
+                        help='Also run the real DSH Desktop host loopback and IPC test')
     opt = parser.parse_args()
     work = opt.work.resolve()
     out = opt.out.resolve()
@@ -114,8 +182,21 @@ def main():
     if subprocess.check_output([node, '--version'], env={}, text=True).strip() != 'v26.15.0':
         raise ValueError('Use Node.js v26.15.0')
     out.mkdir(parents=True, exist_ok=True)
+    standalone = opt.standalone_only or opt.standalone
+    if standalone:
+        standalone = standalone.resolve(strict=True)
+        if standalone.samefile(node):
+            parser.error('The standalone runtime and the oracle must differ')
     labels = [opt.variant] if opt.variant else ['baseline', 'replacement']
+    if opt.standalone_only:
+        labels = []
+    if opt.dsh_ready_only:
+        return 0 if dsh_ready(work, out, node, labels, standalone) else 1
     passed = [verify(work, out, node, label, opt.headless) for label in labels]
+    if standalone:
+        passed.append(standalone_checks(work, out, node, standalone))
+    if opt.dsh_ready:
+        passed.append(dsh_ready(work, out, node, labels, standalone))
     return 0 if all(passed) else 1
 
 

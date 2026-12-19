@@ -6,6 +6,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +19,8 @@ struct Tcp {
     JSValue callback;
     uint32_t id;
     uint32_t read_size;
+    unsigned transfers;
+    int closing, reset, read_queued;
     Tcp *next, *prev;
 };
 
@@ -55,7 +58,7 @@ static Tcp *get_socket(JSContext *ctx, JSValueConst value) {
     uint32_t id;
     if (JS_ToUint32(ctx, &id, value) < 0) return NULL;
     Tcp *s = find_socket(ctx, id);
-    if (!s || uv_is_closing((uv_handle_t *)&s->tcp)) {
+    if (!s || s->closing || uv_is_closing((uv_handle_t *)&s->tcp)) {
         JS_Throw(ctx, nm_error(ctx, UV_EBADF, "socket", NULL));
         return NULL;
     }
@@ -109,15 +112,23 @@ static JSValue tcp_attach(JSContext *ctx, JSValueConst self, int argc, JSValueCo
     return JS_UNDEFINED;
 }
 
+/* uv_write2 may be queued behind a full pipe. Keep the sending descriptor
+ * valid until libuv has either passed it to the kernel or cancelled the write. */
+static void finish_close(Tcp *s) {
+    if (s->transfers || uv_is_closing((uv_handle_t *)&s->tcp)) return;
+    if (s->reset && uv_tcp_close_reset(&s->tcp, on_close) == 0) return;
+    uv_close((uv_handle_t *)&s->tcp, on_close);
+}
+
 static JSValue tcp_close(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     uint32_t id;
     if (argc < 1) return JS_ThrowTypeError(ctx, "Socket ID required");
     if (JS_ToUint32(ctx, &id, argv[0]) < 0) return JS_EXCEPTION;
     Tcp *s = find_socket(ctx, id);
-    if (s && !uv_is_closing((uv_handle_t *)&s->tcp)) {
-        if (argc > 1 && JS_ToBool(ctx, argv[1]) && uv_tcp_close_reset(&s->tcp, on_close) == 0)
-            return JS_UNDEFINED;
-        uv_close((uv_handle_t *)&s->tcp, on_close);
+    if (s && !s->closing) {
+        s->closing = 1;
+        s->reset = argc > 1 && JS_ToBool(ctx, argv[1]);
+        finish_close(s);
     }
     return JS_UNDEFINED;
 }
@@ -176,6 +187,42 @@ static JSValue socket_address(Tcp *s, int remote) {
     int rc = remote ? uv_tcp_getpeername(&s->tcp, sa, &size) : uv_tcp_getsockname(&s->tcp, sa, &size);
     if (rc < 0) return JS_UNDEFINED;
     return nm_net_address(s->ctx, sa, 1);
+}
+
+uv_stream_t *nm_net_transfer(JSContext *ctx, uint32_t id) {
+    Tcp *socket = find_socket(ctx, id);
+    if (!socket || socket->closing || uv_is_closing((uv_handle_t *)&socket->tcp)) return NULL;
+    ++socket->transfers;
+    return (uv_stream_t *)&socket->tcp;
+}
+
+void nm_net_sent(uv_stream_t *stream) {
+    Tcp *s = stream->data;
+    --s->transfers;
+    if (s->closing) finish_close(s);
+}
+
+/* libuv marks the descriptor received over IPC close-on-exec. The new
+ * owner assigns its own monotonic id before allowing the JS callback to run. */
+JSValue nm_net_adopt(JSContext *ctx, uv_pipe_t *source) {
+    Tcp *socket;
+    int rc = new_socket(ctx, JS_UNDEFINED, &socket);
+    if (rc < 0) return fail_uv(ctx, rc, "socket");
+    rc = uv_accept((uv_stream_t *)source, (uv_stream_t *)&socket->tcp);
+    if (rc < 0) {
+        uv_close((uv_handle_t *)&socket->tcp, on_close);
+        return fail_uv(ctx, rc, "accept");
+    }
+    JSValue out = JS_NewObject(ctx);
+    if (JS_IsException(out) ||
+        JS_SetPropertyStr(ctx, out, "id", JS_NewUint32(ctx, socket->id)) < 0 ||
+        JS_SetPropertyStr(ctx, out, "local", socket_address(socket, 0)) < 0 ||
+        JS_SetPropertyStr(ctx, out, "remote", socket_address(socket, 1)) < 0) {
+        JS_FreeValue(ctx, out);
+        uv_close((uv_handle_t *)&socket->tcp, on_close);
+        return JS_EXCEPTION;
+    }
+    return out;
 }
 
 static void on_connection(uv_stream_t *listener, int status) {
@@ -254,7 +301,10 @@ static void read_alloc(uv_handle_t *handle, size_t suggested, uv_buf_t *buf) {
 
 static void on_read(uv_stream_t *stream, ssize_t n, const uv_buf_t *buf) {
     Tcp *s = stream->data;
-    if (n != 0) uv_read_stop(stream);
+    if (n != 0) {
+        uv_read_stop(stream);
+        s->read_queued = 1;
+    }
     if (n == UV_EOF) event(s, "end", JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED);
     else if (n < 0) tcp_error(s, (int)n, "read");
     else if (n > 0) {
@@ -265,11 +315,40 @@ static void on_read(uv_stream_t *stream, ssize_t n, const uv_buf_t *buf) {
     free(buf->base);
 }
 
+/* The HTTP agent can ask about an idle socket between two callbacks of
+ * the same uv_run. Include data that libuv already removed from the kernel
+ * but that the host has not yet dispatched. A zero-timeout poll also sees
+ * FIN and errors, which checking a byte count alone would miss. */
+static JSValue tcp_pending(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 1) return JS_ThrowTypeError(ctx, "Socket ID required");
+    uint32_t id;
+    if (JS_ToUint32(ctx, &id, argv[0]) < 0) return JS_EXCEPTION;
+    Tcp *s = find_socket(ctx, id);
+    if (!s || s->closing || uv_is_closing((uv_handle_t *)&s->tcp)) return JS_FALSE;
+    if (argc > 1 && JS_ToBool(ctx, argv[1])) {
+        s->read_queued = 0;
+        return JS_UNDEFINED;
+    }
+    if (s->read_queued) return JS_TRUE;
+    uv_os_fd_t fd;
+    if (uv_fileno((uv_handle_t *)&s->tcp, &fd) < 0) return JS_FALSE;
+    struct pollfd pfd = { .fd = fd, .events = POLLIN };
+    int rc;
+    do {
+        rc = poll(&pfd, 1, 0);
+    } while (rc < 0 && errno == EINTR);
+    return JS_NewBool(ctx, rc > 0 && (pfd.revents & (POLLIN | POLLHUP | POLLERR)));
+}
+
 static JSValue tcp_read(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     if (argc < 1) return JS_ThrowTypeError(ctx, "Socket ID required");
     Tcp *s = get_socket(ctx, argv[0]);
     if (!s) return JS_EXCEPTION;
     s->read_size = 0;
+    if (argc > 1 && JS_IsNull(argv[1])) {
+        int rc = uv_read_stop((uv_stream_t *)&s->tcp);
+        return rc < 0 ? fail_uv(ctx, rc, "read") : JS_UNDEFINED;
+    }
     if (argc > 1 && JS_ToUint32(ctx, &s->read_size, argv[1]) < 0) return JS_EXCEPTION;
     int rc = uv_read_start((uv_stream_t *)&s->tcp, read_alloc, on_read);
     if (rc < 0 && rc != UV_EALREADY) return fail_uv(ctx, rc, "read");
@@ -533,7 +612,7 @@ int nm_install_net(JSContext *ctx, JSValueConst host) {
     const struct { const char *name; JSCFunction *func; int argc; } methods[] = {
         {"tcpOpen", tcp_open, 1}, {"tcpAttach", tcp_attach, 2},
         {"tcpListen", tcp_listen, 5}, {"tcpConnect", tcp_connect, 5},
-        {"tcpRead", tcp_read, 2}, {"tcpWrite", tcp_write, 3},
+        {"tcpRead", tcp_read, 2}, {"tcpPending", tcp_pending, 2}, {"tcpWrite", tcp_write, 3},
         {"tcpShutdown", tcp_shutdown, 2}, {"tcpClose", tcp_close, 2},
         {"tcpConfigure", tcp_configure, 6},
         {"ipInfo", ip_info, 1}, {"lookup", lookup, 4}, {"lookupService", lookup_service, 3}
@@ -552,7 +631,8 @@ void nm_shutdown_net(JSContext *ctx) {
         if (s->ctx != ctx) continue;
         JS_FreeValue(ctx, s->callback);
         s->callback = JS_UNDEFINED;
-        if (!uv_is_closing((uv_handle_t *)&s->tcp)) uv_close((uv_handle_t *)&s->tcp, on_close);
+        s->closing = 1;
+        finish_close(s);
     }
     for (Lookup *q = lookups; q; q = q->next) {
         if (q->ctx != ctx) continue;

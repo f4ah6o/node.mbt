@@ -54,6 +54,14 @@ const patterns = [
   ['.foo', '[.]foo'], ['aaa', '[[:digit:]]*'], ['aa', '+(a|)'], ['x:', 'x[x:]'],
   ['foo.zz', 'foo.!(ts|js)'], ['.git/data', '**/data'], ['foo', '!foo'],
   ['a/../b', 'b'], ['a/b', 'a\\*'], ['x', '{a,b,{c,x}}'], ['#note', '#note'],
+  ['a/./b', 'a/b'], ['a/b', 'a/./b'], ['a/.', 'a'], ['./a', 'a'],
+  ['a/./b.js', 'a/*.js'], ['./.', '.'], ['a/./../b', 'b'], ['/', ''],
+  ['foo', 'a/../**'], ['./foo', 'a/../**'], ['C:/../b', 'b'],
+  ['//host/share/x', '/host/share/x'], ['C:/a.js', 'c:/*.js'],
+  ['C:/a.js', 'c:/A.js'], ['//?/C:/x', 'C:/x'], ['D:/x', '//?/d:/x'],
+  ['日本語', '[[:alpha:]]*'], ['𝔸', '[[:upper:]]'], ['日', '[[:word:]]'],
+  ['١', '[[:digit:]]'], ['A', '[[:print:]]'], ['\t', '[[:print:]]'],
+  ['pkg/src/main.ts', 'pkg/**/../src/*.ts'], ['src/test/a.js', '**/../test/*.js'],
 ];
 
 for (const ns of ['posix', 'win32']) {

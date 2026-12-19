@@ -4,7 +4,15 @@ extern "js" fn bind(
   quote : (String) -> String,
   style : (String, FixedArray[String], FixedArray[String]) -> String,
   hex_color : (String) -> String,
-  compare : (JSValue, JSValue, Bool, Bool, Bool, (JSValue) -> String) -> Bool,
+  compare : (
+    JSValue,
+    JSValue,
+    Bool,
+    Bool,
+    Bool,
+    (JSValue) -> String,
+    (JSValue, JSValue) -> Bool,
+  ) -> Bool,
   scan_args : (
     FixedArray[String],
     (String) -> String,
@@ -27,7 +35,7 @@ pub fn install() -> Unit {
   bind_diff(emit_diff)
   install_urls()
   bind_pattern(pattern_split, pattern_compile, pattern_escape)
-  bind_legacy(legacy_parts, legacy_join_path)
+  bind_legacy(legacy_parts, legacy_join_path, legacy_address)
   bind_metadata(parse_env, parse_mime_params, invalid_mime_char, mime_value)
   install_runner()
   install_clock()

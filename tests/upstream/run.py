@@ -32,6 +32,16 @@ FIXTURES = {
     "wpt/url/resources/urltestdata-javascript-only.json", "wpt/url/resources/setters_tests.json",
     "worker-data.cjs", "worker-data.mjs", "pseudo-multimember-gzip.z",
     "pseudo-multimember-gzip.gz", "person.jpg",
+    "person.jpg.gz", "person.jpg.br", "person.jpg.zst",
+    "dotenv/valid.env", "pss-vectors.json",
+    "test-nodetiming-uvmetricsinfo.js", "worker-script.mjs",
+    "es-modules/import-process-exit.mjs", "es-modules/process-exit.mjs",
+    "es-modules/tla/terminate-worker.mjs", "es-modules/tla/terminate-worker-tla.mjs",
+    "elipses.txt", "assert-first-line.js", "assert-long-line.js",
+    "test-runner/test-id-fixture.js", "test-runner/mock-timers-with-timeout.js",
+    "test-runner/diagnostics-channel-bindstore-end.js",
+    "test-runner/diagnostics-channel-error-test.js", "test-runner/throws-after-test.mjs",
+    "test-runner/filtered-suite-async-build.mjs",
 }
 EXCLUDED = {
     "test-fs-promises-file-handle-readFile.js":
@@ -59,6 +69,9 @@ def prepare(archive, destination, tests):
                 continue
             suffix = item.name[len(prefix):]
             support = suffix.startswith("common/") and suffix.endswith((".js", ".mjs", ".cjs", ".json"))
+            support |= suffix.startswith("fixtures/copy/") and suffix.endswith((".js", ".json", ".md"))
+            support |= suffix.startswith(("fixtures/test-runner/no-isolation/", "fixtures/test-runner/plan/")) \
+                       and suffix.endswith((".js", ".mjs", ".cjs"))
             if not support and suffix not in wanted:
                 continue
             path = destination / "test" / suffix
@@ -100,7 +113,7 @@ def drain_terminal(master, output):
         os.close(master)
 
 
-def run(binary, source, cwd, timeout, flags, terminal):
+def run(binary, source, cwd, timeout, flags, terminal, file_stdio=False):
     env = {"LANG": "C.UTF-8", "PATH": "/nonexistent", "TMPDIR": str(cwd),
            "NODE_TEST_DIR": str(cwd), "NODE_DISABLE_COMPILE_CACHE": "1", "TZ": "UTC"}
     argv = [str(binary), *flags, str(source)]
@@ -112,20 +125,32 @@ def run(binary, source, cwd, timeout, flags, terminal):
         reader.start()
     start = time.monotonic()
     try:
-        process = subprocess.run(argv, cwd=cwd, env=env, stdout=subprocess.PIPE,
-                                 stderr=slave if terminal else subprocess.PIPE,
+        # A pipe can itself add PipeWrap to the active handles being counted.
+        # Regular file output still records every byte, with no such handle.
+        out_file = err_file = None
+        if file_stdio:
+            out_file, err_file = tempfile.TemporaryFile(), tempfile.TemporaryFile()
+        process = subprocess.run(argv, cwd=cwd, env=env, stdout=out_file or subprocess.PIPE,
+                                 stderr=slave if terminal else err_file or subprocess.PIPE,
                                  stdin=subprocess.DEVNULL, timeout=timeout)
         code, out, err = process.returncode, process.stdout, process.stderr
     except subprocess.TimeoutExpired as e:
         code, out, err = None, e.stdout or b"", e.stderr or b""
     finally:
+        if out_file:
+            out_file.seek(0)
+            err_file.seek(0)
+            out, err = out_file.read(), err_file.read()
+            out_file.close()
+            err_file.close()
         if terminal:
             os.close(slave)
             reader.join(timeout=5)
             if reader.is_alive():
                 raise RuntimeError("Terminal still open")
             err = bytes(collected)
-    return dict(argv=argv, cwd=str(cwd), env=env, exit=code, stderr_tty=terminal, stdout=out.decode(errors="replace"),
+    return dict(argv=argv, cwd=str(cwd), env=env, exit=code, stderr_tty=terminal, file_stdio=file_stdio,
+                stdout=out.decode(errors="replace"),
                 stderr=err.decode(errors="replace"), stdout_sha256=hashlib.sha256(out).hexdigest(),
                 stderr_sha256=hashlib.sha256(err).hexdigest(), files=files(cwd),
                 elapsed_ms=round(1000 * (time.monotonic() - start), 3))
@@ -163,7 +188,9 @@ def classify(a, b, diff):
         return "TIMEOUT"
     if b["exit"] < 0:
         return "CRASH"
-    if b["exit"] and "/test/common/" in b["stderr"] and "Cannot find module" in b["stderr"]:
+    if b["exit"] and "Cannot find module" in b["stderr"] and (
+        "/test/common/" in b["stderr"] or "internal/test/binding" in b["stderr"]
+    ):
         return "HELPER_FAIL"
     if b["exit"] and re.search("bad option|not implemented|Cannot find module|No such built-in", b["stderr"]):
         return "UNSUPPORTED"
@@ -186,16 +213,27 @@ def exercise(source, spec, opts):
         return dict(row, status="NOT_RUN", reason=EXCLUDED[name])
     flags = [arg for line in source.read_text().splitlines() if line.startswith("// Flags:")
              for arg in line.split()[2:]]
-    if set(flags) - {"--expose-gc", "--expose-internals"}:
+    if set(flags) - {"--expose-gc", "--expose_gc", "--expose-internals", "--no-warnings",
+                     "--no-node-snapshot", "--pending-deprecation"}:
         return dict(row, status="NOT_RUN", reason=f"Unreviewed upstream flags: {flags}")
     with tempfile.TemporaryDirectory(prefix="node-mbt-official-") as work:
         cwd = Path(work) / "cwd"
-        cwd.mkdir()
         terminal = spec.get("stderr_tty", False)
-        left = run(opts.node, source, cwd, opts.timeout, flags, terminal)
+        def one(executable):
+            cwd.mkdir()
+            entry = source
+            if spec.get("copy_fixtures"):
+                # Some cases pass fixture directories as destinations in
+                # failing operations. Keep even unexpected writes isolated.
+                entry = cwd / "test/parallel" / name
+                entry.parent.mkdir(parents=True)
+                shutil.copyfile(source, entry)
+                for subdir in ("common", "fixtures/copy"):
+                    shutil.copytree(source.parents[1] / subdir, cwd / "test" / subdir)
+            return run(executable, entry, cwd, opts.timeout, flags, terminal, spec.get("file_stdio", False))
+        left = one(opts.node)
         shutil.rmtree(cwd)
-        cwd.mkdir()
-        right = run(opts.runtime, source, cwd, opts.timeout, flags, terminal)
+        right = one(opts.runtime)
         diff = [key for key in ("exit", "files") if left[key] != right[key]]
         for key in ("stdout", "stderr"):
             if normalized(left[key]) != normalized(right[key]):

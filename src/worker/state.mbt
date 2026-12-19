@@ -48,6 +48,7 @@ extern "js" fn expose(
 ///|
 pub fn install() -> Unit {
   install_locks()
+  install_usage()
   let entries : Map[Int32, Entry] = Map([])
   let control = host_control()
   let inbox = inbox_id()

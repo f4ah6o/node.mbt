@@ -1,11 +1,21 @@
 ///|
-/// QuickJS points at the opening parenthesis of an invocation. Look back
-/// through the member expression, then use the matching closing parenthesis
-/// to discard surrounding code on the same source line.
+/// A call site can point at the callee or the opening parenthesis. Find
+/// the invocation, then discard surrounding code on the same source line.
 fn assertion_expression(text : String, offset : Int32) -> String {
-  if offset < 1 || offset >= text.length() || text[offset] != '(' {
+  if offset < 0 || offset >= text.length() {
     return ""
   }
+  let mut opening = offset
+  while opening < text.length() && text[opening] != '(' {
+    if ";{}=\n".contains_code_unit(text[opening]) {
+      return ""
+    }
+    opening += 1
+  }
+  if opening == text.length() {
+    return ""
+  }
+  let offset = opening
   let mut first = offset
   while first > 0 && " \t".contains_code_unit(text[first - 1]) {
     first -= 1

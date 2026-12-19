@@ -47,15 +47,19 @@ extern "js" fn register(
   idle : (Parser) -> Bool,
   token : (String) -> Bool,
   value : (String) -> Bool,
+  link : (String) -> Bool,
   has_token : (String, String) -> Bool,
   field_join : (String, Bool) -> String,
+  ascii_match : (String, String) -> Bool,
+  skip_body : (Parser) -> Unit,
+  pair_limit : (Parser, Int32) -> Unit,
   methods_json : String,
   frame : (Bool, String, Int32, Bool, Bool, String, Bool, Bool, Bool, Bool) -> String,
 ) -> Unit =
-  #| (make, release, resize, capacity, advance, event, payload, bodyStart, idle, token, value, hasToken, fieldJoin, methods, frame) => {
+  #| (make, release, resize, capacity, advance, event, payload, bodyStart, idle, token, value, link, hasToken, fieldJoin, asciiMatch, skipBody, pairLimit, methods, frame) => {
   #|   globalThis.__nodeMbt.httpCodec = {
-  #|     make, release, resize, capacity, advance, event, payload, bodyStart, idle, token, value, frame,
-  #|     hasToken, fieldJoin, methods: JSON.parse(methods)
+  #|     make, release, resize, capacity, advance, event, payload, bodyStart, idle, token, value, link, frame,
+  #|     hasToken, fieldJoin, asciiMatch, skipBody, pairLimit, methods: JSON.parse(methods)
   #|   };
   #| }
 
@@ -74,13 +78,17 @@ pub fn install() -> Unit {
     Parser::idle,
     valid_token,
     valid_value,
+    valid_link,
     has_token,
     field_join,
+    ascii_match,
+    Parser::skip_body,
+    Parser::set_pair_limit,
     Json(methods).stringify(),
     outgoing,
   )
   install_policy(
     dispatch_request, body_by_default, connection_header, fetch_value, websocket_mask,
-    release_action, idle_timeout,
+    release_action, idle_timeout, request_expired, valid_target,
   )
 }

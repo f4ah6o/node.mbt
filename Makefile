@@ -7,9 +7,9 @@ QJS := .deps/quickjs/src/native
 CPPFLAGS += -isystem $(QJS) -isystem .deps/libuv-v1.48.0/include -isystem $(MOON_HOME)/include -D_GNU_SOURCE
 CFLAGS ?= -O2 -g -fno-strict-aliasing -fwrapv
 QJS_OBJ := $(addprefix build/qjs-,quickjs.o cutils.o dtoa.o libregexp.o libunicode.o)
-HOST_OBJ := build/host.o build/intl.o build/vm.o build/crypto.o build/utilities.o build/dns.o build/child.o build/async_hooks.o build/http2.o build/dgram.o build/zlib.o build/modules.o build/platform.o build/fs.o build/net.o build/buffer.o build/worker.o build/tls.o build/x509.o build/embedded.o
-JS_LIB := lib/buffer.js lib/events.js lib/path.js lib/process.js lib/async_hooks.js lib/utilities.js lib/stream.js lib/crypto.js lib/readline.js lib/zlib.js lib/fs.js lib/platform.js lib/intl.js lib/diagnostics.js lib/vm.js lib/child_process.js lib/ipc.js lib/net.js lib/dgram.js lib/dns.js lib/tls.js lib/http.js lib/http2.js lib/https.js lib/web.js lib/worker.js lib/websocket.js lib/test.js lib/test_cli.js lib/performance.js lib/loader.js
-JS_SRC := $(shell find src/runtime src/diagnostics src/readline src/stream src/path src/buffer src/fs src/utilities src/net src/http src/web src/tls src/worker src/http2 src/async_hooks src/zlib -name '*.mbt' -o -name moon.pkg)
+HOST_OBJ := build/host.o build/signals.o build/intl.o build/vm.o build/crypto.o build/utilities.o build/dns.o build/child.o build/async_hooks.o build/http2.o build/dgram.o build/zlib.o build/modules.o build/platform.o build/fs.o build/net.o build/buffer.o build/worker.o build/tls.o build/x509.o build/embedded.o
+JS_LIB := lib/buffer.js lib/events.js lib/path.js lib/process.js lib/async_hooks.js lib/utilities.js lib/console.js lib/stream.js lib/crypto.js lib/readline.js lib/zlib.js lib/fs.js lib/platform.js lib/intl.js lib/diagnostics.js lib/vm.js lib/repl.js lib/serialization.js lib/child_process.js lib/ipc.js lib/signals.js lib/net.js lib/cluster.js lib/dgram.js lib/dns.js lib/tls.js lib/http.js lib/http2.js lib/https.js lib/web.js lib/histogram.js lib/worker.js lib/websocket.js lib/test.js lib/test_cli.js lib/performance.js lib/loader.js
+JS_SRC := $(shell find src/runtime src/console src/repl src/serialization src/diagnostics src/readline src/stream src/path src/buffer src/fs src/utilities src/net src/http src/web src/tls src/worker src/http2 src/async_hooks src/zlib -name '*.mbt' -o -name moon.pkg)
 
 .PHONY: all test deps
 all: dist/node-mbt
@@ -45,7 +45,7 @@ build/compat-zlib/libcompat-z.a: scripts/build_zlib.py .deps/node-v26.15.0.tar.x
 build/zlib.o: CPPFLAGS += -Ibuild/compat-zlib/include -DZ_PREFIX
 build/zlib.o: build/compat-zlib/libcompat-z.a
 
-build/net.o build/dgram.o: native/net.h
+build/net.o build/dgram.o build/child.o: native/net.h
 build/tls.o build/x509.o: native/x509.h
 
 build/%.o: native/%.c native/host.h .deps/ready | build
@@ -65,9 +65,13 @@ build/host.a: $(HOST_OBJ) $(QJS_OBJ)
 	$(AR) rcs $@.new $^
 	mv $@.new $@
 
+# The MoonBit cache does not track archives named in cc-link-flags.
+# Re-link after a direct "moon build" as well as after changes to C or JS.
+NATIVE_EXE := _build/native/release/build/native/native.exe
 dist/node-mbt: build/host.a build/compat-zlib/libcompat-z.a src/native/moon.pkg $(wildcard src/native/*.mbt) moon.mod | dist
+	if test -f $(NATIVE_EXE); then mv $(NATIVE_EXE) build/previous-native.exe; fi
 	moon build --target native --release src/native
-	mv _build/native/release/build/native/native.exe $@
+	mv $(NATIVE_EXE) $@
 
 test: all
 	bash tests/scripts_smoke.sh

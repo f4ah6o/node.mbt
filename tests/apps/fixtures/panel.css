@@ -1,0 +1,10 @@
+.panel {
+  display: flex;
+  flex-direction: column;
+  user-select: none;
+  appearance: none;
+  padding-inline: 1.5rem;
+}
+.panel::placeholder {
+  color: gray;
+}

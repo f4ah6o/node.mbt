@@ -14,17 +14,50 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 CASES = ("util", "args", "assert", "query", "url", "search", "fileurl", "legacy", "metadata",
-         "style", "system", "stack", "types", "runner", "mocks", "warnings", "run-events", "pattern", "limits")
+         "style", "system", "stack", "types", "runner", "mocks", "warnings", "run-events", "pattern", "limits",
+         "transfer-signal", "weak-ref", "run-outcomes", "selection", "diagnostics", "filtering",
+         "root-cleanup", "iterators")
+CLI_FLAGS = {
+    "weak-ref.cjs": ("--expose-gc",),
+    "test-punycode.js": ("--pending-deprecation",),
+    "filtering.cjs": ("--test", "--test-isolation=none", "--test-name-pattern=^nested group$",
+                      "--test-name-pattern=^solo$", "--test-skip-pattern=^omitted$"),
+}
+IPC_OFFICIAL = (
+    "test-runner-diagnostics-channel",
+    "test-runner-mock-timers-with-timeout",
+    "test-runner-no-isolation-filtering",
+    "test-runner-no-isolation-hooks.mjs",
+    "test-runner-root-duration",
+)
 VECTORS = ("urltestdata.json", "urltestdata-javascript-only.json", "setters_tests.json")
 OFFICIAL = (
     "test-util-format",
     "test-util-promisify",
     "test-util-debounce",
+    "test-util-deprecate",
+    "test-util-deprecate-invalid-code",
+    "test-util-inspect-getters-accessing-this",
+    "test-util-inspect-url",
     "test-util-throttle",
+    "test-util-parse-env",
+    "test-util-exception-with-host-port",
     "test-util-inherits",
     "test-util-isDeepStrictEqual",
     "test-assert",
     "test-assert-async",
+    "test-assert-checktag",
+    "test-assert-class-destructuring",
+    "test-assert-deep",
+    "test-assert-deep-with-error",
+    "test-assert-esm-cjs-message-verify",
+    "test-assert-fail",
+    "test-assert-first-line",
+    "test-assert-if-error",
+    "test-assert-class",
+    "test-assert-typedarray-deepequal",
+    "test-assert-partial-deep-equal",
+    "test-abortsignal-cloneable",
     "test-diff",
     "test-runner-aftereach-runtime-skip",
     "test-runner-aliases",
@@ -35,9 +68,13 @@ OFFICIAL = (
     "test-runner-mock-timers-scheduler",
     "test-runner-mock-timers",
     "test-runner-mocking",
+    "test-runner-no-isolation-load-error",
+    "test-runner-option-validation",
+    "test-runner-option-precedence",
     "test-runner-subtest-after-hook",
     "test-runner-test-filepath",
     "test-runner-test-fullname",
+    "test-runner-test-id",
     "test-runner-wait-for",
     "test-util-getcallsites-preparestacktrace",
     "test-querystring",
@@ -45,7 +82,18 @@ OFFICIAL = (
     "test-querystring-escape-two-byte",
     "test-querystring-maxKeys-non-finite",
     "test-querystring-multichar-separator",
+    "test-punycode",
+    "test-url-domain-ascii-unicode",
     "test-url-pathtofileurl",
+    "test-url-fileurltopath",
+    "test-url-invalid-file-url-path-input",
+    "test-url-format-invalid-input",
+    "test-url-format-whatwg",
+    "test-url-format",
+    "test-url-parse-format",
+    "test-url-parse-query",
+    "test-url-relative",
+    "test-url-revokeobjecturl",
     "test-url-urltooptions",
     "test-urlpattern",
     "test-urlpattern-invalidthis",
@@ -58,6 +106,7 @@ OFFICIAL = (
     "test-util-styletext-hex",
     "test-util-stripvtcontrolcharacters",
     "test-mime-whatwg",
+    "test-mime-api",
     "test-whatwg-url-custom-global",
     "test-whatwg-url-custom-deepequal",
 ) + tuple("test-whatwg-url-custom-searchparams-" + name for name in (
@@ -104,8 +153,8 @@ def classify(ref, runtime):
 
 
 def warning_output(output):
-    """Only a process ID may vary in a coded Node.js deprecation warning."""
-    return re.sub(r"^\(node:\d+\)(?= \[DEP\d+\] DeprecationWarning:)", "(node:<pid>)", output,
+    """Only the process ID may vary in a Node.js deprecation warning."""
+    return re.sub(r"^\(node:\d+\)(?= (?:\[[^\]\r\n]+\] )?DeprecationWarning:)", "(node:<pid>)", output,
                   flags=re.MULTILINE)
 
 
@@ -133,6 +182,51 @@ def snapshot_roundtrip(node, runtime, cwd):
     yield dict(common, name="snapshots-read", reference=ref, runtime=candidate, status=classify(ref, candidate))
 
 
+def junit_output(text):
+    """Only timestamps and measured durations vary in these JUnit reports."""
+    text = re.sub(r'(?<= time=")[0-9.]+(?=")', '<elapsed>', text)
+    text = re.sub(r'(?<= timestamp=")[0-9:.TZ-]+(?=")', '<date>', text)
+    return re.sub(r'(?<=<!-- duration_ms )[0-9.]+(?= -->)', '<elapsed>', text)
+
+
+def reporter_roundtrip(node, runtime, cwd):
+    """Exercise the CLI's multiple outputs and arbitrary CJS/ESM reporter modules."""
+    directory = HERE / "fixtures"
+    fixture = directory / "test-events.cjs"
+    cases = (
+        ("multiple", [("spec", "summary.txt"), ("dot", "stderr"), ("junit", "results.xml")]),
+        ("custom", [((directory / "count-events.cjs").as_uri(), "stdout"),
+                    ((directory / "test-results.mjs").as_uri(), "stderr")]),
+    )
+    for name, reporters in cases:
+        rows = []
+        for executable in (node, runtime):
+            with tempfile.TemporaryDirectory(dir=cwd) as working:
+                flags = ["--test", "--test-isolation=none"]
+                for reporter, destination in reporters:
+                    flags.extend(["--test-reporter", reporter, "--test-reporter-destination", destination])
+                result = run(executable, [*flags, fixture], working)
+                result["files"] = {path.name: path.read_text() for path in Path(working).iterdir()
+                                   if path.is_file()}
+                rows.append(result)
+        ref, candidate = rows
+        status = classify(ref, candidate)
+        expected = {dest for _, dest in reporters if dest not in ("stdout", "stderr")}
+        if status == "PASS":
+            if set(ref["files"]) != expected or set(candidate["files"]) != expected:
+                status = "DIFF"
+            else:
+                for path in expected:
+                    normalize = junit_output if path.endswith(".xml") else spec_output
+                    if normalize(ref["files"][path]) != normalize(candidate["files"][path]):
+                        status = "DIFF"
+        record = dict(kind="differential", name="reporters-" + name, reference=ref, runtime=candidate,
+                      status=status, sha256=hashlib.sha256(fixture.read_bytes()).hexdigest())
+        if expected:
+            record["normalization"] = "node:test elapsed times and JUnit suite timestamps"
+        yield record
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime", type=Path, default=ROOT / "dist/node-mbt")
@@ -151,7 +245,8 @@ def main():
         tests.append(("differential", HERE / "run-ipc.cjs"))
     if args.official:
         directory = args.official.resolve() / "test" / "parallel"
-        tests.extend(("official", directory / (name + ".js")) for name in OFFICIAL)
+        tests.extend(("official", directory / (name if name.endswith(".mjs") else name + ".js"))
+                     for name in OFFICIAL + (IPC_OFFICIAL if args.ipc else ()))
     if args.vectors:
         fixtures = args.vectors.resolve() / "test" / "fixtures" / "wpt"
         tests.extend(("url-inputs", fixtures / "url" / "resources" / name) for name in VECTORS)
@@ -162,7 +257,8 @@ def main():
         if version["exit"] or version["stdout"].strip() != "v26.15.0":
             parser.error("reference must be Node.js v26.15.0")
         engine = run(runtime, ["-p", "JSON.stringify(process.versions)"], cwd)
-        for record in snapshot_roundtrip(node, runtime, cwd):
+        roundtrips = [*snapshot_roundtrip(node, runtime, cwd), *reporter_roundtrip(node, runtime, cwd)]
+        for record in roundtrips:
             results.append(record)
             print(record["status"], "utilities/" + record["name"])
         for kind, path in tests:
@@ -171,7 +267,8 @@ def main():
                 record.update(status="NOT_RUN", reason="missing file")
             else:
                 vector_driver = "pattern-vectors.cjs" if path.name == "urlpatterntestdata.json" else "url-vectors.cjs"
-                argv = [HERE / vector_driver, path] if kind == "url-inputs" else [path]
+                argv = ([HERE / vector_driver, path] if kind == "url-inputs" else
+                        [*CLI_FLAGS.get(path.name, ()), path])
                 ref = run(node, argv, cwd)
                 result = run(runtime, argv, cwd)
                 record.update(reference=ref, runtime=result, status=classify(ref, result),

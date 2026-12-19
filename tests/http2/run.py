@@ -19,7 +19,8 @@ ENV = {"PATH": "", "LANG": "C.UTF-8", "TZ": "UTC", "NODE_DISABLE_COMPILE_CACHE":
 PIN = "v26.15.0"
 TIMEOUT = 7
 LOCAL = ("settings", "memory", "compat", "multiplex", "state", "file", "negotiation", "cancel", "headers",
-         "diagnostics", "extensions", "pending", "window", "limits")
+         "diagnostics", "extensions", "pending", "window", "limits", "session", "head", "lifecycle", "response",
+         "information")
 APPS = ("hono", "fastify")
 
 
@@ -37,10 +38,10 @@ def run(command, cwd):
     return result(command, p.returncode, p.stdout, p.stderr)
 
 
-def exchange(server, client, transport, cwd):
+def exchange(server, client, transport, cwd, *, credentials=None):
     if transport == "tls":
         make_credentials = runpy.run_path(str(HERE.parent / "tls" / "fixtures.py"))["make_credentials"]
-        make_credentials(cwd)
+        make_credentials(cwd, **(credentials or {}))
     application = transport in APPS
     command = [server, "app.cjs" if application else "server.cjs", transport]
     p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, env=ENV)
@@ -79,7 +80,7 @@ def exercise(server, client, name, modules):
         for source in HERE.glob("*.cjs"):
             shutil.copyfile(source, cwd / source.name)
         if name in LOCAL:
-            if name in ("negotiation", "extensions", "pending"):
+            if name in ("negotiation", "extensions", "pending", "lifecycle"):
                 runpy.run_path(str(HERE.parent / "tls" / "fixtures.py"))["make_credentials"](cwd)
             return {name: run([server, name + ".cjs"], cwd)}
         app = name.removesuffix("-memory")
@@ -100,19 +101,25 @@ def classify(reference, candidate):
                 return "TIMEOUT"
             if res["exit"] is not None and res["exit"] < 0 and not res.get("stopped_after_client_error"):
                 return "CRASH"
-            if res["exit"] != 0 or res["stderr"] or not res["stdout"]:
+            if res["exit"] != 0 or not res["stdout"]:
+                return "FAIL"
+            if key == "response":
+                if res["stderr"].count("UnsupportedWarning:") != 2:
+                    return "FAIL"
+            elif res["stderr"]:
                 return "FAIL"
             marker = {"memory": "closed", "multiplex": "closed", "state": "closed", "file": "closed", "cancel": "closed",
                       "headers": "closed", "diagnostics": "closed", "extensions": "closed", "compat": "SERVER_DONE",
                       "negotiation": "negotiated", "pending": "closed", "window": "closed", "limits": "closed",
-                      "application": "APPLICATION_DONE",
-                      "client": "CLIENT_DONE",
+                      "session": "closed", "head": "closed", "lifecycle": "closed", "application": "APPLICATION_DONE",
+                      "response": "closed", "information": "closed", "client": "CLIENT_DONE",
                       "server": "CLOSED"}.get(key)
             if marker and not res["stdout"].endswith(marker + "\n"):
                 return "FAIL"
 
     def observed(group):
-        return {key: re.sub(r"^LISTEN [0-9]+\n", "LISTEN <ephemeral>\n", res["stdout"])
+        return {key: (re.sub(r"^LISTEN [0-9]+\n", "LISTEN <ephemeral>\n", res["stdout"]),
+                      re.sub(r"(?m)^\(node:\d+\)", "(node:<pid>)", res["stderr"]))
                 for key, res in group.items()}
 
     return "PASS" if observed(reference) == observed(candidate) else "DIFF"
@@ -133,8 +140,9 @@ def main():
         ap.error(f"expected {PIN}, found {version} (use --node)")
     args.out.parent.mkdir(parents=True, exist_ok=True)
     report = {"node": version, "runtime_sha256": hashlib.sha256(runtime.read_bytes()).hexdigest(),
-              "normalization": "Only dynamic loopback port in LISTEN output. Both process exit codes "
-                               "and stderr must be clean. Output covers selected headers, trailers, "
+              "normalization": "Only the dynamic loopback port in LISTEN and the PID in warning prefixes. "
+                               "The response case compares both UnsupportedWarnings. Other cases require "
+                               "empty stderr. Output covers selected headers, trailers, "
                                "status, stream IDs and decoded bodies. The fixture checks every byte "
                                "of the binary echo before reporting its size.",
               "cases": []}

@@ -2,6 +2,7 @@
 """Pair raw integration outcomes without combining standalone and V8 results."""
 
 import argparse
+from collections import Counter
 import json
 from pathlib import Path
 
@@ -29,8 +30,12 @@ def collect(results, local, dsh, variant):
         'build': {key: command(key) for key in ('configure', 'build', 'manifest',
                   'smoke-configure', 'smoke-build', 'emoon-build')},
         'sources': read(results / f'{variant}.path-hashes.json'),
+        'js2c': read(results / f'{variant}.js2c.json'),
         'oracle': {key: command('oracle-' + key) for key in VM_TESTS},
         'loader': read(results / f'{variant}.loader.json'),
+        'contexts': {key: command(key) for key in ('hosted-build', 'main-reply',
+                     'clone-upstream', 'clone-build', 'clone-native')},
+        'cloning': read(results / f'{variant}.clone-details.json'),
         'programs': {},
         'emoon': {key: command(key) for key in ('smoke', 'acceptance', 'app-exit',
                   'app-path', 'app-bundled', 'shim-host-ipc', 'shim-reentry', 'shim-recovery',
@@ -39,22 +44,33 @@ def collect(results, local, dsh, variant):
     for program in ('node', 'shim', 'emoon'):
         prefix = f'{variant}.{program}'
         path = read(results / (prefix + '-path.json'))
+        apps = read(results / (prefix + '-apps.json'))
         entry = {
             'link': command(program + '-ldd'),
             'proof': command(program + '-proof'),
             'executable_sha256': path.get('target_sha256'),
             'path': path.get('status', 'NOT_RUN'),
+            'input_sha256': path.get('cases_sha256'),
             'case_count': path.get('actual_count'),
             'official': path.get('official_counts'),
+            'official_cases': {r['file']: r['status'] for r in path.get('official', [])},
+            'apps': {
+                'status': command(program + '-apps-suite'), 'summary': apps.get('summary'),
+                'cases': {r['name']: r['status'] for r in apps.get('tests', [])},
+                'lock_sha256': apps.get('package_lock_sha256'),
+            },
             'vm': {case: command(program + '-' + case) for case in VM_TESTS},
         }
         if entry['proof'] == 'PASS':
             entry['observed'] = read(results / (prefix + '-proof.stdout'))
+        if local:
+            entry['dsh_ready'] = status(local / (prefix + '.dsh-ready.json'))
         if dsh:
             report = read(dsh / (prefix + '.dsh-cli.json'))
             exports = read(dsh / (prefix + '.dsh-exports.json'))
             entry['dsh'] = {
                 'cli': {name: row['status'] for name, row in report.get('cases', {}).items()},
+                'entry_sha256': report.get('entry_sha256'),
                 'host': status(dsh / (prefix + '.dsh-host.json')),
                 'lifecycle': status(dsh / (prefix + '.dsh-lifecycle.events.json')),
                 'audit': status(dsh / (prefix + '.dsh-audit.json')),
@@ -67,7 +83,34 @@ def collect(results, local, dsh, variant):
         suite['local_rerun'] = {key: status(local / f'{variant}.{key}.json')
                                 for key in ('dsh-loopback', 'acceptance', 'app-exit',
                                             'shim-reentry', 'emoon-reentry')}
+        suite['local_rerun']['oracle-dsh-ready'] = status(local / 'oracle.dsh-ready.json')
     return suite
+
+
+def comparison(left, right):
+    """Compare individual verdicts, including failed controls, and immutable test inputs."""
+    def rows(tree, key=''):
+        for field, value in tree.items():
+            path = f'{key}/{field}' if key else field
+            if isinstance(value, dict):
+                yield from rows(value, path)
+            elif isinstance(value, str) and (
+                    value in {'PASS', 'FAIL', 'DIFF', 'SKIP', 'REFERENCE_FAIL',
+                              'CRASH', 'TIMEOUT', 'RUNNING', 'NOT_RUN'}
+                    or field in ('input_sha256', 'entry_sha256', 'lock_sha256', 'source_sha256',
+                                 'config_sha256', 'other_sources_sha256')):
+                yield path, value
+
+    before, after = dict(rows(left)), dict(rows(right))
+    changed = {}
+    unchanged = Counter()
+    for key in sorted(before.keys() | after.keys()):
+        a, b = before.get(key), after.get(key)
+        if a != b:
+            changed[key] = {'baseline': a, 'replacement': b}
+        elif not key.endswith('_sha256'):
+            unchanged[a] += 1
+    return {'changes': changed, 'unchanged_status_fields': dict(unchanged)}
 
 
 def main():
@@ -79,6 +122,7 @@ def main():
     report = {'config': read(opt.results / 'features.json')}
     for label in ('baseline', 'replacement'):
         report[label] = collect(opt.results, opt.local, opt.dsh, label)
+    report['comparison'] = comparison(report['baseline'], report['replacement'])
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 

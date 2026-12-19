@@ -40,3 +40,42 @@ for (const check of [
   catch (e) { print(e.name, e.code, e.operator); }
   print('done');
 })().catch(err => { console.error(err); process.exitCode = 1; });
+
+for (const config of [undefined, { strict: false }, { strict: true, diff: 'full' }]) {
+  const instance = new a.Assert(config);
+  print(Object.keys(instance), instance.equal === instance.strictEqual,
+    instance.equal === a.equal, instance.AssertionError === a.AssertionError);
+  print(result(() => instance.equal(5, '5')));
+}
+const floatZero = new Float64Array([0]);
+print(result(() => a.deepEqual(floatZero, new Float64Array([-0]))),
+  result(() => a.deepStrictEqual(floatZero, new Float64Array([-0]))));
+const cause = message => new Error('outer', { cause: new Error(message) });
+try { a.deepStrictEqual(cause('one'), cause('two')); }
+catch (error) { print(error.code, error.message); }
+const makeKey = n => require('node:crypto').createSecretKey(Buffer.alloc(8, n));
+print(u.types.isKeyObject(makeKey(0)), u.isDeepStrictEqual(makeKey(0), makeKey(0)),
+  u.isPartialDeepStrictEqual(makeKey(1), makeKey(2)));
+
+// Integer-indexed contents and user-added enumerable keys have separate
+// comparison rules. Preserve ordinary properties and symbol keys.
+const symbol = Symbol('index metadata');
+class View extends Uint8Array {
+  #hidden;
+  constructor(values, hidden) { super(values); this.#hidden = hidden; }
+  getHidden() { return this.#hidden; }
+}
+const first = new View([1, 2, 3], 5), second = new View([1, 2, 3], 6);
+Object.defineProperty(first, 'nonEnumerable', { value: 7 });
+first.label = 'visible';
+second.label = 'visible';
+first[symbol] = { count: 1 };
+second[symbol] = { count: 1 };
+print(u.isDeepStrictEqual(first, second), first.getHidden() !== second.getHidden());
+second[symbol].count++;
+print(u.isDeepStrictEqual(first, second), result(() => a.deepEqual(first, second)));
+first[symbol].count++;
+second.label = 'other';
+print(u.isDeepStrictEqual(first, second), u.isPartialDeepStrictEqual(first, second));
+delete second.label;
+print(u.isDeepStrictEqual(first, second), u.isPartialDeepStrictEqual(first, second));

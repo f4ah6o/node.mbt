@@ -18,7 +18,25 @@ fn legacy_escape(input : String) -> String {
 
 ///|
 fn legacy_parts(input : String, host_slashes : Bool) -> FixedArray[String] {
-  let value = input.trim().to_owned()
+  let mut start = 0
+  let mut stop = input.length()
+  while start < stop &&
+        (
+          input[start] <= ' ' ||
+          input[start] == '\u00a0' ||
+          input[start] == '\ufeff'
+        ) {
+    start += 1
+  }
+  while stop > start &&
+        (
+          input[stop - 1] <= ' ' ||
+          input[stop - 1] == '\u00a0' ||
+          input[stop - 1] == '\ufeff'
+        ) {
+    stop -= 1
+  }
+  let value = input[start:stop].to_owned()
   let (before_hash, hash) = match value.split_once("#") {
     Some((s, suffix)) => (s.to_owned(), "#" + suffix.to_owned())
     None => (value, "")
@@ -55,7 +73,11 @@ fn legacy_parts(input : String, host_slashes : Bool) -> FixedArray[String] {
     let address = rest[:end]
     let after_auth = match address.rev_split_once("@") {
       Some((info, addr)) => {
-        auth = info.to_owned()
+        auth = info
+          .to_owned()
+          .replace_all(old="\t", new="")
+          .replace_all(old="\n", new="")
+          .replace_all(old="\r", new="")
         addr.to_owned()
       }
       None => address.to_owned()
@@ -69,7 +91,9 @@ fn legacy_parts(input : String, host_slashes : Bool) -> FixedArray[String] {
       .replace_all(old="\n", new="")
       .replace_all(old="\r", new="")
     rest = after_auth[end_host:].to_owned() + rest[end:].to_owned()
-    if rest.is_empty() && !host.is_empty() && is_special(scheme) {
+    if rest.is_empty() &&
+      !host.is_empty() &&
+      (is_special(scheme) || (host.has_prefix("[") && host.contains_char(']'))) {
       rest = "/"
     }
   }
@@ -98,6 +122,7 @@ fn legacy_join_path(
   parent : String,
   relative : String,
   rooted : Bool,
+  is_opaque : Bool,
 ) -> String {
   let path = if relative.has_prefix("/") {
     relative
@@ -116,7 +141,7 @@ fn legacy_join_path(
       ".." => {
         if !parts.is_empty() && parts.last() != Some("..") {
           ignore(parts.pop())
-        } else if !absolute {
+        } else if !absolute && !is_opaque {
           parts.push("..")
         }
         trailing = true
@@ -130,14 +155,30 @@ fn legacy_join_path(
   if trailing && !parts.is_empty() {
     parts.push("")
   }
+  if is_opaque && !absolute && parts.length() == 1 && parts[0] == "" {
+    return "/"
+  }
   (if absolute { "/" } else { "" }) + parts.join("/")
+}
+
+///|
+/// For opaque legacy schemes the first path segment doubles as the host.
+/// A change to a slashed protocol instead promotes its first nonempty
+/// segment to the host, retaining a leading slash on the remaining path.
+fn legacy_address(path : String, slashed : Bool) -> FixedArray[String] {
+  let input = if slashed { path.trim_start(chars="/") } else { path[:] }
+  match input.split_once("/") {
+    Some((host, rest)) => [host.to_owned(), "/" + rest.to_owned()]
+    None => [input.to_owned(), if slashed { "/" } else { "" }]
+  }
 }
 
 ///|
 extern "js" fn bind_legacy(
   parts : (String, Bool) -> FixedArray[String],
-  join_path : (String, String, Bool) -> String,
+  join_path : (String, String, Bool, Bool) -> String,
+  address : (String, Bool) -> FixedArray[String],
 ) -> Unit =
-  #| (legacyParts, legacyPath) => {
-  #|   Object.assign(globalThis.__nodeMbt.utilsCore, { legacyParts, legacyPath });
+  #| (legacyParts, legacyPath, legacyAddress) => {
+  #|   Object.assign(globalThis.__nodeMbt.utilsCore, { legacyParts, legacyPath, legacyAddress });
   #| }

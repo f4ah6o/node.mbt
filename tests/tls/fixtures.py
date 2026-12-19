@@ -1,11 +1,14 @@
 """Fresh test identities. Call only in a TemporaryDirectory, never in evidence."""
+import os
 from pathlib import Path
+import secrets
 import shutil
 import subprocess
 import tempfile
 
 
-def make_credentials(directory: Path, *, names=False, intermediate=False, expired=False) -> None:
+def make_credentials(directory: Path, *, names=False, intermediate=False, expired=False, revocation=False,
+                     pfx=False) -> None:
     directory = Path(directory).resolve()
     executable = shutil.which("openssl")
     if not executable:
@@ -61,3 +64,29 @@ def make_credentials(directory: Path, *, names=False, intermediate=False, expire
                     "-CAkey", str(root / (issuer + ".key")),
                     "-set_serial", serial, "-days", days, "-sha256", "-extfile", str(ext),
                     "-out", role + ".pem")
+        if pfx:
+            # Keep the temporary passphrase out of process arguments, environment
+            # variables and comparison reports. The caller owns this directory.
+            fd = os.open(directory / "identity.pass", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(secrets.token_urlsafe(32).encode("ascii"))
+            for role in ("server", "client", "alternate"):
+                extra = ["-certfile", "intermediate.pem"] if intermediate and role == "server" else []
+                openssl("pkcs12", "-export", "-inkey", role + ".key", "-in", role + ".pem",
+                        "-out", role + ".p12", "-passout", "file:identity.pass", *extra)
+        if revocation:
+            # Independent temporary databases let the two peers check
+            # revocation separately, with an empty signed list as a control.
+            for role in ("clean", "client", "server"):
+                database = root / (role + ".db")
+                database.touch()
+                config = root / (role + ".cnf")
+                config.write_text(
+                    "[ca]\ndefault_ca=fixture\n[fixture]\n"
+                    f"database={database}\nprivate_key={root / 'ca.key'}\n"
+                    "certificate=ca.pem\ndefault_md=sha256\ndefault_crl_days=1\n"
+                )
+                args = ["ca", "-batch", "-config", str(config)]
+                if role != "clean":
+                    openssl(*args, "-revoke", role + ".pem")
+                openssl(*args, "-gencrl", "-out", role + ".crl")

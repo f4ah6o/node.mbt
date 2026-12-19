@@ -4,17 +4,18 @@
 priv struct Task {
   run : () -> Unit
   mut referenced : Bool
+  immediate : Bool
 }
 
 ///|
 priv struct Scheduler {
   ticks : @queue.Queue[() -> Unit]
-  check : @queue.Queue[Int]
-  ready : @queue.Queue[Int]
-  timers : @priority_queue.PriorityQueue[(Double, Int)]
-  tasks : Map[Int, Task]
-  mut sequence : Int
-  mut refs : Int
+  check : @queue.Queue[Int32]
+  ready : @queue.Queue[Int32]
+  timers : @priority_queue.PriorityQueue[(Double, Int32)]
+  tasks : Map[Int32, Task]
+  mut sequence : Int32
+  mut refs : Int32
 }
 
 ///|
@@ -36,10 +37,10 @@ fn Scheduler::schedule(
   run : () -> Unit,
   deadline : Double,
   referenced : Bool,
-) -> Int {
+) -> Int32 {
   self.sequence += 1
   let id = self.sequence
-  self.tasks[id] = { run, referenced }
+  self.tasks[id] = { run, referenced, immediate: deadline < 0.0 }
   if referenced {
     self.refs += 1
   }
@@ -54,7 +55,7 @@ fn Scheduler::schedule(
 }
 
 ///|
-fn Scheduler::set_ref(self : Scheduler, id : Int, referenced : Bool) -> Unit {
+fn Scheduler::set_ref(self : Scheduler, id : Int32, referenced : Bool) -> Unit {
   if self.tasks.get(id) is Some(task) && task.referenced != referenced {
     task.referenced = referenced
     self.refs += if referenced { 1 } else { -1 }
@@ -62,7 +63,7 @@ fn Scheduler::set_ref(self : Scheduler, id : Int, referenced : Bool) -> Unit {
 }
 
 ///|
-fn Scheduler::remove(self : Scheduler, id : Int) -> Task? {
+fn Scheduler::remove(self : Scheduler, id : Int32) -> Task? {
   let removed = self.tasks.remove_and_get(id)
   if removed is Some(task) && task.referenced {
     self.refs -= 1
@@ -71,20 +72,20 @@ fn Scheduler::remove(self : Scheduler, id : Int) -> Task? {
 }
 
 ///|
-fn Scheduler::dispatch(self : Scheduler, queue : @queue.Queue[Int]) -> Unit {
+fn Scheduler::dispatch(self : Scheduler, queue : @queue.Queue[Int32]) -> Unit {
   if queue.pop() is Some(id) && self.remove(id) is Some(task) {
     (task.run)()
   }
 }
 
 ///|
-fn Scheduler::delay(self : Scheduler, now : Double) -> Int {
+fn Scheduler::delay(self : Scheduler, now : Double) -> Int32 {
   if !self.check.is_empty() {
     return 0
   }
   while self.timers.peek() is Some((key, seq)) {
     if self.tasks.contains(-seq) {
-      return ((-key - now).ceil().clamp(min=0.0, max=2147483647.0)).to_int()
+      return (-key - now).ceil().clamp(min=0.0, max=2147483647.0).to_int()
     }
     ignore(self.timers.pop())
   }
@@ -92,7 +93,7 @@ fn Scheduler::delay(self : Scheduler, now : Double) -> Int {
 }
 
 ///|
-fn Scheduler::due(self : Scheduler, now : Double) -> Int {
+fn Scheduler::due(self : Scheduler, now : Double) -> Int32 {
   while self.timers.peek() is Some((key, seq)) && -key <= now {
     ignore(self.timers.pop())
     if self.tasks.contains(-seq) {
@@ -103,24 +104,39 @@ fn Scheduler::due(self : Scheduler, now : Double) -> Int {
 }
 
 ///|
+/// The priority queue can still hold cancelled entries. Count only live
+/// tasks whose handles currently keep the loop alive.
+fn Scheduler::count_immediates(self : Scheduler) -> Int32 {
+  let mut count = 0
+  for task in self.tasks.values() {
+    if task.referenced && task.immediate {
+      count += 1
+    }
+  }
+  count
+}
+
+///|
 extern "js" fn publish_scheduler(
   enqueue : (() -> Unit) -> Unit,
   ticks : () -> Unit,
   needs_ticks : () -> Bool,
-  schedule : (() -> Unit, Double, Bool) -> Int,
-  reference : (Int, Bool) -> Unit,
-  cancel : (Int) -> Unit,
+  schedule : (() -> Unit, Double, Bool) -> Int32,
+  reference : (Int32, Bool) -> Unit,
+  cancel : (Int32) -> Unit,
   has_refs : () -> Bool,
-  delay : (Double) -> Int,
-  check : () -> Int,
+  delay : (Double) -> Int32,
+  check : () -> Int32,
   immediate : () -> Unit,
-  due : (Double) -> Int,
+  due : (Double) -> Int32,
   timer : () -> Unit,
+  refs : () -> Int32,
+  immediate_refs : () -> Int32,
 ) -> Unit =
-  #| (enqueue,ticks,needsTicks,schedule,reference,cancel,hasRefs,delay,beginCheck,immediate,due,timer) => {
+  #| (enqueue,ticks,needsTicks,schedule,reference,cancel,hasRefs,delay,beginCheck,immediate,due,timer,refs,immediateRefs) => {
   #|   const R = globalThis.__nodeMbt;
   #|   Object.assign(R, {enqueue,ticks,needsTicks,schedule,reference,cancel,hasRefs,beginCheck,immediate,timer,
-  #|     delay: () => delay(R.host.now()), beginTimers: () => due(R.host.now())});
+  #|     refs, immediateRefs, delay: () => delay(R.host.now()), beginTimers: () => due(R.host.now())});
   #| }
 
 ///|
@@ -143,5 +159,20 @@ fn install_scheduler() -> Unit {
     () => s.dispatch(s.check),
     now => s.due(now),
     () => s.dispatch(s.ready),
+    () => s.refs,
+    () => s.count_immediates(),
   )
+}
+
+///|
+test "cancelled and unreferenced resources disappear from loop counts" {
+  let s = Scheduler::new()
+  let a = s.schedule(() => (), -1.0, true)
+  let b = s.schedule(() => (), 7.0, true)
+  assert_eq(s.count_immediates(), 1)
+  s.set_ref(a, false)
+  assert_eq(s.count_immediates(), 0)
+  assert_eq(s.refs, 1)
+  ignore(s.remove(b))
+  assert_eq(s.refs, 0)
 }

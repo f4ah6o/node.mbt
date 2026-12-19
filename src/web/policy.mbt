@@ -84,6 +84,7 @@ pub fn install() -> Unit {
   install_forms()
   install_socket()
   install_timing()
+  install_histogram()
 }
 
 ///|

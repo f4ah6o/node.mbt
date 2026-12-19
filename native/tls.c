@@ -6,6 +6,7 @@
 #include <limits.h>
 #include <openssl/err.h>
 #include <openssl/pem.h>
+#include <openssl/pkcs12.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 #include <stdint.h>
@@ -127,6 +128,10 @@ static JSValue ssl_error(JSContext *ctx, SSL *ssl) {
     case X509_V_ERR_CERT_NOT_YET_VALID: code = "CERT_NOT_YET_VALID"; break;
     case X509_V_ERR_CERT_HAS_EXPIRED: code = "CERT_HAS_EXPIRED"; break;
     case X509_V_ERR_CERT_REVOKED: code = "CERT_REVOKED"; break;
+    case X509_V_ERR_UNABLE_TO_GET_CRL: code = "UNABLE_TO_GET_CRL"; break;
+    case X509_V_ERR_CRL_NOT_YET_VALID: code = "CRL_NOT_YET_VALID"; break;
+    case X509_V_ERR_CRL_HAS_EXPIRED: code = "CRL_HAS_EXPIRED"; break;
+    case X509_V_ERR_CRL_SIGNATURE_FAILURE: code = "CRL_SIGNATURE_FAILURE"; break;
     case X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT: code = "DEPTH_ZERO_SELF_SIGNED_CERT"; break;
     case X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN: code = "SELF_SIGNED_CERT_IN_CHAIN"; break;
     case X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY:
@@ -281,6 +286,71 @@ static JSValue tls_context(JSContext *ctx, JSValueConst self, int argc, JSValueC
     return obj;
 }
 
+/* Import one PKCS#12 identity. Additional certificates can accompany the
+ * leaf on the wire but must never expand the configured peer trust store. */
+static JSValue tls_pfx(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 3) return JS_ThrowTypeError(ctx, "Incomplete PKCS#12 configuration");
+    SSL_CTX *context = JS_GetOpaque2(ctx, argv[0], context_class);
+    View input, pass;
+    if (!context || get_view(ctx, argv[1], &input) < 0) return JS_EXCEPTION;
+    if (get_view(ctx, argv[2], &pass) < 0) {
+        JS_FreeValue(ctx, input.root);
+        return JS_EXCEPTION;
+    }
+    ERR_clear_error();
+    int ok = 0;
+    const unsigned char *cursor = input.data;
+    PKCS12 *bundle = input.size ? d2i_PKCS12(NULL, &cursor, input.size) : NULL;
+    X509 *cert = NULL;
+    EVP_PKEY *key = NULL;
+    STACK_OF(X509) *chain = NULL;
+    char *password_bytes = NULL;
+    if (!bundle || cursor != input.data + input.size || !PKCS12_mac_present(bundle)) goto done;
+    if (pass.size) {
+        if (memchr(pass.data, 0, (size_t)pass.size)) goto done;
+        password_bytes = OPENSSL_malloc((size_t)pass.size + 1);
+        if (!password_bytes) goto done;
+        memcpy(password_bytes, pass.data, (size_t)pass.size);
+        password_bytes[pass.size] = '\0';
+    }
+    ok = PKCS12_parse(bundle, password_bytes, &key, &cert, &chain) == 1 && cert && key &&
+         SSL_CTX_use_cert_and_key(context, cert, key, chain, 1) == 1 &&
+         SSL_CTX_check_private_key(context) == 1;
+done:
+    OPENSSL_clear_free(password_bytes, (size_t)pass.size + 1);
+    sk_X509_pop_free(chain, X509_free);
+    EVP_PKEY_free(key);
+    X509_free(cert);
+    PKCS12_free(bundle);
+    JS_FreeValue(ctx, pass.root);
+    JS_FreeValue(ctx, input.root);
+    ERR_clear_error();
+    if (!ok) return JS_Throw(ctx, tls_error(ctx, "ERR_CRYPTO_OPERATION_FAILED",
+                                            "Unable to import PKCS#12 identity"));
+    return JS_UNDEFINED;
+}
+
+/* Set the policy on the context's private trust store before constructing
+ * a session. OpenSSL validates both CRL signatures and the complete chain. */
+static JSValue tls_add_crl(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 2) return JS_ThrowTypeError(ctx, "TLS context and CRL required");
+    SSL_CTX *context = JS_GetOpaque2(ctx, argv[0], context_class);
+    View input;
+    if (!context || get_view(ctx, argv[1], &input) < 0) return JS_EXCEPTION;
+    ERR_clear_error();
+    BIO *bio = input.size ? BIO_new_mem_buf(input.data, input.size) : NULL;
+    X509_CRL *crl = bio ? PEM_read_bio_X509_CRL(bio, NULL, password, NULL) : NULL;
+    BIO_free(bio);
+    JS_FreeValue(ctx, input.root);
+    if (!crl) return JS_Throw(ctx, tls_error(ctx, "ERR_CRYPTO_OPERATION_FAILED", "Failed to parse CRL"));
+    X509_STORE *store = SSL_CTX_get_cert_store(context);
+    int ok = store && X509_STORE_add_crl(store, crl) == 1 &&
+             X509_STORE_set_flags(store, X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL) == 1;
+    X509_CRL_free(crl);
+    if (!ok) return JS_Throw(ctx, tls_error(ctx, "ERR_CRYPTO_OPERATION_FAILED", "Failed to configure CRL"));
+    return JS_UNDEFINED;
+}
+
 static int verify_peer(SSL *ssl, const char *host, size_t length, int send_sni) {
     if (!length || length != strlen(host) || host[0] == '.' || strchr(host, '*')) return 0;
     SSL_set_verify(ssl, SSL_VERIFY_PEER, record_verification);
@@ -397,6 +467,14 @@ static JSValue tls_close(JSContext *ctx, JSValueConst self, int argc, JSValueCon
     return JS_UNDEFINED;
 }
 
+static JSValue tls_fragment(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 2) return JS_ThrowTypeError(ctx, "TLS session and record size required");
+    Session *s = JS_GetOpaque2(ctx, argv[0], session_class);
+    int32_t size;
+    if (!s || JS_ToInt32(ctx, &size, argv[1]) < 0) return JS_EXCEPTION;
+    return JS_NewBool(ctx, SSL_set_max_send_fragment(s->ssl, size) == 1);
+}
+
 static int bytes_from_bio(JSContext *ctx, JSValueConst obj, const char *name, BIO *bio) {
     char *buf = NULL;
     long length = BIO_get_mem_data(bio, &buf);
@@ -507,6 +585,8 @@ complete:
     JS_SetPropertyStr(ctx, out, "ended", JS_NewBool(ctx, SSL_get_shutdown(ssl) & SSL_RECEIVED_SHUTDOWN));
     if (!JS_IsUndefined(err)) {
         JS_SetPropertyStr(ctx, out, "error", err);
+        if (SSL_get_verify_result(ssl) != X509_V_OK)
+            JS_SetPropertyStr(ctx, out, "verificationFailed", JS_TRUE);
         if (s->rejected_chain) {
             JSValue rejected = nm_rejected_chain(ctx, s->rejected_chain);
             if (JS_IsException(rejected) || JS_SetPropertyStr(ctx, out, "rejectedChain", rejected) < 0) {
@@ -601,7 +681,8 @@ int nm_install_tls(JSContext *ctx, JSValueConst host) {
         return -1;
     const struct { const char *name; JSCFunction *func; int argc; } methods[] = {
         {"tlsContext", tls_context, 6}, {"tlsSession", tls_session, 8},
-        {"tlsIdentity", tls_identity, 3},
+        {"tlsAddCRL", tls_add_crl, 2}, {"tlsPfx", tls_pfx, 3},
+        {"tlsIdentity", tls_identity, 3}, {"tlsFragment", tls_fragment, 2},
         {"tlsExchange", tls_exchange, 3}, {"tlsClose", tls_close, 1},
         {"tlsInfo", tls_info, 1}, {"tlsChain", tls_chain, 3},
         {"tlsCheckName", tls_check_name, 2}, {"tlsCiphers", tls_ciphers, 0}

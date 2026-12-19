@@ -33,9 +33,38 @@ function created() {
 
 const cases = {
   agent: require("./agent.cjs"),
+  pool: require('./pool.cjs'),
   diagnostics: require('./diagnostics.cjs'),
   options: require('./options.cjs'),
   signals: require('./signals.cjs'),
+  internals: require('./internals.cjs'),
+  timeouts: require('./timeouts.cjs'),
+  parser: require('./parser.cjs'),
+  async information() {
+    const events = [];
+    const server = serverFor((req, res) => {
+      for (const code of [99, 101, 200, 102.5, '103', null]) {
+        record('status', code, result(() => res.writeInformation(code)));
+      }
+      for (const link of [null, undefined, false, '', 'plain', [], ['</a>', 'bad'], '</a>, </b>']) {
+        record('hint', link, result(() => res.writeEarlyHints({ link })));
+      }
+      record('continue', res.writeContinue(() => events.push('continue')));
+      record('processing', res.writeProcessing(() => events.push('processing')));
+      record('hint', res.writeEarlyHints({
+        'X-Stage': 'hints', link: ['</theme.css>; rel=preload; as=style', '</next>; rel=prefetch'],
+        'X-List': ['a', 'b'],
+      }, () => events.push('hints')));
+      record('other', res.writeInformation(104, ['X-Stage', 'finishing'], () => events.push('other')));
+      record('state', res.headersSent, res.statusCode);
+      res.writeHead(200, { 'Content-Length': 2 });
+      record('late', result(() => res.writeContinue()), result(() => res.writeProcessing()),
+        result(() => res.writeEarlyHints({ link: '</file>' })), result(() => res.writeInformation(102)));
+      res.end('ok');
+    });
+    await send(server, ['GET / HTTP/1.1\r\n' + fixed + '\r\n']);
+    record('callbacks', events);
+  },
   async drain() {
     for (const [asyncWrite, highWaterMark] of [[false, 65536], [true, 65536], [true, 131072]]) {
       const sent = [];
@@ -70,11 +99,20 @@ const cases = {
     }
   },
   metadata() {
+    const pending = http.request({ createConnection() {}, path: '/initial' });
+    for (const value of ['/changed', '/space here', 42, '/resumed']) {
+      record('path', result(() => { pending.path = value; }), pending.path);
+    }
+    pending.destroy();
     const agent = new http.Agent();
     for (const options of [{}, { port: 8000, family: 4 }, { family: 'other' }, { socketPath: '/example' }]) {
       record('agent', agent.getName(options));
     }
     const out = new http.OutgoingMessage();
+    const fields = ['first', 'second'];
+    out.setHeader('X-Items', fields);
+    out.appendHeader('x-items', ['third', 'last']);
+    record('append', out.getHeader('X-Items') === fields, fields);
     for (const key of ['X-A', '20', '3', 'constructor', '__proto__']) out.setHeader(key, key);
     record('keys', out.getHeaderNames(), out.getRawHeaderNames(), out.getHeaders());
     record('errors', result(() => out.write(1)), result(() => out.write('')),

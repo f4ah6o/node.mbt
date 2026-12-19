@@ -33,17 +33,33 @@ extern "js" fn regex_equal(a : JSValue, b : JSValue) -> Bool =
   #| (a, b) => a.source === b.source && a.flags === b.flags && a.lastIndex === b.lastIndex
 
 ///|
-extern "js" fn own_keys(
-  a : JSValue,
-  symbols : Bool,
-  skip_indices : Bool,
-) -> FixedArray[JSValue] =
-  #| (a, symbols, skipIndices) => {
-  #|   const keys = symbols ? Reflect.ownKeys(a) : Object.keys(a);
-  #|   return keys.filter(k =>
-  #|     !(skipIndices && typeof k === 'string' && (k >>> 0) < 4294967295 && String(k >>> 0) === k)
-  #|     && Object.prototype.propertyIsEnumerable.call(a, k));
+extern "js" fn key_reader() -> (JSValue, Bool, Bool) -> FixedArray[JSValue] =
+  #| () => {
+  #|   const viewKeys = globalThis.__nodeMbt?.host?.viewKeys;
+  #|   return (a, symbols, skipIndices) => {
+  #|     if (skipIndices && viewKeys && ArrayBuffer.isView(a)) {
+  #|       const properties = viewKeys(a, symbols, true);
+  #|       if (properties !== undefined) return properties;
+  #|     }
+  #|     const keys = symbols ? Reflect.ownKeys(a) : Object.keys(a);
+  #|     return keys.filter(k =>
+  #|       !(skipIndices && typeof k === 'string' && (k >>> 0) < 4294967295 && String(k >>> 0) === k)
+  #|       && Object.prototype.propertyIsEnumerable.call(a, k));
+  #|   };
   #| }
+
+///|
+let own_keys : (JSValue, Bool, Bool) -> FixedArray[JSValue] = key_reader()
+
+///|
+extern "js" fn view_equal_reader() -> (FixedArray[Byte], FixedArray[Byte]) -> Bool =
+  #| () => {
+  #|   const compare = globalThis.__nodeMbt?.host?.compareByteViews;
+  #|   return (a, b) => compare ? compare(a, b) === 0 : a.every((x, i) => x === b[i]);
+  #| }
+
+///|
+let view_equal : (FixedArray[Byte], FixedArray[Byte]) -> Bool = view_equal_reader()
 
 ///|
 extern "js" fn enumerable(a : JSValue, key : JSValue) -> Bool =
@@ -87,6 +103,7 @@ priv struct Comparison {
   partial : Bool
   prototypes : Bool
   classify : (JSValue) -> String
+  key_equal : (JSValue, JSValue) -> Bool
   active : Array[(JSValue, JSValue)]
 }
 
@@ -98,12 +115,14 @@ fn deep_equal(
   partial : Bool,
   prototypes : Bool,
   classify : (JSValue) -> String,
+  key_equal : (JSValue, JSValue) -> Bool,
 ) -> Bool {
   let comparison : Comparison = {
     strict,
     partial,
     prototypes,
     classify,
+    key_equal,
     active: [],
   }
   comparison.compare(actual, expected)
@@ -144,6 +163,7 @@ fn Comparison::compare(
   let mut skip_indices = false
   match kind {
     "Promise" | "WeakMap" | "WeakSet" => return false
+    "KeyObject" => if !(self.key_equal)(actual, expected) { return false }
     "Date" | "Number" | "String" | "Boolean" | "BigInt" | "Symbol" =>
       if !same(unbox(actual, kind), unbox(expected, kind)) {
         return false
@@ -300,6 +320,9 @@ fn compare_bytes(
   if actual.length() < expected.length() ||
     (!partial && actual.length() != expected.length()) {
     return false
+  }
+  if actual.length() == expected.length() && actual.length() >= 1024 {
+    return view_equal(actual, expected)
   }
   let mut index = 0
   for b in expected {

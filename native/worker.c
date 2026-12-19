@@ -1,6 +1,7 @@
 // Each thread owns its QuickJS context and libuv loop. Cross-thread queues
 // contain serialized values and retained shared stores, never JS handles.
 #include "host.h"
+#include <errno.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -8,6 +9,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 
 void nm_retain_shared(void *bytes);
 void nm_release_shared(void *bytes);
@@ -69,6 +71,11 @@ typedef struct {
     int64_t lease;
 } FileTicket;
 
+typedef struct {
+    int64_t user, system;
+    int error;
+} CpuUsage;
+
 typedef struct Packet {
     struct Packet *next;
     size_t size, store_count, port_count, file_count;
@@ -99,15 +106,18 @@ struct Worker {
     char *argv;
     size_t argv_length, stack_bytes, gc_growth, heap_limit;
     uv_thread_t thread;
-    atomic_bool cancelled;
+    atomic_bool cancelled, cpu_requested;
+    CpuUsage cpu;
     uint32_t id;
-    bool online, done, exhausted;
+    bool online, done, exhausted, cpu_ready, heap_requested;
     int status;
 };
 
 struct Agent {
     Agent *next;
     uv_async_t signal;
+    uv_loop_t *loop;
+    uint64_t loop_start;
     JSContext *ctx;
     JSValue dispatch;
     AsyncWait *first_wait, *last_wait;
@@ -128,14 +138,57 @@ static Worker *starting;
 static ResourceLock *locks;
 static int32_t (*run_engine)(void *);
 
+static void notify(Agent *agent);
+
+static CpuUsage measure_thread(void) {
+    struct rusage usage;
+    if (getrusage(RUSAGE_THREAD, &usage) < 0)
+        return (CpuUsage){ .error = uv_translate_sys_error(errno) };
+    return (CpuUsage){
+        .user = (int64_t)usage.ru_utime.tv_sec * 1000000 + usage.ru_utime.tv_usec,
+        .system = (int64_t)usage.ru_stime.tv_sec * 1000000 + usage.ru_stime.tv_usec,
+    };
+}
+
+static JSValue usage_value(JSContext *ctx, CpuUsage usage) {
+    if (usage.error) return JS_NewInt32(ctx, usage.error);
+    JSValue result = JS_NewObject(ctx);
+    if (JS_IsException(result)) return result;
+    if (JS_DefinePropertyValueStr(ctx, result, "user", JS_NewInt64(ctx, usage.user), JS_PROP_C_W_E) < 0 ||
+        JS_DefinePropertyValueStr(ctx, result, "system", JS_NewInt64(ctx, usage.system), JS_PROP_C_W_E) < 0) {
+        JS_FreeValue(ctx, result);
+        return JS_EXCEPTION;
+    }
+    return result;
+}
+
 void nm_register_worker_runner(int32_t (*run)(void *)) {
     // Registered once before spawning. The callback drives only this thread's
     // engine, with static stage names and no shared MoonBit heap state.
     run_engine = run;
 }
 
+void nm_worker_loop_started(void) {
+    // The main thread first enters the loop after its entry script. A
+    // worker's bootstrap is itself part of that worker's active duration.
+    if (local && !local->loop_start) local->loop_start = uv_hrtime();
+}
+
 int nm_worker_cancelled(void) {
-    return current && atomic_load_explicit(&current->cancelled, memory_order_acquire);
+    if (!current) return 0;
+    if (atomic_load_explicit(&current->cancelled, memory_order_acquire)) return 1;
+    // A CPU-bound worker may not reach its next libuv turn. Interrupt
+    // checkpoints can sample the current OS thread without calling JS.
+    if (atomic_load_explicit(&current->cpu_requested, memory_order_acquire)) {
+        CpuUsage usage = measure_thread();
+        pthread_mutex_lock(&gate);
+        current->cpu = usage;
+        current->cpu_ready = true;
+        atomic_store_explicit(&current->cpu_requested, false, memory_order_release);
+        notify(current->parent);
+        pthread_mutex_unlock(&gate);
+    }
+    return 0;
 }
 
 static int interrupt(JSRuntime *rt, void *opaque) {
@@ -1213,7 +1266,7 @@ static void run_worker(void *data) {
         discard(w->child_end);
         w->child_end = NULL;
     }
-    w->status = nm_worker_cancelled() ? 1 : status;
+    w->status = atomic_load_explicit(&w->cancelled, memory_order_acquire) ? 1 : status;
     w->done = true;
     notify(w->parent);
     pthread_mutex_unlock(&gate);
@@ -1265,6 +1318,7 @@ BIND(spawn_worker) {
         goto fail;
     }
     atomic_init(&w->cancelled, false);
+    atomic_init(&w->cpu_requested, false);
     w->id = atomic_fetch_add(&next_worker, 1) + 1;
     w->child_end = w->parent_end->peer;
     w->inbox = endpoint(false);
@@ -1331,6 +1385,83 @@ BIND(terminate_worker) {
     return JS_UNDEFINED;
 }
 
+BIND(thread_usage) {
+    return usage_value(ctx, measure_thread());
+}
+
+BIND(loop_times) {
+    uint32_t id = 0;
+    const bool here = !argc || JS_IsUndefined(argv[0]);
+    if (!here && JS_ToUint32(ctx, &id, argv[0])) return JS_EXCEPTION;
+    // Pin the child loop through the read. libuv protects the idle
+    // counter itself and includes the currently blocking poll interval.
+    pthread_mutex_lock(&gate);
+    Agent *owner = here ? local : NULL;
+    if (!here) {
+        for (Worker *w = local->workers; w; w = w->next) {
+            if (w->id == id) {
+                owner = w->child;
+                break;
+            }
+        }
+    }
+    uint64_t start = owner ? owner->loop_start : 0;
+    uint64_t idle = start ? uv_metrics_idle_time(owner->loop) : 0;
+    uint64_t elapsed = uv_hrtime() - start;
+    pthread_mutex_unlock(&gate);
+    if (!start) return JS_UNDEFINED;
+    uint64_t active = elapsed >= idle ? elapsed - idle : 0;
+    JSValue result = JS_NewObject(ctx);
+    if (JS_IsException(result)) return result;
+    if (JS_DefinePropertyValueStr(ctx, result, "start", JS_NewFloat64(ctx, start / 1e6), JS_PROP_C_W_E) < 0 ||
+        JS_DefinePropertyValueStr(ctx, result, "idle", JS_NewFloat64(ctx, idle / 1e6), JS_PROP_C_W_E) < 0 ||
+        JS_DefinePropertyValueStr(ctx, result, "active", JS_NewFloat64(ctx, active / 1e6), JS_PROP_C_W_E) < 0) {
+        JS_FreeValue(ctx, result);
+        return JS_EXCEPTION;
+    }
+    return result;
+}
+
+BIND(loop_events) {
+    uv_metrics_t metrics;
+    int rc = uv_metrics_info(local->loop, &metrics);
+    if (rc < 0) return JS_Throw(ctx, nm_error(ctx, rc, "uv_metrics_info", NULL));
+    bool bigint = argc && JS_ToBool(ctx, argv[0]);
+    JSValue result = JS_NewObject(ctx);
+    if (JS_IsException(result)) return result;
+    const char *names[] = {"loopCount", "events", "eventsWaiting"};
+    const uint64_t counts[] = {metrics.loop_count, metrics.events, metrics.events_waiting};
+    for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); ++i) {
+        JSValue count = bigint ? JS_NewBigUint64(ctx, counts[i]) : JS_NewFloat64(ctx, counts[i]);
+        if (JS_IsException(count) ||
+            JS_DefinePropertyValueStr(ctx, result, names[i], count, JS_PROP_C_W_E) < 0) {
+            JS_FreeValue(ctx, result);
+            return JS_EXCEPTION;
+        }
+    }
+    return result;
+}
+
+BIND(request_measurement) {
+    uint32_t id;
+    if (JS_ToUint32(ctx, &id, argv[0])) return JS_EXCEPTION;
+    bool heap = JS_ToBool(ctx, argv[1]);
+    bool accepted = false;
+    pthread_mutex_lock(&gate);
+    for (Worker *w = local->workers; w; w = w->next) {
+        if (w->id != id) continue;
+        if (w->child && !w->child->closing && !atomic_load(&w->cancelled)) {
+            if (heap) w->heap_requested = true;
+            else atomic_store_explicit(&w->cpu_requested, true, memory_order_release);
+            notify(w->child);
+            accepted = true;
+        }
+        break;
+    }
+    pthread_mutex_unlock(&gate);
+    return JS_NewBool(ctx, accepted);
+}
+
 // Consume a single event per dispatcher turn. Queuing the continuation lets
 // the same MoonBit checkpoint run ticks and jobs between received packets.
 BIND(poll_worker) {
@@ -1342,13 +1473,30 @@ BIND(poll_worker) {
     Packet *packet = NULL;
     int status = 0;
     Worker *finished = NULL;
+    CpuUsage cpu = {0};
+    bool sampled = false;
     pthread_mutex_lock(&gate);
+    if (current && current->heap_requested) {
+        // Inspect a JS heap on its owning loop, never from another
+        // worker or in the middle of an interrupted QuickJS operation.
+        current->heap_requested = false;
+        kind = "heap";
+        goto ready;
+    }
     status = lock_event();
     if (status) {
         kind = "lock";
         goto ready;
     }
     for (Worker *w = local->workers; w; w = w->next) {
+        if (w->cpu_ready) {
+            w->cpu_ready = false;
+            cpu = w->cpu;
+            sampled = true;
+            id = w->parent_end->id;
+            kind = "cpu";
+            goto ready;
+        }
         if (!w->online) continue;
         w->online = false;
         id = w->parent_end->id;
@@ -1403,7 +1551,15 @@ ready:
     if (finished) join_worker(finished);
     update_reference();
     nm_enqueue(ctx, local->dispatch, 0, NULL);
-    return event(ctx, kind, id, packet, status);
+    JSValue result = event(ctx, kind, id, packet, status);
+    if (sampled && !JS_IsException(result)) {
+        JSValue values = usage_value(ctx, cpu);
+        if (JS_IsException(values) || JS_SetPropertyUint32(ctx, result, 2, values) < 0) {
+            JS_FreeValue(ctx, result);
+            return JS_EXCEPTION;
+        }
+    }
+    return result;
 }
 
 int nm_worker_error(JSContext *ctx, JSValueConst error) {
@@ -1455,8 +1611,9 @@ int nm_install_worker(JSContext *ctx, JSValueConst host) {
         return -1;
     }
     agent->ctx = ctx;
+    agent->loop = nm_loop(ctx);
     agent->dispatch = JS_UNDEFINED;
-    int rc = uv_async_init(nm_loop(ctx), &agent->signal, dispatch);
+    int rc = uv_async_init(agent->loop, &agent->signal, dispatch);
     if (rc < 0) {
         free(agent);
         JS_Throw(ctx, nm_error(ctx, rc, "uv_async_init", NULL));
@@ -1497,6 +1654,7 @@ int nm_install_worker(JSContext *ctx, JSValueConst host) {
         Packet *initial = current->startup;
         current->startup = NULL;
         for (size_t i = 0; i < initial->port_count; i++) attach(initial->ports[i]);
+        agent->loop_start = uv_hrtime();
         current->online = true;
         notify(current->parent);
         pthread_mutex_unlock(&gate);
@@ -1520,6 +1678,8 @@ int nm_install_worker(JSContext *ctx, JSValueConst host) {
         {"workerPort", change_port, 2}, {"workerSend", send_port, 4},
         {"workerRead", read_port, 1}, {"workerSpawn", spawn_worker, 8},
         {"workerMoveFiles", move_files, 1},
+        {"threadCpuUsage", thread_usage, 0}, {"workerMeasure", request_measurement, 2},
+        {"workerLoop", loop_times, 1}, {"uvMetricsInfo", loop_events, 1},
         {"workerTerminate", terminate_worker, 1}, {"workerPoll", poll_worker, 0},
         {"workerSubscribe", subscribe, 1}, {"workerBroadcast", broadcast, 2},
         {"workerPost", post_to_thread, 5}, {"workerAck", acknowledge_thread, 3},

@@ -39,7 +39,8 @@ def summarize(directory, upstream=None, moon_log=None):
         report['audits'][name] = dict(link='PASS' if linked else 'FAIL',
                                       zlib=audit.get('zlib_verified', 'NOT_RUN'),
                                       trace=trace['status'], execs=len(trace.get('execs', ())))
-    groups = {'browser': 'browser', 'isolation': 'landlock', 'upstream': 'official'}
+    groups = {'browser': 'browser', 'isolation': 'landlock', 'upstream': 'official',
+              'interop': 'node-parent'}
     seen = set()
     for suite, path in sorted(sources.items()):
         data = read(path)

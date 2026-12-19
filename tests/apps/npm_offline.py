@@ -2,6 +2,7 @@
 """Compare the unmodified Node v26.15.0 npm CLI with a local-only source tree."""
 
 import argparse
+import base64
 import gzip
 import hashlib
 import json
@@ -32,6 +33,7 @@ CASES = {
     "pack": ("pack", "--dry-run", "--json", "./project"),
     "install": ("install", "--json"),
     "ci": ("ci", "--json"),
+    "tarball": ("ci", "--json"),
 }
 
 
@@ -58,12 +60,13 @@ def unpack_npm(destination):
     return destination
 
 
-def contents(local):
+def contents(name):
     metadata = {"name": "sample", "private": True, "version": "1.0.0",
                 "keywords": ["temporary"], "main": "index.cjs"}
     files = {".npmrc": "", "index.cjs": "module.exports = 42;\n"}
-    if local:
-        metadata["dependencies"] = {"sample-lib": "file:vendor"}
+    if name in ("install", "ci", "missing", "tarball"):
+        path = "sample-lib-1.2.3.tgz" if name == "tarball" else "vendor"
+        metadata["dependencies"] = {"sample-lib": "file:" + path}
         files["index.cjs"] = "console.log(require('sample-lib') * 7);\n"
         files["vendor/index.cjs"] = "module.exports = 6;\n"
         files["vendor/package.json"] = '{"name":"sample-lib","version":"1.2.3","main":"index.cjs"}\n'
@@ -102,17 +105,24 @@ def execute(root, opts, name, runtime, files):
                   f"--userconfig={cwd}/user.npmrc", f"--globalconfig={cwd}/global.npmrc",
                   f"--cache={cwd}/cache", "--ignore-scripts", "--no-audit", "--no-fund",
                   "--offline", "--no-update-notifier", "--logs-max=0", "--registry=http://127.0.0.1/"]
-        prepare = None
+        steps = {}
         if name == "ci":
-            prepare = run([*prefix, "install", "--package-lock-only", "--json"], cwd, opts.timeout)
-            if prepare["exit"] != 0:
-                prepare["phase"] = "lock generation"
-                return prepare
+            steps["prepare"] = ["install", "--package-lock-only", "--json"]
+        elif name == "tarball":
+            steps["archive"] = ["pack", "--json", f"--pack-destination={project}", "./project/vendor"]
+            steps["prepare"] = ["install", "--json"]
+        completed = {}
+        for phase, args in steps.items():
+            prior = run([*prefix, *args], cwd, opts.timeout)
+            if prior["exit"] != 0:
+                return {**completed, **prior, "phase": phase}
+            completed[phase] = prior
         result = run([*prefix, *CASES[name]], cwd, opts.timeout)
-        if prepare:
-            result["prepare"] = prepare
-        if name in ("install", "ci") and result["exit"] == 0:
+        result.update(completed)
+        if name in ("install", "ci", "tarball") and result["exit"] == 0:
             result["generated"] = run([*guard, project / "index.cjs"], cwd, opts.timeout)
+        if name == "tarball" and result["exit"] == 0:
+            result["listing"] = run([*prefix, "ls", "--json", "--depth=0"], cwd, opts.timeout)
         if name == "pack" and result["exit"] == 0:
             result["archive"] = run([*prefix, "pack", "--json", "./project"], cwd, opts.timeout)
             archive = cwd / "sample-1.0.0.tgz"
@@ -133,6 +143,9 @@ def execute(root, opts, name, runtime, files):
             key = str(path.relative_to(project))
             if path.is_symlink():
                 result["emit"][key] = {"link": str(path.readlink())}
+            elif path.suffix == ".tgz" and path.is_file():
+                digest = base64.b64encode(hashlib.sha512(path.read_bytes()).digest()).decode()
+                result["emit"][key] = {"sha256": sha256(path), "integrity": "sha512-" + digest}
             elif path.is_file():
                 result["emit"][key] = path.read_text()
         return result
@@ -167,10 +180,22 @@ def reference_failure(name, result):
         if (result.get("archive", {}).get("exit") != 0 or not result.get("tar_sha256")
                 or set(result.get("members", {})) != {"package/index.cjs", "package/package.json"}):
             return "archive contents missing"
-    if name in ("install", "ci"):
+    if name in ("install", "ci", "tarball"):
         child = result.get("generated", {})
         if child.get("exit") != 0 or child.get("stdout") != "42\n" or "package-lock.json" not in result["emit"]:
             return "local dependency not installed and run"
+    if name == "tarball":
+        outputs = result["emit"]
+        archive = outputs.get("sample-lib-1.2.3.tgz", {})
+        installed = outputs.get("node_modules/sample-lib/index.cjs")
+        lock = json.loads(outputs["package-lock.json"])["packages"]["node_modules/sample-lib"]
+        listing = result.get("listing", {})
+        if not archive.get("integrity") or lock.get("integrity") != archive["integrity"]:
+            return "local tarball integrity does not match the lockfile"
+        if installed != outputs["vendor/index.cjs"] or listing.get("exit") != 0:
+            return "local package was not extracted and listed"
+        if json.loads(listing["stdout"])["dependencies"]["sample-lib"]["version"] != "1.2.3":
+            return "installed package version mismatch"
 
 
 def normalized(name, result):
@@ -181,8 +206,10 @@ def normalized(name, result):
         item["archive"] = comparable(result["archive"])
         for key in ("tar_sha256", "tgz_sha256", "members"):
             item[key] = result.get(key)
-    if name in ("install", "ci"):
-        for view in (item, item.get("prepare", {})):
+    if "listing" in result:
+        item["listing"] = comparable(result["listing"])
+    if name in ("install", "ci", "tarball"):
+        for view in (item, item.get("prepare", {}), item.get("listing", {})):
             if "stdout" in view:
                 view["stdout"] = view["stdout"].replace(result["cwd"], "<cwd>")
     return item
@@ -198,7 +225,7 @@ def compare(name, reference, candidate):
         return candidate["status"], "npm process did not exit normally"
     if "phase" in candidate:
         return "FAIL", candidate["phase"]
-    for key in ("generated", "archive"):
+    for key in ("generated", "archive", "listing"):
         if key in candidate and candidate[key]["status"] != "EXIT":
             return candidate[key]["status"], key + " did not exit normally"
         if key in candidate and candidate[key]["exit"] != 0:
@@ -252,7 +279,7 @@ def main():
             parser.error("npm directory hash differs from the official source release")
         report["guard"] = setup_guard(root)
         for name in opts.cases or CASES:
-            files = contents(name in ("install", "ci", "missing"))
+            files = contents(name)
             reference, candidate = None, None
             if report["guard"]["status"] == "PASS":
                 reference = execute(root, opts, name, opts.node, files)

@@ -29,7 +29,10 @@ def main():
     if version != "v26.15.0":
         parser.error("expected v26.15.0 reference")
     results = [
-        compare_case("worker/" + path.stem, {path.name: path.read_text()}, node, runtime)
+        compare_case("worker/" + path.stem, {
+            path.name: path.read_text(),
+            **({"__flags__": ["--expose-gc"]} if path.stem == "gc" else {}),
+        }, node, runtime)
         for path in sorted((HERE / "cases").glob("*.[cm]js"))
     ]
     summary = Counter(item["status"] for item in results)

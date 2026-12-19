@@ -176,7 +176,13 @@ fn split_pairs(
 ///|
 fn map_domain(domain : String, unicode : Bool) -> String {
   let (prefix, host) = match domain.split_once("@") {
-    Some((localpart, rest)) => (localpart.to_owned() + "@", rest.to_owned())
+    Some((localpart, rest)) => {
+      let host = match rest.split_once("@") {
+        Some((first, _)) => first
+        None => rest
+      }
+      (localpart.to_owned() + "@", host.to_owned())
+    }
     None => ("", domain)
   }
   let host = host

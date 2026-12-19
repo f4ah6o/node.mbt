@@ -2,6 +2,7 @@
 """Run the same original package entry points on Node v26.15.0 and node-mbt."""
 
 import argparse
+import base64
 import hashlib
 import http.client
 import json
@@ -22,7 +23,9 @@ NODE = "v26.15.0"
 COMMIT = "d818f1a89471e73fe9d139b743784b7a9d24224c"
 SEMVER_TREE = "c81e85cf5638aa9c4eafc7b5f2afddfd26b65d44970b0ca5a237fb313410dbab"
 GROUPS = ("semver", "commander", "yaml", "tsc", "express", "ws", "hono", "prettier",
-          "acorn", "marked", "eslint", "webpack", "fastify", "babel", "socketio")
+          "acorn", "marked", "eslint", "webpack", "fastify", "babel", "socketio", "axios",
+          "terser", "postcss", "asar")
+BUILD_GROUPS = ("tsc", "webpack", "babel", "terser", "postcss", "asar")
 ENV = {"PATH": "", "LANG": "C.UTF-8", "TZ": "UTC", "NODE_DISABLE_COMPILE_CACHE": "1"}
 LISTEN = re.compile(rb"^LISTEN ([0-9]+)\n")
 TS_FLAGS = ("--pretty", "false", "--target", "ES2020", "--module", "nodenext",
@@ -41,6 +44,10 @@ class Case:
     emitted: str = ""
     server: str = ""
     verify: tuple = ()
+    client: tuple = ()
+    client_under_test: bool = False
+    stop_http: bool = False
+    steps: tuple = ()
 
 
 def cases(semver, modules):
@@ -100,17 +107,29 @@ def cases(semver, modules):
         else:
             yield Case(server, "deflate", ("ws-deflate.cjs",), files=("ws-deflate.cjs",))
         entry = server + ".cjs"
-        yield Case(server, "tcp", (entry,), files=(entry, *shared), server=server)
-    yield Case("ws", "client-tcp", ("ws.cjs",), files=("ws.cjs",), server="ws-client")
+        client = ("ws-client.mjs",) if server == "ws" else ()
+        yield Case(server, "tcp", (entry,), files=(entry, *shared, *client), server=server, client=client)
+    yield Case("ws", "client-tcp", ("ws.cjs",), files=("ws.cjs", "ws-flow.mjs"),
+               server="ws-client", client=("ws-flow.mjs",), client_under_test=True)
     for mode in ("reuse", "reset"):
         yield Case("ws", "client-deflate-" + mode, ("ws-deflate-server.cjs", mode),
-                   files=("ws-deflate-server.cjs", "ws-deflate-flow.mjs"), server="ws-" + mode)
+                   files=("ws-deflate-server.cjs", "ws-deflate-flow.mjs"), server="ws-" + mode,
+                   client=("ws-deflate-flow.mjs",), client_under_test=True)
+    for framework in ("express", "fastify"):
+        yield Case(framework, "body-errors", ("body-errors.cjs", framework),
+                   files=("body-errors.cjs", "duplex.cjs"))
 
     yield Case("hono", "fetch", ("hono-fetch.mjs",), files=("hono-fetch.mjs", "hono-app.mjs"))
     yield Case("hono", "wire", ("hono-wire.mjs",),
                files=("hono-wire.mjs", "hono-app.mjs", "wire.cjs", "duplex.cjs"))
     yield Case("hono", "tcp", ("hono-server.mjs",),
                files=("hono-server.mjs", "hono-app.mjs"), server="hono")
+    transfer = ("hono-transfer.mjs", "hono-transfer-client.mjs")
+    yield Case("hono", "transfer", ("hono-transfer-client.mjs",), files=transfer)
+    for role in ("server", "client"):
+        yield Case("hono", "transfer-" + role, ("hono-transfer-server.mjs",),
+                   files=(*transfer, "hono-transfer-server.mjs"), client=("hono-transfer-client.mjs",),
+                   server="hono-transfer", client_under_test=role == "client", stop_http=True)
 
     prettier = str(modules / "prettier/bin/prettier.cjs")
     flags = ("--no-config", "--no-editorconfig", "--parser")
@@ -193,7 +212,47 @@ def cases(semver, modules):
             channel = endpoint + "-" + transport
             client = "socket-denied.cjs" if transport == "denied" else "socket-client.cjs"
             yield Case("socketio", channel, ("socket-server.cjs",),
-                       files=("socket-server.cjs", client), server=channel)
+                       files=("socket-server.cjs", client), server=channel, client=(client, transport),
+                       client_under_test=endpoint == "client", stop_http=True)
+
+    for name, entry in (("interceptors", "axios-api.mjs"), ("data", "axios-data.cjs"),
+                        ("form", "axios-form.mjs"), ("form-data", "form-data.cjs")):
+        yield Case("axios", name, (entry,), files=(entry,))
+    for adapter in ("http", "fetch"):
+        yield Case("axios", adapter, ("hono-transfer-server.mjs",),
+                   files=("hono-transfer-server.mjs", "hono-transfer.mjs", "axios-live.mjs"),
+                   client=("axios-live.mjs", adapter), server="hono-transfer",
+                   client_under_test=True, stop_http=True)
+    terser = str(modules / "terser/bin/terser")
+    yield Case("terser", "version", (terser, "--version"))
+    yield Case("terser", "unknown", (terser, "--nonexistent"), 1)
+    yield Case("terser", "minify", (terser, "product.cjs", "--compress", "--mangle",
+               "--output", "out/min.cjs", "--source-map", "url='min.cjs.map'"),
+               files=("product.cjs",), emitted="out/min.cjs")
+    yield Case("terser", "syntax", ("terser-error.mjs",), files=("syntax.js", "terser-error.mjs"))
+    yield Case("terser", "syntax-cli", (terser, "syntax.js", "-c"), 1, files=("syntax.js",))
+    postcss = str(modules / "postcss-cli/index.js")
+    css_config = ("--config", ".")
+    yield Case("postcss", "stdin", (postcss, *css_config, "--no-map"),
+               files=("postcss.config.cjs",), stdin=".text { user-select: none }\n")
+    yield Case("postcss", "file", (postcss, "panel.css", *css_config, "--map", "--output", "out/panel.css"),
+               files=("panel.css", "postcss.config.cjs"))
+    yield Case("postcss", "invalid", (postcss, "invalid.css", *css_config, "--no-map"),
+               1, files=("invalid.css", "postcss.config.cjs"))
+    yield Case("postcss", "bundle", (webpack_cli, "--no-color", "--config", "webpack-css.config.cjs"),
+               files=("style-entry.cjs", "panel.css", "postcss.config.cjs", "webpack-css.config.cjs"),
+               emitted="out/style.cjs")
+    asar = str(modules / "@electron/asar/bin/asar.mjs")
+    yield Case("asar", "version", (asar, "--version"))
+    yield Case("asar", "missing", (asar, "pack", "desktop"), 1)
+    desktop = ("desktop/main.cjs", "desktop/package.json", "desktop/.marker.txt",
+               "desktop/assets/count.txt", "desktop/locales/ja.json")
+    archive = "out/app.asar"
+    for name, flags in (("archive", ()), ("unpacked", ("--exclude-hidden", "--unpack", "**/*.txt"))):
+        yield Case("asar", name, (asar, "pack", *flags, "desktop", archive), files=desktop,
+                   steps=((asar, "list", "--is-pack", archive),
+                          (asar, "extract-file", archive, "locales/ja.json"),
+                          (asar, "extract", archive, "out/unpacked")), emitted="out/unpacked/main.cjs")
 
 
 def fixture(name):
@@ -269,7 +328,7 @@ def http_exchange(port, timeout, stop_only=False):
     return results
 
 
-def run_server(cmd, cwd, timeout, name, client_runtime):
+def run_server(cmd, cwd, timeout, case, client_runtime):
     start = time.monotonic()
     prefix = b""
     effects = {}
@@ -292,22 +351,14 @@ def run_server(cmd, cwd, timeout, name, client_runtime):
         match = LISTEN.match(prefix)
         if match:
             port = int(match[1])
-            if name in ("express", "hono", "fastify"):
+            if not case.client:
                 effects["requests"] = http_exchange(port, timeout)
             else:
-                if name in ("ws", "ws-client"):
-                    entry = "ws-flow.mjs" if name == "ws-client" else "ws-client.mjs"
-                    client = [client_runtime, FIXTURES / entry, str(port)]
-                elif name.startswith("ws-"):
-                    client = [client_runtime, "ws-deflate-flow.mjs", str(port)]
-                elif name.endswith("-denied"):
-                    client = [client_runtime, "socket-denied.cjs", str(port)]
-                else:
-                    client = [client_runtime, "socket-client.cjs", str(port), name.split("-")[1]]
+                client = [client_runtime, case.client[0], str(port), *case.client[1:]]
                 effects["client"] = run(client, cwd, timeout)
                 if effects["client"]["exit"] != 0:
                     proc.terminate()
-                elif not name.startswith("ws"):
+                elif case.stop_http:
                     effects["requests"] = http_exchange(port, timeout, stop_only=True)
         out, err = proc.communicate(timeout=timeout)
     except (TimeoutError, subprocess.TimeoutExpired, OSError, http.client.HTTPException) as exc:
@@ -323,22 +374,40 @@ def run_server(cmd, cwd, timeout, name, client_runtime):
 
 
 def execute(case, runtime, opts):
-    timeout = opts.timeout * (5 if case.group in ("tsc", "webpack", "babel") else 1)
+    timeout = opts.timeout * (5 if case.group in BUILD_GROUPS else 1)
     with tempfile.TemporaryDirectory(prefix="node-mbt-app-") as root:
         cwd = Path(root)
         for filename in case.files:
+            (cwd / filename).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(fixture(filename), cwd / filename)
         if case.group != "semver":
             (cwd / "node_modules").symlink_to(opts.modules, target_is_directory=True)
+        if case.group in ("terser", "postcss", "asar"):
+            (cwd / "out").mkdir()
         command = [runtime, *case.args]
-        if case.server.startswith(("ws-", "client-")):
-            return run_server([opts.node, *case.args], cwd, timeout, case.server, runtime)
         if case.server:
-            return run_server(command, cwd, timeout, case.server, opts.node)
+            # Run one endpoint on the pinned Node executable in both trials.
+            if case.client_under_test:
+                return run_server([opts.node, *case.args], cwd, timeout, case, runtime)
+            return run_server(command, cwd, timeout, case, opts.node)
         result = run(command, cwd, timeout, case.stdin)
-        if case.group in ("tsc", "webpack", "babel"):
-            result["emit"] = {str(p.relative_to(cwd)): emitted_text(p)
-                              for p in sorted((cwd / "out").rglob("*")) if p.is_file()}
+        if case.steps:
+            result["steps"] = []
+            previous = result
+            for args in case.steps:
+                if previous["exit"] != 0:
+                    break
+                previous = run([runtime, *args], cwd, timeout)
+                result["steps"].append(previous)
+        if case.group in BUILD_GROUPS:
+            result["emit"] = {}
+            for p in sorted((cwd / "out").rglob("*")):
+                if p.is_file():
+                    result["emit"][str(p.relative_to(cwd))] = (
+                        {"base64": base64.b64encode(p.read_bytes()).decode("ascii")}
+                        if p.suffix == ".asar" else emitted_text(p))
+            if case.group == "asar" and (cwd / "ja.json").is_file():
+                result["emit"]["ja.json"] = emitted_text(cwd / "ja.json")
             if case.emitted in result["emit"]:
                 result["generated"] = run([runtime, case.emitted], cwd, timeout)
         if case.group == "marked" and case.name == "file":
@@ -355,13 +424,15 @@ def execute(case, runtime, opts):
         return result
 
 
-def reference_failure(case, r):
+def checked_reference(case, r):
     if r["status"] != "EXIT" or r["exit"] != case.exit_code:
         if case.server and re.search(r"listen (?:EPERM|EACCES)", r["stderr"]):
             return "reference cannot bind a dynamic loopback port"
         return "reference process did not reach its expected exit"
     if case.emitted and (r.get("generated", {}).get("exit") != 0):
         return "tool did not emit runnable JavaScript"
+    if case.steps and (len(r["steps"]) != len(case.steps) or any(step["exit"] != 0 for step in r["steps"])):
+        return "one or more follow-up commands did not run successfully"
     if case.verify:
         if r["emit"][case.emitted] == emitted_text(fixture(case.emitted)) or r["verify"]["exit"] != 0:
             return "source was not rewritten and rechecked"
@@ -400,7 +471,87 @@ def reference_failure(case, r):
     if case.group == "babel" and case.name == "compile":
         if "out/compiled.cjs.map" not in r["emit"] or r["generated"]["stdout"] != "42 6\n":
             return "Babel source map or compiled result is missing"
-    if case.name in ("memory", "wire", "gzip", "fetch", "inject"):
+    if case.group == "terser" and case.name == "minify":
+        if r["generated"]["stdout"] != "42\n" or "out/min.cjs.map" not in r["emit"]:
+            return "Terser source map or minified result is missing"
+    if case.group == "terser" and case.name == "syntax":
+        if json.loads(r["stdout"]) != ["SyntaxError", "Unexpected token: punc (;)", "syntax.js", 1, 15, 15]:
+            return "Terser did not identify the invalid token"
+    if case.group == "terser" and case.name == "syntax-cli":
+        if "Parse error at syntax.js:1,15" not in r["stderr"] or "at js_error" not in r["stderr"]:
+            return "Terser CLI did not report the syntax error with a stack trace"
+    if case.group == "postcss":
+        if case.name == "invalid":
+            if "invalid.css:1:1: Unclosed block" not in r["stderr"] or r["emit"]:
+                return "PostCSS did not report a missing closing brace"
+        else:
+            css = r["stdout"] if case.name == "stdin" else r["emit"].get(
+                "out/app.css" if case.name == "bundle" else "out/panel.css", "")
+            if "-webkit-user-select:" not in css or "-ms-user-select:" not in css:
+                return "Autoprefixer did not add the expected CSS prefixes"
+            if case.name == "file" and "out/panel.css.map" not in r["emit"]:
+                return "PostCSS did not generate a source map"
+            if case.name == "bundle" and r["generated"]["stdout"] != "panel__panel\n":
+                return "webpack did not preserve the CSS module name"
+    if case.group == "asar" and case.name == "missing":
+        if "missing required argument 'output'" not in r["stderr"] or r["emit"]:
+            return "asar did not report a missing output path"
+    if case.group == "asar" and case.steps:
+        files = r["emit"]
+        listing = r["steps"][0]["stdout"]
+        external = case.name == "unpacked"
+        if not files.get("out/app.asar") or r["generated"]["stdout"] != "集計 42\n":
+            return "asar did not create a runnable archive"
+        if files.get("ja.json") != emitted_text(fixture("desktop/locales/ja.json")):
+            return "single-file extraction did not preserve the requested JSON"
+        if ("unpack : /assets/count.txt" in listing) != external or ("/.marker.txt" in listing) == external:
+            return "asar did not honor --unpack or --exclude-hidden"
+        if ("out/app.asar.unpacked/assets/count.txt" in files) != external:
+            return "unexpected external asset placement"
+        expected = {name.removeprefix("desktop/"): emitted_text(fixture(name)) for name in case.files
+                    if not (external and name == "desktop/.marker.txt")}
+        actual = {name.removeprefix("out/unpacked/"): value for name, value in files.items()
+                  if name.startswith("out/unpacked/")}
+        if actual != expected:
+            return "asar did not extract the expected application tree"
+    if case.name == "body-errors":
+        codes = (["entity.parse.failed", "charset.unsupported", "entity.too.large"]
+                 if case.group == "express" else ["FST_ERR_CTP_INVALID_JSON_BODY",
+                 "FST_ERR_CTP_INVALID_MEDIA_TYPE", "FST_ERR_CTP_BODY_TOO_LARGE"])
+        rows = [json.loads(line) for line in r["stdout"].splitlines()]
+        if rows != [[400, codes[0]], [415, codes[1]], [413, codes[2]], [201, True]]:
+            return "unexpected body parser errors or failed recovery"
+    if case.group == "hono" and case.name.startswith("transfer"):
+        client = r.get("client", r)
+        rows = [json.loads(line) for line in client["stdout"].splitlines()]
+        expected = [[201, [["first", "日本語"], "file.bin", "application/octet-stream", [255, 0, 1, 2]]],
+                    [200, [196608, 1, 2, 3]], [200, "gzip", True]]
+        if client["exit"] != 0 or rows != expected:
+            return "multipart, streamed upload or gzip response did not round trip"
+    if case.group == "axios":
+        client = r.get("client", r)
+        lines = client["stdout"].splitlines()
+        if case.server:
+            rows = [json.loads(line) for line in lines]
+            expected = [[201, [["first", "日本語"], "file.bin", "application/octet-stream", [255, 0, 1, 2]]],
+                        [200, [196608, 1, 2, 3]], [200, True], [404, "ERR_BAD_REQUEST", True]]
+            if client["exit"] != 0 or rows != expected:
+                return "Axios did not complete the upload, redirect, decompression or HTTP error"
+        elif case.name == "interceptors":
+            if len(lines) != 2 or "ERR_CANCELED" not in lines[-1] or json.loads(lines[0])[-1][1] != 201:
+                return "interceptor chain or cancellation incomplete"
+        elif case.name == "data":
+            if len(lines) != 3 or json.loads(lines[0]) != [200, True, {"text": "日本語"}] or (
+                    json.loads(lines[1]) != [255, 0, 1, 2] or "ERR_BAD_RESPONSE" not in lines[2]):
+                return "data URL conversion or byte limit check incomplete"
+        elif case.name == "form":
+            if len(lines) != 2 or json.loads(lines[1]) != ["POST", "multipart/form-data", True, True]:
+                return "postForm did not select multipart form encoding"
+        elif case.name == "form-data":
+            if len(lines) != 2 or json.loads(lines[0])[1:] != [True, 324, 324]:
+                return "form-data byte length mismatch"
+    if case.group in ("express", "hono", "fastify", "ws") and case.name in (
+            "memory", "wire", "gzip", "fetch", "inject"):
         messages = r["stdout"].splitlines()
         if len(messages) != 3:
             return "incomplete in-memory exchange"
@@ -452,9 +603,16 @@ def reference_failure(case, r):
         payload = json.dumps(expected, ensure_ascii=False, separators=(",", ":")) + "\n"
         if client.get("exit") != 0 or client.get("stdout") != payload:
             return "Socket.IO transport, binary delivery or acknowledgement incomplete"
-        if [(row["status"], row["body"]) for row in r.get("requests", [])] != [(200, "closing")]:
-            return "Socket.IO shutdown failed"
+    if case.stop_http and [(row["status"], row["body"]) for row in r.get("requests", [])] != [(200, "closing")]:
+        return "server shutdown request failed"
     return None
+
+
+def reference_failure(case, result):
+    try:
+        return checked_reference(case, result)
+    except (json.JSONDecodeError, IndexError, KeyError, TypeError) as exc:
+        return "unexpected reference output: " + str(exc)
 
 
 def comparable(r):
@@ -463,6 +621,8 @@ def comparable(r):
     for name in ("generated", "client", "verify"):
         if name in r:
             view[name] = comparable(r[name])
+    if "steps" in r:
+        view["steps"] = [comparable(step) for step in r["steps"]]
     return view
 
 
@@ -472,6 +632,9 @@ def compare(case, reference, candidate):
         return "NOT_RUN", problem
     if candidate is None:
         return "NOT_RUN", "reference only"
+    for step in candidate.get("steps", []):
+        if step["status"] != "EXIT" or step["exit"] != 0:
+            return step["status"] if step["status"] != "EXIT" else "FAIL", "follow-up command failed"
     for field in ("client", "generated", "verify"):
         if field in candidate:
             if candidate[field]["status"] != "EXIT":
@@ -485,7 +648,7 @@ def compare(case, reference, candidate):
         # Preserve the raw transcripts. Only ephemeral ports vary in the protocol.
         for view in (expected, actual):
             view["stdout"] = re.sub(r"^LISTEN [0-9]+\n", "LISTEN <port>\n", view["stdout"])
-    if case.group == "webpack" and case.name == "missing":
+    if (case.group, case.name) in (("webpack", "missing"), ("postcss", "invalid")):
         for view, source in ((expected, reference), (actual, candidate)):
             for field in ("stdout", "stderr"):
                 view[field] = view[field].replace(source["cwd"], "<cwd>")
@@ -535,6 +698,10 @@ def main():
         "semver": (), "tsc": ("typescript",), "hono": ("hono", "@hono/node-server"),
         "webpack": ("webpack", "webpack-cli"), "babel": ("@babel/cli", "@babel/core", "@babel/preset-env"),
         "socketio": ("socket.io", "socket.io-client"),
+        "axios": ("axios", "form-data", "hono", "@hono/node-server"),
+        "postcss": ("postcss", "postcss-cli", "autoprefixer", "webpack", "webpack-cli",
+                    "css-loader", "postcss-loader", "mini-css-extract-plugin"),
+        "asar": ("@electron/asar",),
     }
     selected = {package for group in groups for package in dependencies.get(group, (group,))}
     packages = {}
@@ -554,7 +721,7 @@ def main():
               "runtime_sha256": sha256(opts.runtime) if opts.runtime.is_file() else None,
               "packages": packages, "package_lock_sha256": sha256(HERE / "package-lock.json"),
               "semver_tree_sha256": SEMVER_TREE, "env": {**ENV, "TMPDIR": "<cwd>"},
-              "normalization": "Compare exit, stdout, stderr and effects. Substitute server LISTEN port (OS assigned) and webpack/missing diagnostic cwd (fresh temporary directory). HTTP comparison omits Date.",
+              "normalization": "Compare exit, stdout, stderr and effects. Substitute server LISTEN port (OS assigned) and webpack/missing and postcss/invalid diagnostic cwd (fresh temporary directory). HTTP comparison omits Date.",
               "tests": []}
     for case in cases(semver, opts.modules):
         if case.group not in groups:
@@ -567,9 +734,6 @@ def main():
                  "reference_status": "FAIL" if problem else "PASS", "reference_reason": problem,
                  "input": {"stdin": case.stdin, "files": {n: emitted_text(fixture(n)) for n in case.files}},
                  "reference": reference, "candidate": candidate}
-        if case.server in ("ws", "ws-client"):
-            filename = "ws-flow.mjs" if case.server == "ws-client" else "ws-client.mjs"
-            entry["input"]["files"][filename] = emitted_text(fixture(filename))
         report["tests"].append(entry)
         print(f"{status:11} {entry['name']} {reason}".rstrip(), flush=True)
     report["summary"] = dict(Counter(c["status"] for c in report["tests"]))

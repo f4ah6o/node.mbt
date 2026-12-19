@@ -1,6 +1,7 @@
 /* Explicit child_process requests only. The synchronous variant has a
  * private loop so it cannot accidentally re-enter application callbacks. */
 #include "host.h"
+#include "net.h"
 #include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
@@ -35,6 +36,7 @@ struct Child {
 typedef struct {
     uv_write_t request;
     uv_buf_t buffer;
+    uv_stream_t *transfer;
     JSValue cb;
     char data[];
 } Write;
@@ -154,6 +156,24 @@ static void read_chunk(uv_stream_t *handle, ssize_t count, const uv_buf_t *buf) 
         if (c->streams[1].size + c->streams[2].size > c->limit)
             interrupt(c, UV_ENOBUFS);
     } else if (count > 0) {
+        if (s->index == IPC) {
+            while (uv_pipe_pending_count(&s->pipe) > 0) {
+                if (uv_pipe_pending_type(&s->pipe) != UV_TCP) {
+                    notify(c, "error", IPC, nm_error(c->ctx, UV_ENOTSUP, "recvmsg", NULL));
+                    end_channel(s);
+                    free(buf->base);
+                    return;
+                }
+                JSValue info = nm_net_adopt(c->ctx, &s->pipe);
+                if (JS_IsException(info)) {
+                    notify(c, "error", IPC, JS_GetException(c->ctx));
+                    end_channel(s);
+                    free(buf->base);
+                    return;
+                }
+                notify(c, "handle", IPC, info);
+            }
+        }
         notify(c, "data", s->index, JS_NewArrayBufferCopy(c->ctx, (uint8_t *)buf->base, count));
     }
     free(buf->base);
@@ -161,6 +181,7 @@ static void read_chunk(uv_stream_t *handle, ssize_t count, const uv_buf_t *buf) 
 
 static void write_done(uv_write_t *req, int status) {
     Write *write = (Write *)req;
+    if (write->transfer) nm_net_sent(write->transfer);
     Channel *s = req->handle->data;
     Child *c = s->child;
     if (c->synchronous) {
@@ -175,7 +196,7 @@ static void write_done(uv_write_t *req, int status) {
     free(write);
 }
 
-static int send_bytes(Channel *s, JSValueConst bytes, JSValueConst cb) {
+static int send_bytes(Channel *s, JSValueConst bytes, JSValueConst cb, uv_stream_t *transfer) {
     JSContext *ctx = s->child->ctx;
     size_t size;
     uint8_t *data = JS_GetArrayBuffer(ctx, &size, bytes);
@@ -185,8 +206,10 @@ static int send_bytes(Channel *s, JSValueConst bytes, JSValueConst cb) {
     if (!write) return UV_ENOMEM;
     if (size) memcpy(write->data, data, size);
     write->cb = JS_DupValue(ctx, cb);
+    write->transfer = transfer;
     write->buffer = uv_buf_init(write->data, size);
-    int rc = uv_write(&write->request, (uv_stream_t *)&s->pipe, &write->buffer, 1, write_done);
+    int rc = uv_write2(&write->request, (uv_stream_t *)&s->pipe, &write->buffer, 1,
+                       transfer, write_done);
     if (rc < 0) {
         JS_FreeValue(ctx, write->cb);
         free(write);
@@ -302,7 +325,7 @@ static JSValue child_start(JSContext *ctx, JSValueConst self, int argc, JSValueC
             Channel *s = &c->streams[i];
             s->child = c;
             s->index = i;
-            rc = uv_pipe_init(loop, &s->pipe, 0);
+            rc = uv_pipe_init(loop, &s->pipe, i == IPC);
             if (rc < 0) goto done;
             s->pipe.data = s;
             s->open = 1;
@@ -346,7 +369,7 @@ static JSValue child_start(JSContext *ctx, JSValueConst self, int argc, JSValueC
         if (c->streams[0].open) {
             if (JS_IsNull(argv[7])) end_channel(&c->streams[0]);
             else {
-                rc = send_bytes(&c->streams[0], argv[7], JS_UNDEFINED);
+                rc = send_bytes(&c->streams[0], argv[7], JS_UNDEFINED, NULL);
                 if (rc < 0) interrupt(c, rc);
             }
         }
@@ -394,9 +417,17 @@ static JSValue child_control(JSContext *ctx, JSValueConst self, int argc, JSValu
             if (JS_ToBool(ctx, argv[3])) rc = uv_read_start((uv_stream_t *)&s->pipe, allocate_read, read_chunk);
             else rc = uv_read_stop((uv_stream_t *)&s->pipe);
             if (rc == UV_EALREADY) rc = 0;
-        } else if (op == 4 && (!n || n == IPC) && argc >= 5)
-            rc = send_bytes(s, argv[3], argv[4]);
-        else if (op == 5 && argc >= 4) {
+        } else if (op == 4 && (!n || n == IPC) && argc >= 5) {
+            uv_stream_t *transfer = NULL;
+            if (n == IPC && argc >= 6 && !JS_IsUndefined(argv[5])) {
+                uint32_t tcp_id;
+                if (JS_ToUint32(ctx, &tcp_id, argv[5]) < 0) return JS_EXCEPTION;
+                transfer = nm_net_transfer(ctx, tcp_id);
+                if (!transfer) return JS_Throw(ctx, nm_error(ctx, UV_EBADF, "sendmsg", NULL));
+            }
+            rc = send_bytes(s, argv[3], argv[4], transfer);
+            if (rc < 0 && transfer) nm_net_sent(transfer);
+        } else if (op == 5 && argc >= 4) {
             if (JS_ToBool(ctx, argv[3])) uv_ref((uv_handle_t *)&s->pipe);
             else uv_unref((uv_handle_t *)&s->pipe);
         } else return JS_FALSE;
@@ -420,7 +451,7 @@ static JSValue adopt_ipc(JSContext *ctx, JSValueConst self, int argc, JSValueCon
     Channel *s = &c->streams[IPC];
     s->child = c;
     s->index = IPC;
-    int rc = uv_pipe_init(nm_loop(ctx), &s->pipe, 0);
+    int rc = uv_pipe_init(nm_loop(ctx), &s->pipe, 1);
     if (rc < 0) {
         release(c);
         return JS_Throw(ctx, nm_error(ctx, rc, "pipe", NULL));

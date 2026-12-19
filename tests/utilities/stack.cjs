@@ -90,3 +90,45 @@ for (const method of ['read', 'write']) {
   try { Private.prototype[method].call({}); }
   catch (error) { print(error.name, error.message); }
 }
+
+// Capture the source position itself, not just the presence of a frame.
+// Derived Error constructors should not move the caller down the stack.
+class Failure extends Error {
+  constructor(message) { super(message); }
+}
+class DerivedFailure extends Failure {}
+function origin() { return new DerivedFailure('test'); }
+function locations() {
+  const previous = Error.prepareStackTrace;
+  const previousLimit = Error.stackTraceLimit;
+  try {
+    Error.stackTraceLimit = 2;
+    Error.prepareStackTrace = (_, sites) => sites.map(site => [
+      site.getFunctionName(), site.getLineNumber(), site.getColumnNumber(), site.isConstructor()
+    ]);
+    const obj = { origin };
+    print(origin().stack);
+    print(obj.origin().stack);
+    print(obj['origin']().stack);
+    print(obj?.origin().stack);
+    print(obj.origin?.().stack);
+    print((origin)().stack);
+    print(Reflect.construct(Error, [], DerivedFailure).stack);
+  } finally {
+    Error.prepareStackTrace = previous;
+    Error.stackTraceLimit = previousLimit;
+  }
+}
+locations();
+
+for (const value of [null, undefined]) {
+  for (const access of [
+    () => value.field, () => { value.field = 1; },
+    () => value[2], () => value['an arbitrary name']
+  ]) {
+    try { access(); } catch (error) { print(error.name, error.message); }
+  }
+  let coerced = false;
+  const key = { toString() { coerced = true; return 'field'; } };
+  try { value[key]; } catch (error) { print(error.name, coerced); }
+}

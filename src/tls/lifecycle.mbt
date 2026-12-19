@@ -16,6 +16,9 @@ priv struct Session {
   mut phase : Phase
   mut sent_close : Bool
   mut peer_closed : Bool
+  mut written : Double
+  mut received : Double
+  mut read_paused : Bool
 }
 
 ///|
@@ -26,7 +29,33 @@ fn create(server : Bool, request_cert : Bool) -> Session {
     phase: Idle,
     sent_close: false,
     peer_closed: false,
+    written: 0.0,
+    received: 0.0,
+    read_paused: false,
   }
+}
+
+///|
+/// Count application bytes once, before splitting a write into TLS records
+/// or after authenticating a read. Keep totals available after close.
+fn application_bytes(s : Session, writing : Bool, amount : Int32) -> Double {
+  if amount > 0 && !(s.phase is Destroyed) {
+    if writing && !s.sent_close {
+      s.written += amount.to_double()
+    } else if !writing && s.phase is Established && !s.peer_closed {
+      s.received += amount.to_double()
+    }
+  }
+  if writing {
+    s.written
+  } else {
+    s.received
+  }
+}
+
+///|
+fn fragment_size(size : Int32) -> Bool {
+  size >= 512 && size <= 16384
 }
 
 ///|
@@ -54,6 +83,11 @@ fn advance(s : Session, event : String) -> Bool {
     (Established, "secure") => return true
     (Established, "send") if !s.sent_close => return true
     (Established, "receive") if !s.peer_closed => return true
+    (Idle | Handshaking | Selecting | Established, "pause") if !s.peer_closed =>
+      s.read_paused = true
+    (Idle | Handshaking | Selecting | Established, "resume") if s.read_paused =>
+      s.read_paused = false
+    (_, "paused") => return s.read_paused
     (Established, "finish") if !s.sent_close => s.sent_close = true
     (Established, "peerClose") if !s.peer_closed => s.peer_closed = true
     (Established, "ended") => return s.peer_closed
@@ -120,14 +154,17 @@ extern "js" fn expose(
   protocols : (Bytes) -> Bool,
   matches : (String, String) -> Bool,
   identity : (String) -> String,
+  account : (Session, Bool, Int32) -> Double,
+  fragment : (Int32) -> Bool,
 ) -> Unit =
-  #| (session, step, ready, version, protocols, matches, identity) => {
-  #|   globalThis.__nodeMbt.tls = { session, step, ready, version, protocols, matches, identity }
+  #| (session, step, ready, version, protocols, matches, identity, account, fragment) => {
+  #|   globalThis.__nodeMbt.tls = { session, step, ready, version, protocols, matches, identity, account, fragment }
   #| }
 
 ///|
 pub fn install() -> Unit {
   expose(
     create, advance, negotiate, version, valid_protocols, match_context, peer_name,
+    application_bytes, fragment_size,
   )
 }

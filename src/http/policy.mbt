@@ -43,6 +43,29 @@ fn body_by_default(verb : String) -> Bool {
 }
 
 ///|
+/// An idle keep-alive connection has no active request. Until a request's
+/// headers arrive, both the header budget and the total request budget apply.
+fn request_expired(
+  elapsed : Double,
+  got_headers : Bool,
+  headers_timeout : Double,
+  request_timeout : Double,
+) -> Bool {
+  (headers_timeout > 0 && !got_headers && elapsed >= headers_timeout) ||
+  (request_timeout > 0 && elapsed >= request_timeout)
+}
+
+///|
+fn valid_target(target : String) -> Bool {
+  for c in target {
+    if c < '!' || c > '\u00ff' {
+      return false
+    }
+  }
+  true
+}
+
+///|
 /// A queued request already owns the next turn on a compatible connection.
 /// The keepAlive option only decides whether an unused socket may stay idle.
 fn release_action(
@@ -146,9 +169,11 @@ extern "js" fn install_policy(
     Double,
   ) -> String,
   idle_timeout : (Int32, String, Int32) -> Int32,
+  expired : (Double, Bool, Double, Double) -> Bool,
+  valid_target : (String) -> Bool,
 ) -> Unit =
-  #| (dispatch, bodyDefault, connection, fetchValue, mask, releaseAction, idleTimeout) => {
+  #| (dispatch, bodyDefault, connection, fetchValue, mask, releaseAction, idleTimeout, expired, validTarget) => {
   #|   Object.assign(globalThis.__nodeMbt.httpCodec, {
-  #|     dispatch, bodyDefault, connection, fetchValue, mask, releaseAction, idleTimeout
+  #|     dispatch, bodyDefault, connection, fetchValue, mask, releaseAction, idleTimeout, expired, validTarget
   #|   });
   #| }

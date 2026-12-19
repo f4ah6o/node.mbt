@@ -62,9 +62,22 @@ def main():
         else:
             with tempfile.TemporaryDirectory(prefix="node-mbt-worker-official-") as cwd:
                 flags = MANIFEST.get("flags", {}).get("parallel/" + name, [])
-                args = [*flags, path]
-                left = run(node, args, cwd, timeout=15)
-                right = run(runtime, args, cwd, timeout=15)
+                # Node tests can derive relative paths from process.cwd().
+                # Put the verified sources below a fresh working directory
+                # for each executable, preserving their original layout.
+                work = Path(cwd) / "run"
+                def exercise(binary):
+                    for rel in [*helpers, "parallel/" + name]:
+                        dest = work / "test" / rel
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(directory.parent / rel, dest)
+                        if hashlib.sha256(dest.read_bytes()).hexdigest() != MANIFEST["files"][rel]:
+                            raise ValueError("test source changed while copying: " + rel)
+                    args = [*flags, work / "test" / "parallel" / name]
+                    return run(binary, args, str(work), timeout=15)
+                left = exercise(node)
+                shutil.rmtree(work)
+                right = exercise(runtime)
             row = dict(name=path.name, sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
                        status=classify(normalize(left), normalize(right)), reference=left, runtime=right)
         print(row["status"], path.name, flush=True)

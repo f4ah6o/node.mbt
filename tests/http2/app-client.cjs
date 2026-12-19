@@ -2,8 +2,9 @@
 
 const { connect } = require('node:http2');
 
-async function run(authority, options) {
+async function run(authority, options, observe) {
   const session = connect(authority, options);
+  observe?.(session);
   const watchdog = setTimeout(() => { throw new Error('HTTP/2 application stalled'); }, 5000);
   const closed = new Promise((resolve, reject) => {
     session.once('close', resolve);

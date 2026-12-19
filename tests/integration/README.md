@@ -28,8 +28,11 @@ python3 tests/path/run.py --node "$NODE26" --library "$work/path.cjs" --output "
 
 `path.win32` は Linux で実行した文字列処理の比較であり、Windows 実機での
 ファイルアクセスは未検証。`matchesGlob` の括弧のネストには深さ 32、
-ブレースの展開には 4096 パターンの上限を設けている。
-文字クラスの名前付き分類は ASCII を対象とする。
+ブレース展開と globstar の親ディレクトリ分岐にはそれぞれ 4096 の上限を設けた。
+名前付き文字クラスには JS エンジンの Unicode 分類を使う。
+比較対象には Node.js 同梱の [minimatch 10.2.6](https://github.com/nodejs/node/tree/d818f1a89471e73fe9d139b743784b7a9d24224c/deps/minimatch)
+（[Blue Oak Model License 1.0.0](https://github.com/nodejs/node/blob/d818f1a89471e73fe9d139b743784b7a9d24224c/deps/minimatch/LICENSE.md)）
+の挙動も含めた。パターン照合の実装は `src/path/glob.mbt` にある。
 
 ## nodecute と emoon
 
@@ -56,16 +59,18 @@ DSH の実アプリを使わない場合は `fetch.py` の `--dsh` を省略で�
 | `prepare` | nodecute の実 CLI で `cute-emoon` と `replace = ["path"]` 付きプロファイルを作り、同じ機能設定を照合する。生成 JS の比較も実行する |
 | `configure` | 置換なしを `baseline/`、置換ありを `replacement/` に新規展開する。既存ディレクトリを上書きしない |
 | `compile` | それぞれのツリーで `make -j5 V=0` を実行する。ジョブ数は `--jobs` で変えられる |
+| `js2c` | 生成した C++ 内の path ソースを復元し、変更対象外の組み込みコードと設定のハッシュを保存する |
 | `stage` | emoon のマニフェストを作り、thin archive を通常の静的ライブラリに展開する |
 | `embed` | 実際の libnode で C++ のスモークプログラムと emoon 本体をリンクする |
 | `test` | 3 本の実行ファイルの組み込みソース、呼び出し、公式テスト、IPC、emoon の実エントリーポイントを確認する |
 | `loader` | 依存のない CJS と ESM、最小の `app.exit` と例外で、エントリー実行前の失敗を切り分ける |
+| `contexts` | ネイティブ IPC テストのビルド、Preload と Renderer の structuredClone 試験を実施する |
 
 途中から片側のテストを再実行する場合の例を示す。
 
 ```sh
 python3 tests/integration/nodecute.py --work "$work" --node "$NODE26" \
-  --variant replacement --step test --step loader --output "$work/retest"
+  --variant replacement --step test --step loader --step contexts --output "$work/retest"
 python3 tests/integration/loopback.py --work "$work" --node "$NODE26" \
   --out "$work/local" --headless
 ```
@@ -93,16 +98,38 @@ python3 tests/integration/loopback.py --work "$work" --node "$NODE26" \
   `importModuleDynamicallyForEmbedder` は組み込みモジュールのみを扱うため、
   この経路はファイルの実行前に `ERR_UNKNOWN_BUILTIN_MODULE` で止まる。
   終了コードが同じ 1 でも、マーカーがなければ `app.exit(7)` や例外の成功と数えない。
+  `app-bundled` は引数なしの組み込みアプリをウィンドウ無効で起動し、
+  `normal_entry.mjs` の後半が要求するログを調べる補助試験。対話起動は未実行。
 - VM 試験は、同じ emoon の既存テストをまず公式 Node.js で実行する。
   比較時点の `main_loader_ipc` と `main_loader_authority` では組み込み
   ローダーが electron ファクトリの `node:child_process` を拒否する。
   `preload_document` と `web_request` は期待するソース文字列が見つからない。
   対照で失敗した試験も両ビルドで実行し、結果に残す。
+- 上流の `test_hosted_node_ipc.sh` は v24.22.3 専用。v26.15.0 のヘッダーで
+  同じ `window_callback.cpp` を個別にビルドすると `Context::GetIsolate` と
+  `WindowCalls::snapshot` の呼び出しで失敗し、`main_reply.mjs` は未実行となる。
+  `structured_clone.mjs` は v24 固定の配置を参照するためスキップされる。
+  `clone-native` はこのファイルの C++ 部分をそのまま v26 でコンパイルし、
+  実際の静的ライブラリで走らせた結果。上流テストの合否とは別に記録する。
 - 上流の `verify_nodecute_libnode.mjs` は 127.0.0.1 の動的ポート、Worker、
   サブプロセス、IPC を使う。IPC の Gate 2 は模擬ホストとのプロトコル試験。
   `loopback.py --headless` では上流の `run_suite.mjs`、`main_exit.mjs`、
   `node_mode_reentry.mjs` も実行する。ソケット作成や子プロセスの制限で
   `EPERM` となる場合は、ループバックと子プロセスを許可した端末で実行する。
+
+## V8 版の実パッケージ比較
+
+上の `embed` 完了後に、[独立版と同じテスト](../apps/README.md)から
+semver、Commander、YAML、TypeScript、Prettier、Acorn、Marked、ESLint、
+webpack、Babel、Terser、PostCSS、Electron ASAR を実行する。任意の追加ステップで、
+各構成の CLI、C++ スモーク、emoon 本体の計 6 本を V8 として測る。
+後者 2 本は `ELECTRON_RUN_AS_NODE=1` を使う。
+用意済みの依存があれば `npm ci` は省略し、`--modules DIR` で指定できる。
+
+```sh
+(cd tests/apps && npm ci --ignore-scripts --no-audit --no-fund)
+python3 tests/integration/nodecute.py --work "$work" --node "$NODE26" --step apps
+```
 
 ## 無改造の DSH CLI と Desktop ホスト
 
@@ -141,11 +168,39 @@ Desktop ホストの試験は対照、nodecute、emoon で
 認証前の `starting` から `shutdown-complete` と正常終了までの IPC を調べる。
 実行中のユーザーサービス、ログイン、モデル呼び出し、デスクトップには接続しない。
 
+さらにポートの待ち受けが可能な環境では、同じ実プロセスの `ready` までを検証する。
+
+```sh
+python3 tests/integration/loopback.py --work "$work" --node "$NODE26" \
+  --out "$work/local" --dsh-ready-only
+```
+
+一時プロファイルには DSH 自身の WebServer と Connection だけを登録する。
+子プロセスとの IPC にだけ一時的な値を渡し、`ready` で返る URL が
+`127.0.0.1` かつ動的ポートであることを確認する。画面とルートを追加しないため、
+未登録パスの応答は空の 404 を期待する。最後に `shutdown-complete` と終了コードを確認する。
+`--headless --dsh-ready` で従来のループバック試験と併せて実行できる。
+DSH のビルドと `embed` の両方が必要で、検証するアプリの主要な JS は SHA-256 で固定した。
+
+独立 CLI のみを対照と比べる場合は次を実行する。`prepare` と DSH のビルド後に使え、
+V8 の再ビルドは不要。最初に実際の Node 親プロセスから `stdio: 'ipc'` で子を起動し、
+子の `process.send` が届くことを確かめる。次に Desktop ホストの起動中の終了と
+`ready` までを試す。これらの結果は V8 版と分けて保存する。
+
+```sh
+python3 tests/integration/loopback.py --work "$work" --node "$NODE26" \
+  --out "$work/standalone-ipc" --standalone-only dist/node-mbt --dsh-ready
+```
+
 コマンドごとの引数、終了コード、標準出力、標準エラーは
 `--output`（省略時は `$work/results`）に保存する。障害を含む検証は
 終了コード 1 を返す。比較先の初期化で失敗した場合も元の試験結果を保持する。
 両構成の結果をまとめるときは、以下のように出力先を指定する。
 別途実施したループバックの結果は元の実行結果と併記する。
+`comparison.changes` は個別判定、テスト入力、対象外の組み込みコード、
+設定の SHA-256 の相違を列挙する。両側で同じ障害があれば相違には含まれない。
+`unchanged_status_fields` にはコマンドと個別ケースの判定が両方入るので、
+試験の件数は各プログラムの内訳を参照する。
 
 ```sh
 python3 tests/integration/status.py --results "$work/results" \

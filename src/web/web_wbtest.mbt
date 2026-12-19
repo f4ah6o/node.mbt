@@ -243,3 +243,66 @@ test "permessage-deflate options and fragmentation" {
   assert_eq(events, [(9, b"!", false), (1, b"abcd", true), (2, b"", false)])
   assert_eq(reader.feed(b"\xc9\x00", (_, _, _) => ()), 1002)
 }
+
+///|
+test "response decoders require a completely supported encoding chain" {
+  let chain = []
+  assert_true(
+    content_decoders("X-Gzip, br, deflate", value => chain.push(value)),
+  )
+  assert_eq(chain, ["deflate", "createBrotliDecompress", "createGunzip"])
+  chain.clear()
+  assert_true(content_decoders("custom, gzip", value => chain.push(value)))
+  assert_true(chain.is_empty())
+  assert_false(
+    content_decoders("gzip,br,gzip,gzip,gzip,br", value => chain.push(value)),
+  )
+  assert_true(chain.is_empty())
+}
+
+///|
+test "resolution and upper-equivalent bounds track high dynamic range" {
+  let counts = Distribution::new(1L, 9007199254740991L, 3, 0.0, 0L)
+  assert_eq(counts.slots, 45056)
+  for value in [0L, 1L, 2048L, 2049L, 4096L] {
+    counts.record(value, 0L)
+  }
+  assert_eq(counts.total, 5L)
+  assert_eq(counts.read("min"), 0L)
+  assert_eq(counts.read("max"), 4099L)
+  assert_eq(counts.percentile(50.0), 2049L)
+  assert_eq(counts.lookup(2049L, false), 2.0)
+  assert_eq(counts.lookup(2049L, true), 0.8)
+  assert_eq(counts.metric("mean"), 1639.4)
+  let ranks : Array[Int64] = []
+  counts.percentiles((_, v) => ranks.push(v))
+  assert_eq(ranks, [0L, 2048L, 2048L, 4096L, 4096L])
+}
+
+///|
+test "coordinated omission counts equivalent intervals without storing each one" {
+  let counts = Distribution::new(1L, 1000000000L, 3, 0.5, 10L)
+  counts.record(1000000000L, 1L)
+  assert_eq(counts.total, 1000000000L)
+  assert_eq(counts.read("min"), 1L)
+  assert_eq(counts.lookup(12345L, false), 8.0)
+  assert_eq(counts.average, 1000000000.0)
+  counts.record(1000000001L, 0L)
+  assert_eq(counts.read("exceeds"), 1L)
+  assert_eq(counts.total, 1000000000L)
+  assert_false(counts.restore(-1, 1L))
+  assert_false(counts.restore(1, 9223372036854775807L))
+}
+
+///|
+test "monitor default layout, max 64-bit and zero-valued observations" {
+  let counts = Distribution::new(1000L, 9223372036854775807L, 3, 0.0, 0L)
+  assert_eq(counts.slots, 46080)
+  assert_eq(counts.read("min"), 9223372036854775807L)
+  counts.record(0L, 0L)
+  counts.record(1L, 0L)
+  assert_eq(counts.lookup(0L, false), 2.0)
+  counts.record(9223372036854775807L, 0L)
+  assert_eq(counts.read("max"), 9223372036854775807L)
+  assert_eq(counts.percentile(100.0), 9223372036854775807L)
+}

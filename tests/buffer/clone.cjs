@@ -38,3 +38,12 @@ for (const test of [
   try { test(); console.log('no error'); }
   catch (e) { console.log(JSON.stringify([e.name, e.code, kept.byteLength])); }
 }
+
+const expandable = new ArrayBuffer(12, { maxByteLength: 32 });
+const tracked = new Uint16Array(expandable, 2);
+const frozen = new Uint16Array(expandable, 2, 5);
+const trackingData = new DataView(expandable, 3);
+const variable = structuredClone({ expandable, tracked, frozen, trackingData });
+variable.expandable.resize(24);
+console.log(JSON.stringify([variable.expandable.resizable, variable.tracked.length,
+  variable.frozen.length, variable.trackingData.byteLength, tracked.length]));

@@ -17,15 +17,43 @@ if test -z "$node26"; then
   exit 2
 fi
 status=0
-if test "${1:-}" = --emoon; then
+if test "${1:-}" = --process; then
+  python3 tests/compare.py --node "$node26" --out "$results/process.json" child ipc signals cluster resources
+  exit $?
+fi
+if test "${1:-}" = --interop; then
+  python3 tests/loader/interop.py --node "$node26" --out "$results/interop.json"
+  exit $?
+fi
+if test "${1:-}" = --tls-framework-client; then
+  python3 tests/tls/apps.py --node "$node26" --runtime dist/node-mbt \
+    --out "$results/tls-apps.json" --mode client --app framework --repeat 5
+  exit $?
+fi
+if test "${1:-}" = --dsh-standalone; then
+  python3 tests/integration/loopback.py --work "${EMOON_WORK:-../phase-artifacts/work/path}" \
+    --node "$node26" --out "$results/dsh" --standalone-only dist/node-mbt --dsh-ready
+  exit $?
+fi
+if test "${1:-}" = --emoon || test "${1:-}" = --emoon-ready; then
   emoon_variant=()
   if test -n "${2:-}"; then emoon_variant=(--variant "$2"); fi
+  modes=(--headless --dsh-ready)
+  if test "$1" = --emoon-ready; then modes=(--dsh-ready-only); fi
   python3 tests/integration/loopback.py --work "${EMOON_WORK:-../phase-artifacts/work/path}" \
-    --node "$node26" --out "$results/emoon" --headless "${emoon_variant[@]}"
+    --node "$node26" --out "$results/emoon" "${modes[@]}" "${emoon_variant[@]}"
   exit $?
 fi
 if test "${1:-}" = --upstream; then
-  python3 tests/upstream/run.py --node "$node26" --out "$results/upstream.json"
+  shift
+  options=()
+  while test "$#" -gt 0; do
+    case "$1" in
+      --group|--case) options+=("$1" "$2"); shift 2;;
+      *) echo 'Expected --group or --case.' >&2; exit 2;;
+    esac
+  done
+  python3 tests/upstream/run.py --node "$node26" --out "$results/upstream.json" "${options[@]}"
   exit $?
 fi
 if test "${1:-}" = --apps; then
@@ -49,6 +77,8 @@ fi
 python3 tests/engine.py --out "$results/engine.json" || status=1
 python3 tests/compare.py --node "$node26" --out "$results/compare.json" || status=1
 python3 tests/cli/run.py --node "$node26" --out "$results/cli.json" || status=1
+python3 tests/cli/interactive.py --node "$node26" --out "$results/interactive.json" || status=1
+python3 tests/loader/interop.py --node "$node26" --out "$results/interop.json" || status=1
 python3 tests/path/run.py --node "$node26" --runtime dist/node-mbt --output "$results/path.json" || status=1
 python3 tests/utilities/run.py --node "$node26" --runtime dist/node-mbt --ipc --out "$results/utilities.json" || status=1
 for suite in buffer diagnostics; do
@@ -68,6 +98,7 @@ python3 tests/http2/run.py "${modules[@]}" --node "$node26" --runtime dist/node-
 python3 tests/https/run.py --node "$node26" --runtime dist/node-mbt --out "$results/https.json" || status=1
 python3 tests/zlib/run.py --node "$node26" --runtime dist/node-mbt --out "$results/zlib.json" || status=1
 if test -d tests/apps/node_modules; then
+  python3 -B tests/serialization/run.py --node "$node26" --out "$results/serialization.json" || status=1
   python3 tests/apps/run.py --node "$node26" --runtime dist/node-mbt --out "$results/apps.json" || status=1
   python3 tests/fs/packages.py --node "$node26" --modules tests/apps/node_modules --out "$results/fs-apps.json" || status=1
   python3 tests/worker/apps.py --node "$node26" --out "$results/worker-apps.json" || status=1

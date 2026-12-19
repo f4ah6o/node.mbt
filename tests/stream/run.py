@@ -13,10 +13,16 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+# The ESM test/common helper probes the host's IPv6 interfaces at import
+# time. Allow it to be run independently from network-restricted suites.
+WEB_TRANSFER = "test-webstream-structured-clone-no-leftovers.mjs"
+GC_FIXTURES = {"test-async-hooks-destroy-on-gc.js", "test-async-hooks-prevent-double-destroy.js",
+               "resource-gc.cjs"}
 OFFICIAL = (
     "test-events-list.js",
     "test-events-listener-count-with-listener.js",
     "test-events-getmaxlisteners.js",
+    "test-events-once.js",
     "test-event-target.js",
     "test-eventtarget-once-twice.js",
     "test-stream-auto-destroy.js",
@@ -39,20 +45,33 @@ OFFICIAL = (
     "test-stream-transform-flush-data.js",
     "test-stream-transform-hwm0.js",
     "test-stream-transform-split-objectmode.js",
+    "test-stream-write-destroy.js",
     "test-stream-writable-final-async.js",
+    "test-stream-writable-final-destroy.js",
+    "test-stream-writable-finish-destroyed.js",
     "test-stream-pipeline-async-iterator.js",
+    "test-stream-pipeline-queued-end-in-destroy.js",
     "test-stream3-pipeline-async-iterator.js",
     "test-webstreams-abort-controller.js",
+    "test-webstreams-adapters-writable-buffer-sources.js",
+    "test-webstreams-clone-unref.js",
     "test-webstreams-compose.js",
+    "test-webstreams-compression-bad-chunks.js",
+    "test-webstreams-compression-buffer-source.js",
+    "test-webstreams-decompression-reject-trailing.js",
     "test-webstreams-duplex-fromweb-writev-unhandled-rejection.js",
     "test-webstreams-finished.js",
     "test-webstreams-queue-wraparound.js",
     "test-webstreams-pipeto-writer-released-race.js",
     "test-webstreams-writer-closed-abort-pending.js",
     "test-timers-dispose.js",
+    "test-readline.js",
+    "test-readline-async-iterators.js",
+    "test-readline-async-iterators-destroy.js",
     "test-readline-carriage-return-between-chunks.js",
     "test-readline-async-iterators-backpressure.js",
     "test-readline-emit-keypress-events.js",
+    "test-readline-input-onerror.js",
     "test-readline-interface-escapecodetimeout.js",
     "test-readline-keys.js",
     "test-readline-reopen.js",
@@ -60,8 +79,10 @@ OFFICIAL = (
     "test-readline-interface-no-trailing-newline.js",
     "test-readline-interface-recursive-writes.js",
     "test-readline-line-separators.js",
+    "test-readline-reopen.js",
     "test-readline-set-raw-mode.js",
     "test-readline-undefined-columns.js",
+    "test-repl-history-dedup-multiline.js",
     "test-async-local-storage-bind.js",
     "test-async-local-storage-contexts.js",
     "test-async-local-storage-deep-stack.js",
@@ -74,6 +95,8 @@ OFFICIAL = (
     "test-async-hooks-asyncresource-constructor.js",
     "test-async-hooks-constructor.js",
     "test-async-hooks-close-during-destroy.js",
+    "test-async-hooks-destroy-on-gc.js",
+    "test-async-hooks-prevent-double-destroy.js",
     "test-async-hooks-recursive-stack-runInAsyncScope.js",
     "test-async-hooks-correctly-switch-promise-hook.js",
     "test-async-hooks-disable-during-promise.js",
@@ -95,6 +118,9 @@ def run(cmd, cwd, *, official=False, stdin=""):
     env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "TZ": "UTC"}
     if official:
         env["NODE_TEST_DIR"] = str(cwd)
+        if Path(cmd[-1]).name.startswith("test-repl-"):
+            # A spawned interactive child must not use the account history.
+            env["NODE_REPL_HISTORY"] = ""
     try:
         result = subprocess.run(
             [str(p) for p in cmd], cwd=cwd, timeout=10, check=False,
@@ -120,7 +146,10 @@ def fixture_run(executable, fixture, official, stdin):
     # Use a fresh scratch directory for each process. Capture persistent
     # effects in addition to the event ordering printed by the test.
     with tempfile.TemporaryDirectory(prefix="node-mbt-stream-") as work:
-        result = run([executable, fixture], work, official=official, stdin=stdin)
+        flags = ["--expose_gc"] if fixture.name in GC_FIXTURES else []
+        if fixture.name == "test-events-once.js":
+            flags = ["--no-warnings"]
+        result = run([executable, *flags, fixture], work, official=official, stdin=stdin)
         files = {}
         for path in sorted(Path(work).rglob("*")):
             name = path.relative_to(work).as_posix()
@@ -137,7 +166,9 @@ def fixture_run(executable, fixture, official, stdin):
 def comparison(result):
     # Keep the original bytes as text in the report. PIDs change on every run.
     stderr = re.sub(r"(?m)^\(node:\d+\)(?= \[)", "(node:<pid>)", result["stderr"])
-    return result["code"], result["stdout"], stderr, result["files"]
+    stdout = re.sub(r"(?m)^(\s*✔ .+) \(\d+(?:\.\d+)?ms\)$", r"\1 (<time>ms)", result["stdout"])
+    stdout = re.sub(r"(?m)^ℹ duration_ms \d+(?:\.\d+)?$", "ℹ duration_ms <time>", stdout)
+    return result["code"], stdout, stderr, result["files"]
 
 
 def helper_failed(stderr):
@@ -153,15 +184,21 @@ def main():
     parser.add_argument("--node", default=os.environ.get("NODE26", "node"))
     parser.add_argument("--runtime", type=Path, default=ROOT / "dist/node-mbt")
     parser.add_argument("--output", "--out", type=Path)
-    parser.add_argument("--suite", action="append", choices=("stream", "readline", "async_hooks"),
+    parser.add_argument("--suite", action="append", choices=("stream", "readline", "async_hooks", "repl", "console"),
                         help="Repeat to run multiple suites. Default: stream.")
     parser.add_argument("--node-source", type=Path,
                         help="Also run unmodified tests from a v26.15.0 source tree")
+    parser.add_argument("--web-transfer-only", action="store_true",
+                        help="Run the unmodified ESM stream transfer test (requires --node-source)")
     args = parser.parse_args()
     node = shutil.which(args.node)
     runtime = args.runtime.resolve()
     if not node or not runtime.is_file():
         parser.error("Pass --node /path/to/node and --runtime /path/to/node-mbt")
+    if args.web_transfer_only and not args.node_source:
+        parser.error("--web-transfer-only requires --node-source")
+    if runtime.samefile(node):
+        parser.error("Reference and runtime must be distinct executables")
     version = run([node, "--version"], HERE)
     if version["stdout"].strip() != "v26.15.0":
         parser.error("Reference must be v26.15.0. Pass --node or set NODE26.")
@@ -169,7 +206,8 @@ def main():
         "reference": version, "runtime": str(runtime), "mode": "native",
         "runtime_sha256": hashlib.sha256(runtime.read_bytes()).hexdigest(),
         "normalizations": [
-            "stderr only: replace the variable PID in a (node:PID) [warning code] prefix."
+            "stderr only: replace the variable PID in a (node:PID) [warning code] prefix.",
+            "stdout only: replace node:test pass and summary durations in milliseconds.",
         ],
         "tests": [],
     }
@@ -178,9 +216,12 @@ def main():
                      for path in (HERE.parent / suite).glob(suffix))
     if args.node_source:
         source = args.node_source.resolve() / "test" / "parallel"
-        scripts.extend(source / name for name in OFFICIAL)
+        if args.web_transfer_only:
+            scripts = [source / WEB_TRANSFER]
+        else:
+            scripts.extend(source / name for name in OFFICIAL)
     for fixture in scripts:
-        official = fixture.name in OFFICIAL
+        official = fixture.name in OFFICIAL or fixture.name == WEB_TRANSFER
         if not fixture.is_file():
             parser.error(f"Missing test {fixture}")
         data = fixture.with_suffix(".stdin")

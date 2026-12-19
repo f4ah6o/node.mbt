@@ -42,7 +42,7 @@ def snapshot(root):
     return result
 
 
-def run(binary, script, timeout, upstream=False, argv=(), fd_limit=None):
+def run(binary, script, timeout, upstream=False, argv=(), fd_limit=None, source_layout=False):
     cmd = [str(binary), str(script), *map(str, argv)]
     def limit_descriptors():
         resource.setrlimit(resource.RLIMIT_NOFILE, (fd_limit, fd_limit))
@@ -51,6 +51,15 @@ def run(binary, script, timeout, upstream=False, argv=(), fd_limit=None):
         env = {'LANG': 'C.UTF-8', 'TZ': 'UTC', 'TMPDIR': directory}
         if upstream:
             env['NODE_TEST_DIR'] = directory
+        if source_layout:
+            # Some upstream tests address their own source relative to cwd.
+            # Stage the unchanged program and helpers separately per runtime.
+            root = Path(directory)/'test'
+            target = root/'parallel'/script.name
+            target.parent.mkdir(parents=True)
+            shutil.copy2(script, target)
+            shutil.copytree(script.parent.parent/'common', root/'common')
+            cmd[1] = str(target)
         binary_hash = binary_digest(binary)
         started = time.monotonic()
         try:
@@ -63,7 +72,7 @@ def run(binary, script, timeout, upstream=False, argv=(), fd_limit=None):
         except subprocess.TimeoutExpired as exc:
             code = None
             stdout, stderr = exc.stdout or b'', exc.stderr or b''
-        return {'command': cmd, 'exit': code, 'elapsed_ms': round((time.monotonic()-started)*1000),
+        return {'command': cmd, 'cwd': directory, 'exit': code, 'elapsed_ms': round((time.monotonic()-started)*1000),
                 'binary_sha256': binary_hash, 'binary_unchanged': binary_digest(binary) == binary_hash,
                 'stdout': stdout.decode(errors='backslashreplace'),
                 'stderr': stderr.decode(errors='backslashreplace'),

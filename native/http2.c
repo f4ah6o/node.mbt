@@ -20,7 +20,7 @@ typedef struct {
     nghttp2_session *session;
     Upload *uploads;
     JSValue events, fields;
-    uint32_t nevents, nfields, max_header_pairs;
+    uint32_t nevents, nfields, max_header_pairs, local_header_limit;
     size_t header_bytes;
     int busy;
 } Session;
@@ -114,7 +114,8 @@ static int header(nghttp2_session *session, const nghttp2_frame *frame,
     const size_t limit = nghttp2_session_get_local_settings(session, NGHTTP2_SETTINGS_MAX_HEADER_LIST_SIZE);
     s->header_bytes += namelen + valuelen + 32;
     if (s->nfields / 3 >= s->max_header_pairs ||
-        s->header_bytes > limit || s->header_bytes > 1024 * 1024) {
+        s->header_bytes > limit || s->header_bytes > s->local_header_limit ||
+        s->header_bytes > 1024 * 1024) {
         nghttp2_submit_rst_stream(session, NGHTTP2_FLAG_NONE, frame->hd.stream_id,
                                  NGHTTP2_ENHANCE_YOUR_CALM);
         return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
@@ -250,6 +251,9 @@ static JSValue open_session(JSContext *ctx, JSValueConst this_val,
     if (!s) return JS_ThrowOutOfMemory(ctx);
     s->ctx = ctx;
     s->max_header_pairs = limits[0] ? limits[0] : 128;
+    // Keep the default receiver-side budget even when SETTINGS does not
+    // advertise an explicit MAX_HEADER_LIST_SIZE on the wire.
+    s->local_header_limit = 65535;
     s->events = s->fields = JS_UNDEFINED;
     nghttp2_session_callbacks *callbacks = NULL;
     nghttp2_option *options = NULL;
@@ -408,6 +412,11 @@ static int submit_settings(Session *s, const uint8_t *bytes, size_t length) {
                       ((uint32_t)bytes[4] << 8) | bytes[5];
     }
     int rc = nghttp2_submit_settings(s->session, NGHTTP2_FLAG_NONE, kv, count);
+    if (rc == 0) {
+        for (size_t i = 0; i < count; i++)
+            if (kv[i].settings_id == NGHTTP2_SETTINGS_MAX_HEADER_LIST_SIZE)
+                s->local_header_limit = kv[i].value;
+    }
     free(kv);
     return rc;
 }

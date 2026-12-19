@@ -7,4 +7,6 @@ sys.path.insert(0, str(HERE.parent/'fs'))
 from upstream import main
 
 if __name__ == '__main__':
-    raise SystemExit(main(HERE))
+    # The convenience-method matrix exercises several formats and compares
+    # large typed arrays. Keep the timeout equal for both CLIs.
+    raise SystemExit(main(HERE, timeout=60))

@@ -214,6 +214,7 @@ pub fn install() -> Unit {
   install_streams()
   install_lifecycle()
   bind_web_queue(web_queue)
+  bind_web_transfer(web_transfer)
   bind_events(
     event_add, event_remove, remove_all, event_emit, event_list, event_keys,
   )

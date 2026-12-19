@@ -91,6 +91,18 @@ static JSValue decode(JSContext *ctx, JSValueConst self, int argc, JSValueConst 
     return wrap_cert(ctx, cert);
 }
 
+static JSValue encode(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 1) return JS_ThrowTypeError(ctx, "X509 certificate required");
+    X509 *cert = JS_GetOpaque2(ctx, argv[0], cert_class);
+    if (!cert) return JS_EXCEPTION;
+    unsigned char *raw = NULL;
+    int length = i2d_X509(cert, &raw);
+    JSValue result = length > 0 && raw ? JS_NewArrayBufferCopy(ctx, raw, (size_t)length)
+        : fail(ctx, "ERR_CRYPTO_OPERATION_FAILED", "Unable to encode X509 certificate");
+    OPENSSL_free(raw);
+    return result;
+}
+
 static JSValue wrap_chain(JSContext *ctx, X509 *leaf, const STACK_OF(X509) *chain) {
     JSValue out = JS_NewArray(ctx);
     int count = chain ? sk_X509_num(chain) : 0;
@@ -489,7 +501,7 @@ int nm_install_x509(JSContext *ctx, JSValueConst host) {
         (!JS_IsRegisteredClass(rt, public_class) && JS_NewClass(rt, public_class, &key) < 0))
         return -1;
     const struct { const char *name; JSCFunction *func; int argc; } methods[] = {
-        {"x509Decode", decode, 1}, {"x509Describe", describe, 1},
+        {"x509Decode", decode, 1}, {"x509Encode", encode, 1}, {"x509Describe", describe, 1},
         {"x509Match", match_name, 4}, {"x509Issued", issued, 2},
         {"x509ImportPublic", import_public, 2},
         {"x509PublicKey", public_key, 1}, {"x509KeyInfo", key_info, 1},

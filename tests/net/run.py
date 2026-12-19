@@ -23,9 +23,11 @@ CASES = {
     "address": ["address.cjs"],
     "address-parse": ["parse.cjs"],
     "lookup": ["lookup.cjs"],
+    "lookup-requests": ["lookup-requests.cjs"],
     "dns-api": ["dns-api.cjs"],
     "dns-records": ["dns.cjs"],
     "dns-tcp": ["dns-tcp.cjs"],
+    "dns-failover": ["dns-failover.cjs"],
     "lifecycle": ["lifecycle.cjs"],
     "duplex-v4": ["duplex.cjs", "127.0.0.1"],
     "duplex-v6": ["duplex.cjs", "::1"],
@@ -39,16 +41,21 @@ CASES = {
     "options-v6": ["options.cjs", "::1"],
     "onread": ["onread.cjs"],
     "drain": ["drain.cjs"],
+    "pending-data": ["pending.cjs", "data"],
+    "pending-eof": ["pending.cjs", "eof"],
     "refused": ["refused.cjs"],
     "timeout": ["timeout.cjs"],
     "external": ["external.cjs"],
     "datagram-api": ["datagram-api.cjs"],
+    "datagram-handles": ["datagram-handles.cjs"],
     "datagram-block": ["datagram-block.cjs"],
     "datagram-v4": ["datagram.cjs", "127.0.0.1"],
     "datagram-v6": ["datagram.cjs", "::1"],
+    "datagram-sync-v4": ["datagram-sync.cjs", "127.0.0.1"],
+    "datagram-sync-v6": ["datagram-sync.cjs", "::1"],
 }
-# Original Node sources only. These exercise argument checking and pure
-# address handling without opening a listener or contacting a name server.
+# Original Node sources only. These exercise argument checks, address
+# handling and key APIs without a listener or external name server.
 OFFICIAL = (
     "test-net-isip", "test-net-isipv4", "test-net-isipv6", "test-net-server-options",
     "test-net-connect-options-invalid", "test-net-socket-connect-invalid-autoselectfamily",
@@ -59,6 +66,8 @@ OFFICIAL = (
     "test-dgram-close-signal", "test-dgram-ref", "test-tls-socket-allow-half-open-option",
     "test-tls-wrap-event-emmiter", "test-dns-negative-zero", "test-dns-resolvens-typeerror",
     "test-dgram-send-invalid-msg-type", "test-net-write-arguments", "test-tls-basic-validations",
+    "test-crypto-secret-keygen", "test-global-webcrypto", "test-crypto-hmac-independent-contexts",
+    "test-dns-setservers-type-check",
 )
 
 

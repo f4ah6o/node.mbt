@@ -14,6 +14,27 @@
 extern const char nm_bootstrap[], nm_bootstrap_end[];
 extern char **environ;
 
+// Process milestones are shared by all worker contexts. Capture the first
+// engine's real QuickJS startup, using the same monotonic clock as H.now().
+static uv_once_t origin_once = UV_ONCE_INIT, engine_once = UV_ONCE_INIT;
+static uv_once_t context_once = UV_ONCE_INIT, bootstrap_once = UV_ONCE_INIT;
+static double process_start, process_epoch, engine_start, context_start, bootstrap_complete;
+
+static double monotonic_ms(void) {
+    return (double)uv_hrtime() / 1e6;
+}
+
+static void record_origin(void) {
+    uv_timeval64_t wall;
+    process_start = monotonic_ms();
+    if (uv_gettimeofday(&wall) == 0)
+        process_epoch = (double)wall.tv_sec * 1000.0 + wall.tv_usec / 1000.0;
+}
+
+static void record_engine(void) { engine_start = monotonic_ms(); }
+static void record_context(void) { context_start = monotonic_ms(); }
+static void record_bootstrap(void) { bootstrap_complete = monotonic_ms(); }
+
 typedef struct Completion {
     struct Completion *next;
     JSValue fn;
@@ -210,7 +231,7 @@ int32_t nm_rejection(Engine *e) {
 #define BINDING(name) static JSValue name(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv)
 
 BINDING(host_now) {
-    return JS_NewFloat64(ctx, (double)uv_hrtime() / 1e6);
+    return JS_NewFloat64(ctx, monotonic_ms());
 }
 
 BINDING(host_cwd) {
@@ -359,6 +380,11 @@ static JSValue environment(JSContext *ctx) {
 }
 
 static int bindings(JSContext *ctx, JSValueConst host) {
+    if (JS_SetPropertyStr(ctx, host, "processStart", JS_NewFloat64(ctx, process_start)) < 0 ||
+        JS_SetPropertyStr(ctx, host, "processEpoch", JS_NewFloat64(ctx, process_epoch)) < 0 ||
+        JS_SetPropertyStr(ctx, host, "engineStart", JS_NewFloat64(ctx, engine_start)) < 0 ||
+        JS_SetPropertyStr(ctx, host, "contextStart", JS_NewFloat64(ctx, context_start)) < 0)
+        return -1;
     if (nm_install_async_hooks(ctx, host) < 0) return -1;
     if (nm_install_dgram(ctx, host) < 0) return -1;
     if (nm_install_http2(ctx, host) < 0) return -1;
@@ -368,6 +394,7 @@ static int bindings(JSContext *ctx, JSValueConst host) {
     if (nm_install_utilities(ctx, host) < 0) return -1;
     if (nm_install_crypto(ctx, host) < 0) return -1;
     if (nm_install_intl(ctx, host) < 0) return -1;
+    if (nm_install_signals(ctx, host) < 0) return -1;
     if (nm_install_buffer(ctx, host) < 0) return -1;
     if (nm_install_platform(ctx, host) < 0) return -1;
     if (nm_install_worker(ctx, host) < 0) return -1;
@@ -400,6 +427,7 @@ static void dispose(void *opaque) {
     if (e->ctx) nm_shutdown_zlib(e->ctx);
     if (e->ctx) nm_shutdown_child(e->ctx);
     if (e->ctx) nm_shutdown_dns(e->ctx);
+    if (e->ctx) nm_shutdown_signals(e->ctx);
     if (e->ctx) nm_shutdown_worker(e->ctx);
     if (e->ctx) nm_shutdown_fs(e->ctx);
     if (e->ctx) nm_shutdown_net(e->ctx);
@@ -432,17 +460,21 @@ Engine *nm_open(moonbit_bytes_t args) {
 }
 
 void *nm_open_raw(const char *args, size_t length) {
+    uv_once(&origin_once, record_origin);
     Engine *e = calloc(1, sizeof(Engine));
     if (!e) return NULL;
     e->runtime = JS_UNDEFINED;
     e->stopped = e->status = 1;
     if (uv_loop_init(&e->loop) || uv_timer_init(&e->loop, &e->timeout)) return e;
     e->initialized = 1;
+    if (uv_loop_configure(&e->loop, UV_METRICS_IDLE_TIME) != 0) return e;
+    uv_once(&engine_once, record_engine);
     e->rt = JS_NewRuntime();
     if (!e->rt) return e;
     JS_SetMaxStackSize(e->rt, 4 * 1024 * 1024);
     JSContext *ctx = e->ctx = JS_NewContext(e->rt);
     if (!ctx) return e;
+    uv_once(&context_once, record_context);
     JS_SetContextOpaque(ctx, e);
     JS_SetHostPromiseRejectionTracker(e->rt, track_rejection, e);
     e->stopped = e->status = 0;
@@ -458,6 +490,13 @@ void *nm_open_raw(const char *args, size_t length) {
                               "node.mbt:bootstrap", JS_EVAL_TYPE_GLOBAL);
     if (!JS_IsException(factory))
         e->runtime = JS_Call(ctx, factory, JS_UNDEFINED, 1, &host);
+    if (JS_IsObject(e->runtime)) {
+        uv_once(&bootstrap_once, record_bootstrap);
+        if (JS_SetPropertyStr(ctx, host, "bootstrapComplete", JS_NewFloat64(ctx, bootstrap_complete)) < 0) {
+            JS_FreeValue(ctx, e->runtime);
+            e->runtime = JS_EXCEPTION;
+        }
+    }
     JS_FreeValue(ctx, host);
     JS_FreeValue(ctx, factory);
     if (!JS_IsObject(e->runtime)) exception(e);
@@ -465,7 +504,12 @@ void *nm_open_raw(const char *args, size_t length) {
 }
 
 int32_t nm_stopped(Engine *e) { return !e || e->stopped || nm_worker_cancelled(); }
-int32_t nm_alive(Engine *e) { return e->first || uv_loop_alive(&e->loop); }
+int32_t nm_alive(Engine *e) {
+    // The entry script and its microtasks have finished. Even an empty
+    // loop has a start time when beforeExit listeners run.
+    nm_worker_loop_started();
+    return e->first || uv_loop_alive(&e->loop);
+}
 
 int32_t nm_invoke(Engine *e, moonbit_bytes_t stage) {
     if (e->stopped) return 0;
@@ -492,7 +536,13 @@ static void wake(uv_timer_t *timer) { (void)timer; }
 
 void nm_poll(Engine *e, int32_t timeout) {
     if (e->first || timeout == 0) {
+        // A queued JS immediate is work even without an active native
+        // handle. Keep libuv alive for this turn so its check phase and
+        // per-loop counters advance before the JS callbacks run.
+        int wake_turn = !uv_loop_alive(&e->loop);
+        if (wake_turn) uv_timer_start(&e->timeout, wake, 0, 0);
         uv_run(&e->loop, UV_RUN_NOWAIT);
+        if (wake_turn) uv_timer_stop(&e->timeout);
         return;
     }
     if (timeout > 0) {

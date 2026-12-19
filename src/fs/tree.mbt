@@ -23,6 +23,9 @@ fn copy_step(
     if !recursive {
       return "isDirectory"
     }
+    if destination == 2 && !force && fail_exists {
+      return "exists"
+    }
     return if destination == 0 { "mkdir" } else { "merge" }
   }
   if destination == 2 {
@@ -37,14 +40,13 @@ fn copy_step(
   if source != 1 && source != 3 && source != 6 && source != 7 {
     return "unsupported"
   }
+  if source == 3 {
+    return "symlink"
+  }
   if destination != 0 && !force {
     return if fail_exists { "exists" } else { "skip" }
   }
-  if source == 3 {
-    "symlink"
-  } else {
-    "copy"
-  }
+  "copy"
 }
 
 ///|
@@ -55,15 +57,36 @@ fn descendant(parent : String, child : String) -> Bool {
 }
 
 ///|
+/// Compare the targets of two links before replacing the existing link.
+/// Directory ancestry is significant in both directions. A file link can
+/// normally be replaced by another link to the same file.
+fn link_step(
+  source : String,
+  destination : String,
+  source_dir : Bool,
+  destination_dir : Bool,
+) -> String {
+  if source_dir && (source == destination || descendant(source, destination)) {
+    return "linkInside"
+  }
+  if destination_dir &&
+    (source == destination || descendant(destination, source)) {
+    return "linkOutside"
+  }
+  "replace"
+}
+
+///|
 extern "js" fn bind_tree(
   step : (Int32, Int32, Bool, Bool, Bool, Bool, Bool) -> String,
   descendant : (String, String) -> Bool,
+  link : (String, String, Bool, Bool) -> String,
 ) -> Unit =
-  #| (step, descendant) => {
-  #|   globalThis.__nodeMbt.fsTreeCore = { step, descendant };
+  #| (step, descendant, link) => {
+  #|   globalThis.__nodeMbt.fsTreeCore = { step, descendant, link };
   #| }
 
 ///|
 fn install_tree() -> Unit {
-  bind_tree(copy_step, descendant)
+  bind_tree(copy_step, descendant, link_step)
 }

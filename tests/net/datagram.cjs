@@ -5,7 +5,16 @@ const client = udp.createSocket(type)
 const responses = [], sent = []
 let closed = 0
 function report() {
-  if (++closed === 2) console.log(JSON.stringify([responses, sent]))
+  if (++closed === 2) {
+    console.log(JSON.stringify([responses, sent]))
+    setImmediate(() => setImmediate(() => checkHandles(0, false)))
+  }
+}
+function checkHandles(count, clientRef) {
+  const handles = process._getActiveHandles()
+  const resources = process.getActiveResourcesInfo().filter(x => x === 'UDPWrap')
+  if (handles.includes(server) !== (count > 0) || handles.includes(client) !== clientRef ||
+      resources.length !== count) throw new Error('UDP reference tracking mismatch')
 }
 server.on('message', (packet, peer) => {
   if (peer.size !== packet.length || !Buffer.isBuffer(packet) || peer.address !== host) throw new Error('UDP framing mismatch')
@@ -31,7 +40,11 @@ server.bind(0, host, () => {
   const { address, port } = server.address()
   if (address !== host || !port || server.getRecvBufferSize() <= 0) throw new Error('invalid UDP listener')
   client.connect(port, host, () => {
-    client.ref().unref().ref()
+    checkHandles(2, true)
+    client.ref().unref()
+    checkHandles(1, false)
+    client.ref()
+    checkHandles(2, true)
     client.send(Buffer.from([1, 2, 3, 4, 5]), 1, 3, checkSent)
   })
 })

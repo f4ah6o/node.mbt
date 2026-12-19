@@ -32,10 +32,9 @@ const values = new Map([
   [52, join(bytes([3,1,1]), Buffer.alloc(32, 42))],
   [257, join(bytes([0]), label('issue'), Buffer.from('ca.dns.test'))],
 ])
-function record(type, who = owner) {
-  const body = values.get(type)
+function record(type, who = owner, ttl = 45, body = values.get(type)) {
   if (!body) throw new Error('unexpected DNS question type ' + type)
-  return join(who, word(type), word(1), number(45), word(body.length), body)
+  return join(who, word(type), word(1), number(ttl), word(body.length), body)
 }
 let answered = 0
 udp.on('message', (request, peer) => {
@@ -54,6 +53,15 @@ udp.on('message', (request, peer) => {
   if (host === 'absent.dns.test') status = 3
   else if (host === 'empty.dns.test') records = []
   else if (host === 'alias.dns.test') records = [record(5), record(1, name('target.dns.test'))]
+  else if (host === 'chain.dns.test') {
+    records = [
+      record(5, owner, 25), record(5, name('target.dns.test'), 15, name('final.dns.test')),
+      record(type, name('final.dns.test'), 45), record(type, name('final.dns.test'), 10),
+    ]
+  } else if (host === 'mixed.dns.test') {
+    // The ANY surface groups results by type, regardless of wire order.
+    records = [257, 16, 15, 28, 6, 2, 1, 33, 12, 35].map(t => record(t))
+  }
   else if (type === 255) records = [record(1), record(16)]
   else records = [record(type)]
   const response = join(request.subarray(0, 2), word(0x8180 | status), word(1),
@@ -75,10 +83,19 @@ async function run() {
   console.log('callback', JSON.stringify(direct))
   for (const type of ['A','AAAA','NS','CNAME','MX','TXT','PTR','SOA','SRV','NAPTR','CAA','TLSA','ANY']) {
     const addresses = await resolver.resolve('dns.test', type)
-    if (type === 'TLSA') for (const record of addresses) record.data = Buffer.from(record.data).toString('hex')
+    if (type === 'TLSA') for (const record of addresses) {
+      console.log('TLSA data', Object.prototype.toString.call(record.data))
+      record.data = Buffer.from(record.data).toString('hex')
+    }
     console.log(type, JSON.stringify(addresses))
   }
   console.log('alias', JSON.stringify(await resolver.resolve4('alias.dns.test', { ttl: true })))
+  const waiting = resolver.resolveAny('mixed.dns.test')
+  try { resolver.setServers(endpoints); console.log('unexpected resolver reconfiguration') }
+  catch (err) { console.log('pending', err.code) }
+  console.log('mixed', JSON.stringify(await waiting))
+  console.log('chain4', JSON.stringify(await resolver.resolve4('chain.dns.test', { ttl: true })))
+  console.log('chain6', JSON.stringify(await resolver.resolve6('chain.dns.test', { ttl: true })))
   console.log('ttl', JSON.stringify(await resolver.resolve6('dns.test', { ttl: true })))
   console.log('reverse', JSON.stringify(await resolver.reverse('192.0.2.7')))
   console.log('reverse6', JSON.stringify(await resolver.reverse('2001:db8::7')))

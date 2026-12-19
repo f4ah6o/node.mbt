@@ -12,6 +12,35 @@ fn web_digest(label : String) -> String {
 }
 
 ///|
+/// Node's generateKey lengths are in bits. HMAC discards a fractional byte.
+fn secret_bytes(kind : String, bits : Int32) -> Int32 {
+  match kind {
+    "hmac" if bits >= 8 => bits / 8
+    "aes" if bits == 128 || bits == 192 || bits == 256 => bits / 8
+    _ => -1
+  }
+}
+
+///|
+/// For Web Crypto, omitting the HMAC length selects the hash block size.
+fn hmac_default_bits(hash : String) -> Int32 {
+  match hash {
+    "SHA1" | "SHA256" => 512
+    "SHA384" | "SHA512" => 1024
+    _ => 0
+  }
+}
+
+///|
+fn hmac_permission(usage : String) -> Int32 {
+  match usage {
+    "sign" => 1
+    "verify" => 2
+    _ => 0
+  }
+}
+
+///|
 priv struct HashState {
   hmac : Bool
   mut done : Bool
@@ -19,13 +48,17 @@ priv struct HashState {
 
 ///|
 fn hash_state(hmac : Bool) -> HashState {
-  { hmac, done: false }
+  { hmac, done: false, }
 }
 
 ///|
 fn hash_action(state : HashState, finish : Bool) -> String {
   if state.done {
-    return if state.hmac && finish { "empty" } else { "ERR_CRYPTO_HASH_FINALIZED" }
+    return if state.hmac && finish {
+      "empty"
+    } else {
+      "ERR_CRYPTO_HASH_FINALIZED"
+    }
   }
   if finish {
     state.done = true
@@ -58,12 +91,32 @@ extern "js" fn expose_crypto(
   uuid : (FixedArray[Byte]) -> String,
   state : (Bool) -> HashState,
   action : (HashState, Bool) -> String,
+  size : (String, Int32) -> Int32,
+  block : (String) -> Int32,
+  usage : (String) -> Int32,
 ) -> Unit =
-  #| (web, uuid, state, action) => { globalThis.__nodeMbt.crypto = {web, uuid, state, action}; }
+  #| (web, uuid, state, action, size, block, usage) => {
+  #|   globalThis.__nodeMbt.crypto = { web, uuid, state, action, size, block, usage }
+  #| }
 
 ///|
 fn install_crypto() -> Unit {
-  expose_crypto(web_digest, uuid4, hash_state, hash_action)
+  expose_crypto(
+    web_digest, uuid4, hash_state, hash_action, secret_bytes, hmac_default_bits,
+    hmac_permission,
+  )
+}
+
+///|
+test "secret key units and HMAC operation permissions" {
+  assert_eq(secret_bytes("hmac", 263), 32)
+  assert_eq(secret_bytes("hmac", 7), -1)
+  assert_eq(secret_bytes("aes", 192), 24)
+  assert_eq(secret_bytes("aes", 200), -1)
+  assert_eq(hmac_default_bits(web_digest("SHA-256")), 512)
+  assert_eq(hmac_default_bits(web_digest("sha-384")), 1024)
+  assert_eq(hmac_permission("sign") | hmac_permission("verify"), 3)
+  assert_eq(hmac_permission("encrypt"), 0)
 }
 
 ///|
@@ -77,5 +130,8 @@ test "digest aliases are specific to the web and node APIs" {
   let mac = hash_state(true)
   assert_eq(hash_action(mac, true), "ok")
   assert_eq(hash_action(mac, true), "empty")
-  assert_eq(uuid4(FixedArray::make(16, 0xff)), "ffffffff-ffff-4fff-bfff-ffffffffffff")
+  assert_eq(
+    uuid4(FixedArray::make(16, 0xff)),
+    "ffffffff-ffff-4fff-bfff-ffffffffffff",
+  )
 }

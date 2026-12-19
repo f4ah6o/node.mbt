@@ -96,10 +96,26 @@ extern "js" fn cyclic_fixture(value : Int32) -> JSValue =
 ///|
 test "deep equality matches paired back edges across maps and sets" {
   assert_true(
-    deep_equal(cyclic_fixture(1), cyclic_fixture(1), true, false, true, tag),
+    deep_equal(
+      cyclic_fixture(1),
+      cyclic_fixture(1),
+      true,
+      false,
+      true,
+      tag,
+      same,
+    ),
   )
   assert_false(
-    deep_equal(cyclic_fixture(1), cyclic_fixture(2), true, false, true, tag),
+    deep_equal(
+      cyclic_fixture(1),
+      cyclic_fixture(2),
+      true,
+      false,
+      true,
+      tag,
+      same,
+    ),
   )
 }
 
@@ -157,6 +173,8 @@ test "mock timers respect order, intervals and cancellation" {
 
 ///|
 test "assertion source is bounded by the call at the given column" {
+  inspect(assertion_expression("assert(false)", 0), content="assert(false)")
+  inspect(assertion_expression("let n = 0; a.ok(n)", 13), content="a.ok(n)")
   inspect(
     assertion_expression("x(1); a.ok(fn(')')); b()", 10),
     content="a.ok(fn(')'))",
@@ -249,4 +267,46 @@ test "fixed and rolling throttle windows release slots independently of promises
   rolling.reset()
   assert_eq(rolling.wait(41), 0.0)
   assert_eq(rolling.running, 2)
+}
+
+///|
+extern "js" fn sparse_fixture(size : Int32, index : Int32) -> JSValue =
+  #| (size, index) => {
+  #|   const items = new Array(size);
+  #|   items[index] = 5;
+  #|   return items;
+  #| }
+
+///|
+test "partial array comparisons match present elements without scanning holes" {
+  let a = sparse_fixture(150_000_000, 149_000_000)
+  let b = sparse_fixture(100_000_000, 100)
+  let c = sparse_fixture(150_000_000, 100)
+  assert_true(deep_equal(a, b, true, true, false, tag, same))
+  assert_false(deep_equal(b, a, true, true, false, tag, same))
+  assert_false(deep_equal(a, c, true, false, true, tag, same))
+}
+
+///|
+test "legacy opaque schemes resolve the first path component as an authority" {
+  assert_eq(legacy_join_path("a/b", "../c", false, true), "c")
+  assert_eq(legacy_join_path("a/b", "../../c", false, false), "../c")
+  assert_eq(legacy_address("/example.org/x", true), ["example.org", "/x"])
+  assert_eq(legacy_address("local@example.org", false), [
+    "local@example.org", "",
+  ])
+  assert_eq(legacy_parts("\u0008coap://[::1]\u0008", false)[5], "/")
+}
+
+///|
+test "test ids are per run and exclusive selection keeps parents visible" {
+  let selection = test_selection()
+  assert_eq(selection.allocate_id(false), 1)
+  assert_true(selection.visible(false, false, false, false))
+  assert_eq(selection.allocate_id(true), 2)
+  assert_false(selection.visible(false, false, false, false))
+  assert_true(selection.visible(false, false, false, true))
+  assert_true(selection.visible(false, false, true, false))
+  assert_false(selection.visible(false, true, true, false))
+  assert_eq(test_selection().allocate_id(false), 1)
 }

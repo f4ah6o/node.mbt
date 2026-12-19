@@ -1,4 +1,14 @@
 ///|
+test "graceful HTTP/2 shutdown waits only for the secure client" {
+  assert_eq(shutdown_action(true, true, true, false, false), "flush")
+  assert_eq(shutdown_action(false, true, true, false, false), "awaitPeer")
+  assert_eq(shutdown_action(false, true, true, false, true), "end")
+  assert_eq(shutdown_action(false, true, true, true, false), "end")
+  assert_eq(shutdown_action(false, true, false, false, false), "end")
+  assert_eq(shutdown_action(false, false, true, false, false), "end")
+}
+
+///|
 test "settings preserve 32 bits in network order" {
   let bytes = FixedArray::make(12, b'\x00')
   pack(bytes, 0, 3, 4294967295.0)
@@ -90,4 +100,23 @@ test "classic and extended CONNECT requests have different targets" {
     request_kind("CONNECT", false, true, false, true),
     "ERR_HTTP2_CONNECT_PATH",
   )
+}
+
+///|
+test "session settings replace initial peer limits and keep updates" {
+  let own = SessionSettings::new(false, 0.0)
+  let peer = SessionSettings::new(true, 22.0)
+  assert_eq(own.entries.get(3), Some(4294967295.0))
+  assert_eq(peer.entries.get(3), Some(22.0))
+  peer.begin_frame()
+  assert_eq(peer.entries.get(3), Some(4294967295.0))
+  peer.store(3, 11.0)
+  peer.store(42, 314.0)
+  let snapshot : Map[Int32, Double] = Map([])
+  peer.snapshot((k, v) => snapshot[k] = v)
+  peer.begin_frame()
+  peer.store(42, 8.0)
+  assert_eq(snapshot.get(42), Some(314.0))
+  assert_eq(peer.entries.get(3), Some(11.0))
+  assert_eq(peer.entries.get(42), Some(8.0))
 }

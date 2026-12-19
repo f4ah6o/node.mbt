@@ -3,6 +3,7 @@ import argparse
 from collections import Counter
 import hashlib
 import json
+import runpy
 from pathlib import Path
 import shutil
 import subprocess
@@ -604,6 +605,13 @@ for (const f of [()=>Intl.NumberFormat('en',{style:'currency'}),()=>Intl.NumberF
 }
 
 
+CASES["resolution"] = runpy.run_path(str(ROOT / "tests/loader/cases.py"))["CASES"]
+CASES["signals"] = runpy.run_path(str(ROOT / "tests/loader/signals.py"))["CASES"]
+CASES["cluster"] = runpy.run_path(str(ROOT / "tests/loader/cluster.py"))["CASES"]
+CASES["resources"] = runpy.run_path(str(ROOT / "tests/loader/resources.py"))["CASES"]
+CASES["ipc"].update(runpy.run_path(str(ROOT / "tests/loader/cluster.py"))["IPC"])
+
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -619,7 +627,7 @@ def write_sources(cwd, files):
 
 def execute(binary, cwd, files):
     entry = next(iter(files))
-    argv = [str(binary), entry, *files.get("__args__", [])]
+    argv = [str(binary), *files.get("__flags__", []), entry, *files.get("__args__", [])]
     env = {"TEST_VALUE": "dummy", "PATH": "/nonexistent", "LANG": "C.UTF-8",
            "TZ": "UTC", "TMPDIR": str(cwd), "NODE_DISABLE_COMPILE_CACHE": "1"}
     try:

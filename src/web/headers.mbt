@@ -138,20 +138,6 @@ fn HeaderList::prepare(
   self.remove("host")
   self.set_default("accept", "*/*")
   self.set_default("accept-language", "*")
-  self.set_default("user-agent", "node")
-  self.values["sec-fetch-mode"] = [mode]
-  if self.values.contains("range") {
-    ignore(self.put("accept-encoding", "identity", true))
-  } else {
-    self.set_default(
-      "accept-encoding",
-      match compression {
-        2 => "br, gzip, deflate, zstd"
-        1 => "gzip, deflate"
-        _ => "identity"
-      },
-    )
-  }
   let length = if size.is_empty() { "0" } else { size }
   if self.values.contains("content-length") {
     let input = self.get("content-length")
@@ -167,13 +153,52 @@ fn HeaderList::prepare(
   } else if !size.is_empty() || verb is ("POST" | "PUT" | "PATCH") {
     self.values["content-length"] = [length]
   }
+  self.values["sec-fetch-mode"] = [mode]
+  self.set_default("user-agent", "node")
   if cache == "no-cache" {
     self.set_default("cache-control", "max-age=0")
   } else if cache is ("no-store" | "reload") {
     self.set_default("pragma", "no-cache")
     self.set_default("cache-control", "no-cache")
   }
+  if self.values.contains("range") {
+    ignore(self.put("accept-encoding", "identity", true))
+  } else {
+    self.set_default(
+      "accept-encoding",
+      match compression {
+        2 => "br, gzip, deflate, zstd"
+        1 => "gzip, deflate"
+        _ => "identity"
+      },
+    )
+  }
   ""
+}
+
+///|
+/// Decode stacked Content-Encoding values in reverse order. A response
+/// with an unknown coding must remain byte-for-byte opaque.
+fn content_decoders(value : String, emit : (String) -> Unit) -> Bool {
+  let stack = value.split(",").collect()
+  if stack.length() > 5 {
+    return false
+  }
+  let filters = []
+  for i = stack.length() - 1; i >= 0; i = i - 1 {
+    let decoder = match stack[i].trim().to_lower() {
+      "gzip" | "x-gzip" => "createGunzip"
+      "br" => "createBrotliDecompress"
+      "zstd" => "createZstdDecompress"
+      "deflate" => "deflate"
+      _ => return true
+    }
+    filters.push(decoder)
+  }
+  for decoder in filters {
+    emit(decoder)
+  }
+  true
 }
 
 ///|
@@ -187,9 +212,10 @@ extern "js" fn bind_headers(
   each : (HeaderList, (String, String) -> Unit) -> Unit,
   original : (HeaderList, Bool, (String, String) -> Unit) -> Unit,
   prepare : (HeaderList, String, String, String, String, Bool, Int32) -> String,
+  decoders : (String, (String) -> Unit) -> Bool,
 ) -> Unit =
-  #| (make, token, put, has, get, remove, each, original, prepare) => {
-  #|   globalThis.__nodeMbt.webCore.headers = { make, token, put, has, get, remove, each, original, prepare };
+  #| (make, token, put, has, get, remove, each, original, prepare, decoders) => {
+  #|   globalThis.__nodeMbt.webCore.headers = { make, token, put, has, get, remove, each, original, prepare, decoders };
   #| }
 
 ///|
@@ -204,5 +230,6 @@ fn install_headers() -> Unit {
     HeaderList::each,
     HeaderList::original,
     HeaderList::prepare,
+    content_decoders,
   )
 }

@@ -16,10 +16,25 @@ typedef struct {
     EVP_MAC_CTX *mac;
 } Digest;
 
-static JSClassID digest_class;
+/* A secret key is copied once on import. Neither property enumeration nor
+ * HMAC operations create a JS-visible copy of its bytes. */
+typedef struct {
+    size_t size;
+    unsigned char bytes[];
+} Secret;
+
+static JSClassID digest_class, secret_class;
 static uv_once_t once = UV_ONCE_INIT;
 
-static void register_digest(void) { JS_NewClassID(&digest_class); }
+static void register_classes(void) {
+    JS_NewClassID(&digest_class);
+    JS_NewClassID(&secret_class);
+}
+
+static void finalize_secret(JSRuntime *rt, JSValue obj) {
+    Secret *key = JS_GetOpaque(obj, secret_class);
+    if (key) OPENSSL_clear_free(key, sizeof(*key) + key->size);
+}
 
 static void dispose_digest(Digest *d) {
     if (!d) return;
@@ -38,6 +53,61 @@ static JSValue fail(JSContext *ctx, const char *code, const char *message) {
     JS_DefinePropertyValueStr(ctx, error, "message", JS_NewString(ctx, message), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
     if (code) JS_SetPropertyStr(ctx, error, "code", JS_NewString(ctx, code));
     return JS_Throw(ctx, error);
+}
+
+static JSValue create_secret(JSContext *ctx, const unsigned char *data, size_t size) {
+    if (size > SIZE_MAX - sizeof(Secret)) return JS_ThrowOutOfMemory(ctx);
+    Secret *key = OPENSSL_malloc(sizeof(*key) + size);
+    if (!key) return JS_ThrowOutOfMemory(ctx);
+    key->size = size;
+    if (size && data) memcpy(key->bytes, data, size);
+    if (size && !data && RAND_priv_bytes_ex(NULL, key->bytes, size, 0) != 1) {
+        OPENSSL_clear_free(key, sizeof(*key) + size);
+        return fail(ctx, "ERR_CRYPTO_OPERATION_FAILED", "Secret key generation failed");
+    }
+    JSValue obj = JS_NewObjectClass(ctx, secret_class);
+    if (JS_IsException(obj)) OPENSSL_clear_free(key, sizeof(*key) + size);
+    else JS_SetOpaque(obj, key);
+    return obj;
+}
+
+static JSValue secret_key(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 1) return JS_ThrowTypeError(ctx, "Missing key");
+    size_t size = 0;
+    unsigned char *data = JS_GetArrayBuffer(ctx, &size, argv[0]);
+    if (!data && JS_HasException(ctx)) return JS_EXCEPTION;
+    return create_secret(ctx, data, size);
+}
+
+static JSValue secret_generate(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 1) return JS_ThrowTypeError(ctx, "Missing key length");
+    int32_t size;
+    if (JS_ToInt32(ctx, &size, argv[0]) < 0) return JS_EXCEPTION;
+    if (size < 1) return JS_ThrowRangeError(ctx, "Invalid key length");
+    return create_secret(ctx, NULL, (size_t)size);
+}
+
+static JSValue secret_size(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 1) return JS_ThrowTypeError(ctx, "Missing key");
+    Secret *key = JS_GetOpaque2(ctx, argv[0], secret_class);
+    if (!key) return JS_EXCEPTION;
+    return JS_NewInt64(ctx, (int64_t)key->size);
+}
+
+static JSValue secret_export(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 1) return JS_ThrowTypeError(ctx, "Missing key");
+    Secret *key = JS_GetOpaque2(ctx, argv[0], secret_class);
+    if (!key) return JS_EXCEPTION;
+    return JS_NewArrayBufferCopy(ctx, key->bytes, key->size);
+}
+
+static JSValue secret_equal(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 2) return JS_ThrowTypeError(ctx, "Two keys required");
+    Secret *a = JS_GetOpaque2(ctx, argv[0], secret_class);
+    if (!a) return JS_EXCEPTION;
+    Secret *b = JS_GetOpaque2(ctx, argv[1], secret_class);
+    if (!b) return JS_EXCEPTION;
+    return JS_NewBool(ctx, a->size == b->size && CRYPTO_memcmp(a->bytes, b->bytes, a->size) == 0);
 }
 
 static JSValue wrap_digest(JSContext *ctx, Digest *d) {
@@ -63,8 +133,9 @@ static JSValue digest_begin(JSContext *ctx, JSValueConst self, int argc, JSValue
             EVP_MD_free(md);
         }
     } else {
-        size_t length;
-        unsigned char *key = JS_GetArrayBuffer(ctx, &length, argv[1]);
+        Secret *secret = JS_GetOpaque(argv[1], secret_class);
+        size_t length = secret ? secret->size : 0;
+        unsigned char *key = secret ? secret->bytes : JS_GetArrayBuffer(ctx, &length, argv[1]);
         if (!key && JS_HasException(ctx)) {
             JS_FreeCString(ctx, name); dispose_digest(d);
             return JS_EXCEPTION;
@@ -198,12 +269,17 @@ static JSValue crypto_hash_names(JSContext *ctx, JSValueConst self, int argc, JS
 }
 
 int nm_install_crypto(JSContext *ctx, JSValueConst host) {
-    uv_once(&once, register_digest);
+    uv_once(&once, register_classes);
     JSRuntime *rt = JS_GetRuntime(ctx);
     const JSClassDef def = {.class_name = "Digest", .finalizer = finalize_digest};
+    const JSClassDef secret = {.class_name = "SecretKey", .finalizer = finalize_secret};
     if (!JS_IsRegisteredClass(rt, digest_class) && JS_NewClass(rt, digest_class, &def) < 0) return -1;
+    if (!JS_IsRegisteredClass(rt, secret_class) && JS_NewClass(rt, secret_class, &secret) < 0) return -1;
     const struct { const char *name; JSCFunction *fn; int argc; } methods[] = {
         {"digestBegin", digest_begin, 2}, {"digestStep", digest_step, 3},
+        {"secretKey", secret_key, 1}, {"secretGenerate", secret_generate, 1},
+        {"secretSize", secret_size, 1},
+        {"secretEqual", secret_equal, 2}, {"secretExport", secret_export, 1},
         {"randomBytes", crypto_random, 1}, {"randomInt", crypto_integer, 1},
         {"timingSafeEqual", crypto_equal, 2}, {"hashNames", crypto_hash_names, 0}
     };

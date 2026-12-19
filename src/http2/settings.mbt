@@ -45,6 +45,71 @@ fn unpack(input : Bytes, record : (Int32, Double) -> Unit) -> Unit {
 }
 
 ///|
+/// Negotiated values differ from the defaults returned by getDefaultSettings.
+/// Keep protocol state separate from each application-visible snapshot.
+priv struct SessionSettings {
+  entries : Map[Int32, Double]
+  mut awaiting_peer : Bool
+}
+
+///|
+fn SessionSettings::new(peer : Bool, concurrent : Double) -> SessionSettings {
+  let max = 4294967295.0
+  let entries : Map[Int32, Double] = Map([
+    (1, 4096.0),
+    (2, 1.0),
+    (4, 65535.0),
+    (5, 16384.0),
+    (3, if peer { concurrent } else { max }),
+    (6, max),
+    (8, 0.0),
+  ])
+  { entries, awaiting_peer: peer, }
+}
+
+///|
+/// The provisional concurrency limit expires at the first SETTINGS frame,
+/// even if that frame contains no explicit stream limit.
+fn SessionSettings::begin_frame(self : SessionSettings) -> Unit {
+  if self.awaiting_peer {
+    self.entries[3] = 4294967295.0
+    self.awaiting_peer = false
+  }
+}
+
+///|
+fn SessionSettings::store(
+  self : SessionSettings,
+  id : Int32,
+  value : Double,
+) -> Unit {
+  self.entries[id] = value
+}
+
+///|
+fn SessionSettings::snapshot(
+  self : SessionSettings,
+  emit : (Int32, Double) -> Unit,
+) -> Unit {
+  for key, value in self.entries {
+    emit(key, value)
+  }
+}
+
+///|
+extern "js" fn register_settings(
+  create : (Bool, Double) -> SessionSettings,
+  begin : (SessionSettings) -> Unit,
+  store : (SessionSettings, Int32, Double) -> Unit,
+  snapshot : (SessionSettings, (Int32, Double) -> Unit) -> Unit,
+) -> Unit =
+  #| (newSettings, beginSettings, storeSetting, readSettings) => {
+  #|   Object.assign(globalThis.__nodeMbt.http2Codec, {
+  #|     newSettings, beginSettings, storeSetting, readSettings
+  #|   });
+  #| }
+
+///|
 fn field_error(
   kind : String,
   name : String,

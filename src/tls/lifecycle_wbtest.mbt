@@ -50,6 +50,28 @@ test "wire protocol list boundaries" {
 }
 
 ///|
+test "application byte totals ignore handshake traffic and persist after close" {
+  let s = create(false, false)
+  assert_eq(application_bytes(s, true, 5), 5.0)
+  assert_eq(application_bytes(s, false, 2048), 0.0)
+  assert_true(advance(s, "start"))
+  assert_true(advance(s, "pause"))
+  assert_eq(negotiate(s, true), "secureConnect")
+  assert_true(advance(s, "paused"))
+  assert_true(advance(s, "resume"))
+  assert_false(advance(s, "paused"))
+  assert_eq(application_bytes(s, true, 2147483647), 2147483652.0)
+  assert_eq(application_bytes(s, false, 17), 17.0)
+  assert_true(advance(s, "destroy"))
+  assert_eq(application_bytes(s, true, 1), 2147483652.0)
+  assert_eq(application_bytes(s, false, 1), 17.0)
+  assert_false(fragment_size(511))
+  assert_true(fragment_size(512))
+  assert_true(fragment_size(16384))
+  assert_false(fragment_size(16385))
+}
+
+///|
 test "name selection keeps pending data inaccessible" {
   let s = create(true, true)
   assert_true(advance(s, "start"))

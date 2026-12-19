@@ -21,6 +21,9 @@ priv struct Parser {
   mut response_to : String
   mut max_size : Int32
   mut max_fields : Int32
+  // A standalone parser can obtain a fresh maxHeaderPairs limit lazily for
+  // each section. Socket parsers have a fixed field count instead.
+  mut pair_limit : Int32?
   mut join : Bool
   mut phase : Phase
   mut head : Head
@@ -43,6 +46,7 @@ fn Parser::new(
     response_to,
     max_size,
     max_fields,
+    pair_limit: None,
     join,
     phase: Start,
     head: Head::new(),
@@ -58,6 +62,25 @@ fn Parser::new(
 ///|
 fn Parser::idle(self : Parser) -> Bool {
   self.phase is Start && self.header_bytes == 0
+}
+
+///|
+fn Parser::skip_body(self : Parser) -> Unit {
+  if self.event == "headers" {
+    self.phase = Done
+  }
+}
+
+///|
+fn Parser::set_pair_limit(self : Parser, limit : Int32) -> Unit {
+  self.pair_limit = Some(limit)
+}
+
+///|
+fn Parser::next_section(self : Parser) -> Unit {
+  if self.pair_limit is Some(_) {
+    self.pair_limit = Some(-1)
+  }
 }
 
 ///|
@@ -93,6 +116,7 @@ fn ParserPool::release(self : ParserPool, p : Parser) -> Unit {
   }
   p.phase = Start
   p.response_to = ""
+  p.pair_limit = None
   p.head = Head::new()
   p.line.reset()
   p.after_cr = false
@@ -162,6 +186,7 @@ fn Parser::finish_headers(self : Parser) -> Unit raise ParseFailure {
   }
   self.payload = meta.stringify()
   self.event = "headers"
+  self.next_section()
   self.head = Head::new()
   self.header_bytes = 0
 }
@@ -244,6 +269,7 @@ fn Parser::advance(
         self.head.fields.view(self.join).stringify()
       }
       self.head = Head::new()
+      self.next_section()
       self.header_bytes = 0
       self.phase = Start
       break
@@ -288,8 +314,23 @@ fn Parser::advance(
       Failed | Done => break
       Start | Headers | ChunkSize | ChunkEnd | Trailers => {
         let byte = bytes[pos]
+        if self.phase is (Headers | Trailers) &&
+          self.pair_limit == Some(-1) &&
+          !self.after_cr &&
+          byte != b'\r' {
+          self.event = "pairLimit"
+          break
+        }
         pos += 1
         self.header_bytes += 1
+        if byte == b':' &&
+          self.phase is (Headers | Trailers) &&
+          self.pair_limit is Some(max) &&
+          max > 0 &&
+          self.head.fields.raw.length() + 2 > max {
+          self.fail("HPE_HEADER_OVERFLOW")
+          break
+        }
         if self.header_bytes > self.max_size {
           self.fail("HPE_HEADER_OVERFLOW")
           break

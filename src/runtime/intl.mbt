@@ -1,7 +1,7 @@
 ///|
 /// ICU numbers may contain nested spans: grouping separators are shorter
 /// spans inside the integer. The adapter splits at each boundary.
-fn number_field(field : Int, negative : Bool) -> String {
+fn number_field(field : Int32, negative : Bool) -> String {
   match field {
     0 => "integer"
     1 => "fraction"
@@ -21,7 +21,7 @@ fn number_field(field : Int, negative : Bool) -> String {
 }
 
 ///|
-fn date_field(field : Int) -> String {
+fn date_field(field : Int32) -> String {
   match field {
     0 => "era"
     1 | 18 | 20 => "year"
@@ -42,8 +42,8 @@ fn date_field(field : Int) -> String {
 
 ///|
 fn number_precision(
-  minimum : Int,
-  maximum : Int,
+  minimum : Int32,
+  maximum : Int32,
   significant : Bool,
   strip : Bool,
 ) -> String {
@@ -55,7 +55,11 @@ fn number_precision(
   } else {
     "." + "0".repeat(minimum) + "#".repeat(optional)
   }
-  if strip { precision + "/w" } else { precision }
+  if strip {
+    precision + "/w"
+  } else {
+    precision
+  }
 }
 
 ///|
@@ -130,9 +134,9 @@ fn date_symbol(component : String, width : String, cycle : String) -> String {
 
 ///|
 extern "js" fn bind_intl(
-  number_field : (Int, Bool) -> String,
-  date_field : (Int) -> String,
-  precision : (Int, Int, Bool, Bool) -> String,
+  number_field : (Int32, Bool) -> String,
+  date_field : (Int32) -> String,
+  precision : (Int32, Int32, Bool, Bool) -> String,
   rounding : (String) -> String,
   sign : (String, Bool) -> String,
   date_symbol : (String, String, String) -> String,
@@ -143,7 +147,9 @@ extern "js" fn bind_intl(
 
 ///|
 fn install_intl() -> Unit {
-  bind_intl(number_field, date_field, number_precision, rounding_mode, sign_display, date_symbol)
+  bind_intl(
+    number_field, date_field, number_precision, rounding_mode, sign_display, date_symbol,
+  )
 }
 
 ///|

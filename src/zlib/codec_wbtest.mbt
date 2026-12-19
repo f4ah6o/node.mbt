@@ -38,6 +38,23 @@ test "final queued write combines flush requests" {
 }
 
 ///|
+test "convenience buffers grow to one MiB while stream chunks stay fixed" {
+  assert_eq(next_capacity(16384, true), 32768)
+  assert_eq(next_capacity(16384, false), 16384)
+  assert_eq(next_capacity(700000, true), 1048576)
+  assert_eq(next_capacity(1048576, true), 1048576)
+}
+
+///|
+test "a Zstandard frame boundary allows another frame but not strict junk" {
+  let p = Pump::new(11, 2, 128, true)
+  assert_eq(p.advance(8, 5, true, false, true), "again")
+  assert_eq(p.advance(0, 5, true, false, false), "junk")
+  let tolerant = Pump::new(11, 2, 128, false)
+  assert_eq(tolerant.advance(4, 1, true, false, false), "trailing")
+}
+
+///|
 test "Castagnoli supports incremental input" {
   let c = crc32c(b"12345", 0U)
   assert_eq(crc32c(b"6789", c), 0xe3069283U)

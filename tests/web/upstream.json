@@ -27,6 +27,24 @@
     "parallel/test-perf-hooks-timerify-return-value.js": "00ade345e8b3eeffb3962c807919c435e6394582adac2dcbdd6ef9cb416ad2ff",
     "parallel/test-performance-timeline.mjs": "b6b9d304f2ee1862f5059ad5ff5916991913c9b91bf36f24c1235620726bea35",
     "parallel/test-perf-hooks-resourcetiming-fetch.mjs": "f756d3d32b86bf176b6b1429b326abefeb9ffde303b7cc06337b5422d27f0205",
-    "parallel/test-process-exit-after-fetch-throw.js": "f5a12572fb86b27cdc5fbff1da1c13517ceb63e11c995682de3a581be9f5e53b"
+    "parallel/test-process-exit-after-fetch-throw.js": "f5a12572fb86b27cdc5fbff1da1c13517ceb63e11c995682de3a581be9f5e53b",
+    "parallel/test-fetch-mock.js": "91a7523105cf130c44136b87ec84af988ff5312c9205cd0d6643990b903f8b59",
+    "common/fixtures.js": "d2888d150463380169cd553b4289d37136a88b0ec96bc484ed2b1a15a9b31630",
+    "fixtures/test-nodetiming-uvmetricsinfo.js": "32d4b20da8df79ee488ba6167dd9b86980a1df6b65346a3a2cb8d083a226a11c",
+    "parallel/test-perf-hooks-eventlooputilization.js": "b7035a5e12755f4d68ed9fd2a4dcd5688600b67ade07aa399c268ead9e0ff639",
+    "parallel/test-perf-hooks-worker-timeorigin.js": "0d9137ebe53d9d150dbe31881e5b084d636687de8df284bb8986839f51d0ed4b",
+    "parallel/test-performance-nodetiming.js": "1bec52a21bafa8e2456c7854d262793b579bdb6b9622e8442de3cdbdd16dddba",
+    "parallel/test-performance-nodetiming-uvmetricsinfo-worker.js": "b7f063de6bb1208a18755236e721eaf2258c105b9636332b4a4abd6c71fe9465",
+    "parallel/test-performance-nodetiming-uvmetricsinfo.js": "0cf1349f718dd731718af3cff611b8a88bd4fda49df013fcf57c7ac025cb8f32",
+    "parallel/test-perf-hooks-histogram-record-zero.js": "f6ca6d03622d24390bbb9a8cf0358b831b08d364ac284287d56a30a67da7fc14",
+    "parallel/test-perf-hooks-histogram-import.js": "9e432ebdfaa196a45bf12b7a31ef7f0c229c90c14b6c491a196d2a93954823fd",
+    "parallel/test-perf-hooks-histogram-snapshot.js": "d0adfb6d96c22d50746d8db45be9baa0e480883fb93d8b8a42b973f3af2926c4",
+    "parallel/test-perf-hooks-histogram-diff.js": "ede2213d219b20896bcab35b48793f39ee0d841dc6803a5c80b23c3b79116370",
+    "parallel/test-perf-hooks-sliding-window-histogram.js": "2dfa699a78d98ebac2f1a516b246f9db5f9fcbdce9765b76f6855f4b8998a244",
+    "parallel/test-perf-hooks-monitor-event-loop-delay-options.js": "46029dbbea5d4a511f03dcfc0c40ed9331e0b37395cd2c0cdf13317b418e3a0f",
+    "parallel/test-perf-hooks-monitor-event-loop-delay-resolution.js": "7f73a0aa2e4f9ede5055c7caa20b7e0a5fece784b272e75bb532b372d905803f",
+    "parallel/test-perf-hooks-histogram.js": "1ebc11653f228b52cbad5b49aa369424ea3bb77b72393e6d6fa80a66777e30fd",
+    "parallel/test-perf-hooks-timerify-histogram-sync.mjs": "4f47b37cea6bf611f19a8c980bd51514d5f55c8dc65d32256ff8aea22ba2f60e",
+    "parallel/test-perf-hooks-timerify-histogram-async.mjs": "1fecd865e536ceaa3c1683033bafd893f1a91768120caf98c067058fcde5e884"
   }
 }

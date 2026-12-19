@@ -99,7 +99,14 @@ fn Transfer::step(
         return "tooLarge"
       }
       self.position += result.to_int()
-      if self.total > 0 && self.position >= self.total {
+      // fstat reports the complete file size. A borrowed descriptor may
+      // start partway through it, so a short regular-file read ends its
+      // remaining range. A pipe has no known total and still needs EOF.
+      if self.total > 0 &&
+        (
+          self.position >= self.total ||
+          (!self.own && result < self.amount.to_double())
+        ) {
         return self.finish()
       }
     }

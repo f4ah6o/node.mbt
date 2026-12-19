@@ -1,4 +1,4 @@
-"""Small QuickJS metadata hooks used by node:util. Applied only in build/."""
+"""QuickJS metadata and job-lifetime hooks. Applied only in build/."""
 
 
 def adapt_utilities(source: str) -> str:
@@ -8,8 +8,92 @@ def adapt_utilities(source: str) -> str:
     def replace(old: str, new: str) -> None:
         nonlocal source
         if source.count(old) != 1:
-            raise SystemExit("QuickJS stack frame layout changed; review " + old)
+            raise SystemExit("QuickJS layout changed; review " + old)
         source = source.replace(old, new)
+
+    # Match the public TypeError text at the engine throw site. A computed
+    # key that is an object must never run user-defined coercion on this path.
+    for base in ("null", "undefined"):
+        for operation, gerund in (("read", "reading"), ("set", "setting")):
+            replace(f"cannot {operation} property '%s' of {base}",
+                    f"Cannot {operation} properties of {base} ({gerund} '%s')")
+    replace("""        if (JS_IsNull(this_obj) || JS_IsUndefined(this_obj)) {
+            JS_FreeValue(ctx, prop);
+            return JS_ThrowTypeError(ctx, "cannot read property of %s", JS_IsNull(this_obj) ? "null" : "undefined");
+        }""", """        if ((JS_IsNull(this_obj) || JS_IsUndefined(this_obj)) &&
+            (JS_IsObject(prop) || JS_IsSymbol(prop))) {
+            JS_FreeValue(ctx, prop);
+            return JS_ThrowTypeError(ctx, "Cannot read properties of %s", JS_IsNull(this_obj) ? "null" : "undefined");
+        }""")
+
+    # ECMA-262 AddToKeptObjects. QuickJS uses reference counting, so a weak
+    # target can otherwise disappear even before its constructor returns.
+    # Keep one strong reference per WeakRef used in a checkpoint. Worker
+    # runtimes have their own job queue and release their own roots.
+    field = "    struct list_head weakref_list; /* list of JSWeakRefHeader.link */"
+    replace(field, field + """
+    JSValue *nm_kept;
+    int nm_kept_size, nm_kept_capacity;
+    uint64_t nm_kept_epoch;""")
+    field = "BOOL JS_IsJobPending(JSRuntime *rt)"
+    replace(field, """static void nm_clear_kept(JSRuntime *rt)
+{
+    if (rt->nm_kept_size == 0)
+        return;
+    ++rt->nm_kept_epoch;
+    while (rt->nm_kept_size > 0)
+        JS_FreeValueRT(rt, rt->nm_kept[--rt->nm_kept_size]);
+    if (rt->nm_kept_capacity > 1024) {
+        js_free_rt(rt, rt->nm_kept);
+        rt->nm_kept = NULL;
+        rt->nm_kept_capacity = 0;
+    }
+}
+
+""" + field)
+    field = "    if (list_empty(&rt->job_list)) {\n        if (pctx)"
+    replace(field, """    if (list_empty(&rt->job_list))
+        nm_clear_kept(rt);
+""" + field)
+    field = "    JS_FreeValueRT(rt, rt->current_exception);"
+    replace(field, """    nm_clear_kept(rt);
+    js_free_rt(rt, rt->nm_kept);
+    rt->nm_kept = NULL;
+""" + field)
+    field = "} JSWeakRefData;"
+    replace(field, """    uint64_t nm_kept_epoch;
+} JSWeakRefData;
+
+static int nm_keep_weak_target(JSContext *ctx, JSWeakRefData *wrd, JSValueConst target)
+{
+    JSRuntime *rt = ctx->rt;
+    if (wrd->nm_kept_epoch == rt->nm_kept_epoch)
+        return 0;
+    if (rt->nm_kept_size == INT32_MAX) {
+        JS_ThrowOutOfMemory(ctx);
+        return -1;
+    }
+    if (js_resize_array(ctx, (void **)&rt->nm_kept, sizeof(JSValue),
+                        &rt->nm_kept_capacity, rt->nm_kept_size + 1) < 0)
+        return -1;
+    rt->nm_kept[rt->nm_kept_size++] = JS_DupValue(ctx, target);
+    wrd->nm_kept_epoch = rt->nm_kept_epoch;
+    return 0;
+}""")
+    field = "    wrd->target = js_weakref_new(ctx, arg);"
+    replace(field, """    wrd->nm_kept_epoch = ~ctx->rt->nm_kept_epoch;
+    if (nm_keep_weak_target(ctx, wrd, arg) < 0) {
+        js_free(ctx, wrd);
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
+""" + field)
+    replace("    if (js_weakref_is_live(wrd->target)) \n        return JS_DupValue(ctx, wrd->target);",
+            """    if (js_weakref_is_live(wrd->target)) {
+        if (nm_keep_weak_target(ctx, wrd, wrd->target) < 0)
+            return JS_EXCEPTION;
+        return JS_DupValue(ctx, wrd->target);
+    }""")
 
     field = "    int js_mode; /* not supported for C functions */"
     replace(field, field + "\n    uint8_t nm_constructor, nm_toplevel;")
@@ -38,13 +122,38 @@ def adapt_utilities(source: str) -> str:
     JS_FreeValue(ctx, ctx->nm_error_ctor);
     JS_FreeValue(ctx, ctx->nm_stack_renderer);""")
     definition = "static JSValue js_error_constructor(JSContext *ctx, JSValueConst new_target,"
-    replace(definition, "static int nm_capture_error(JSContext *ctx, JSValueConst obj);\n\n" + definition)
+    replace(definition, "static int nm_capture_error(JSContext *ctx, JSValueConst obj, JSValueConst target);\n\n" + definition)
     replace("    build_backtrace(ctx, obj, NULL, 0, 0, JS_BACKTRACE_FLAG_SKIP_FIRST_LEVEL);",
             """    if (JS_IsUndefined(ctx->nm_stack_renderer)) {
         build_backtrace(ctx, obj, NULL, 0, 0, JS_BACKTRACE_FLAG_SKIP_FIRST_LEVEL);
-    } else if (nm_capture_error(ctx, obj) < 0) {
+    } else if (nm_capture_error(ctx, obj, new_target) < 0) {
         goto exception;
     }""")
+    # Point invocation metadata at the callee or 'new', as V8 does. Keep
+    # the opening parenthesis for computed calls and optional invocations.
+    # This changes line/column records only, without rewriting guest source.
+    field = "    BOOL accept_lparen = (parse_flags & PF_POSTFIX_CALL) != 0;"
+    replace(field, field + """
+    const uint8_t *nm_call_ptr = (s->token.val == TOK_IDENT ||
+        s->token.val == TOK_NEW || s->token.val == TOK_SUPER) ? s->token.ptr : NULL;""")
+    replace("        parse_func_call:\n            op_token_ptr = s->token.ptr;",
+            """        parse_func_call:
+            op_token_ptr = nm_call_ptr && !has_optional_chain ? nm_call_ptr : s->token.ptr;""")
+    replace("        parse_property:\n            emit_source_pos(s, op_token_ptr);",
+            """        parse_property:
+            nm_call_ptr = s->token.ptr;
+            emit_source_pos(s, op_token_ptr);""")
+    replace("        parse_array_access:\n            prev_op = get_prev_opcode(fd);",
+            """        parse_array_access:
+            nm_call_ptr = NULL;
+            prev_op = get_prev_opcode(fd);""")
+    replace("            call_type = FUNC_CALL_NORMAL;\n        } else if (s->token.val == '.') {",
+            """            call_type = FUNC_CALL_NORMAL;
+            nm_call_ptr = NULL;
+        } else if (s->token.val == '.') {""")
+    replace("                /* new operator on an object */\n                emit_source_pos(s, s->token.ptr);",
+            """                /* new operator on an object */
+                emit_source_pos(s, nm_call_ptr);""")
     # util.inspect needs an object's construction name even after a class
     # instance loses its prototype. Keep only an atom, never the constructor.
     # JS_CLASS_OBJECT has no dedicated union member. Preserve its opaque slot
@@ -88,6 +197,8 @@ def adapt_utilities(source: str) -> str:
     # failed read from a failed write in the resulting TypeError diagnostic.
     replace("private class field '%s' does not exist",
             "Cannot read private member %s from an object whose class did not declare it")
+    replace('JS_ThrowTypeError(ctx, "proxy: target property must be present in proxy ownKeys");',
+            """JS_ThrowTypeErrorAtom(ctx, "'ownKeys' on proxy: trap result did not include '%s'", tab2[i].atom);""")
     replace("        JS_ThrowTypeErrorPrivateNotFound(ctx, prop);\n    fail:",
             """        JS_ThrowTypeErrorAtom(ctx, "Cannot write private member %s to an object whose class did not declare it", prop);
     fail:""")
@@ -110,6 +221,91 @@ JSValue nm_qjs_constructor_name(JSContext *ctx, JSValueConst obj)
 }
 // JS_GetClassID reads the engine tag without invoking JS getters or unwrapping
 // proxies. Do not export class IDs or raw opaque handles through the adapter.
+// Typed arrays store integer indices in their backing buffer. Only their
+// additional own properties live in the shape. Preserve string-before-symbol
+// order without allocating a JS key for each byte of a multi-megabyte view.
+JSValue nm_qjs_view_keys(JSContext *ctx, JSValueConst value, int symbols, int enumerable_only)
+{
+    if (!JS_IsObject(value))
+        return JS_UNDEFINED;
+    JSObject *obj = JS_VALUE_GET_OBJ(value);
+    if (obj->class_id < JS_CLASS_UINT8C_ARRAY || obj->class_id > JS_CLASS_FLOAT64_ARRAY)
+        return JS_UNDEFINED;
+    JSValue result = JS_NewArray(ctx);
+    if (JS_IsException(result))
+        return JS_EXCEPTION;
+    JSShape *shape = obj->shape;
+    uint32_t index = 0;
+    for (int pass = 0; pass <= !!symbols; pass++) {
+        JSShapeProperty *prop = get_shape_prop(shape);
+        JSAtomKindEnum kind = pass ? JS_ATOM_KIND_SYMBOL : JS_ATOM_KIND_STRING;
+        for (uint32_t i = 0; i < shape->prop_count; i++, prop++) {
+            if (prop->atom == JS_ATOM_NULL ||
+                (enumerable_only && !(prop->flags & JS_PROP_ENUMERABLE)) ||
+                JS_AtomGetKind(ctx, prop->atom) != kind)
+                continue;
+            JSValue key = JS_AtomToValue(ctx, prop->atom);
+            if (JS_IsException(key) ||
+                JS_DefinePropertyValueUint32(ctx, result, index++, key, JS_PROP_C_W_E) < 0) {
+                JS_FreeValue(ctx, result);
+                return JS_EXCEPTION;
+            }
+        }
+    }
+    return result;
+}
+
+/* Only public Map/Set records are visible. Don't call next() or unlock the
+   record pinned by an existing iterator. Its owner remains rooted throughout
+   the walk. Defining own properties avoids invoking user-provided setters. */
+JSValue nm_qjs_preview_entries(JSContext *ctx, JSValueConst value,
+                               uint32_t limit, int count)
+{
+    JSClassID id = JS_GetClassID(value);
+    JSMapIteratorData *it = NULL;
+    if (id == JS_CLASS_MAP_ITERATOR || id == JS_CLASS_SET_ITERATOR) {
+        it = JS_GetOpaque(value, id);
+        if (!it) return JS_UNDEFINED;
+        value = it->obj;
+        id = id == JS_CLASS_MAP_ITERATOR ? JS_CLASS_MAP : JS_CLASS_SET;
+    }
+    if (id != JS_CLASS_MAP && id != JS_CLASS_SET) return JS_UNDEFINED;
+    BOOL is_set = id == JS_CLASS_SET;
+    JSIteratorKindEnum kind = it ? it->kind :
+        (is_set ? JS_ITERATOR_KIND_VALUE : JS_ITERATOR_KIND_KEY_AND_VALUE);
+    BOOL pairs = kind == JS_ITERATOR_KIND_KEY_AND_VALUE;
+    JSMapState *state = JS_GetOpaque(value, id);
+    JSValue entries = JS_NewArray(ctx);
+    if (JS_IsException(entries)) return JS_EXCEPTION;
+    uint32_t total = 0;
+    if (state) {
+        struct list_head *el = it && it->cur_record ?
+            it->cur_record->link.next : state->records.next;
+        for (; el != &state->records; el = el->next) {
+            JSMapRecord *record = list_entry(el, JSMapRecord, link);
+            if (record->empty) continue;
+            if (total++ >= limit) continue;
+            JSValueConst fields[2] = {record->key, is_set ? record->key : record->value};
+            JSValue item = pairs ? js_create_array(ctx, 2, fields) :
+                JS_DupValue(ctx, fields[kind == JS_ITERATOR_KIND_VALUE]);
+            if (JS_IsException(item) ||
+                JS_DefinePropertyValueUint32(ctx, entries, total - 1, item, JS_PROP_C_W_E) < 0) {
+                JS_FreeValue(ctx, entries);
+                return JS_EXCEPTION;
+            }
+        }
+    }
+    JSValue fields[3] = { entries, JS_NewBool(ctx, pairs), JS_NewUint32(ctx, total) };
+    return js_create_array_free(ctx, count ? 3 : 2, fields);
+}
+
+/* Query revocation without a trap or exposing the target and handler. */
+int nm_qjs_proxy_revoked(JSValueConst value)
+{
+    JSProxyData *data = JS_GetOpaque(value, JS_CLASS_PROXY);
+    return data && data->is_revoked;
+}
+
 const char *nm_qjs_object_kind(JSValueConst value)
 {
     JSClassID id = JS_GetClassID(value);
@@ -208,16 +404,31 @@ JSValue nm_qjs_assertion_line(JSContext *ctx)
         }
         const char *stop = memchr(start, '\n', end - start);
         if (!stop) stop = end;
-        if (stop - start > 8192) break;
         int offset = column - (line == first ? first_column : 1);
         // Engine positions count Unicode code points, JS uses UTF-16.
         int units = 0;
-        for (const char *p = start; p < stop && offset > 0; ++p) {
-            uint8_t c = (uint8_t)*p;
+        const char *at = start;
+        while (at < stop && offset > 0) {
+            uint8_t c = (uint8_t)*at++;
             if ((c & 0xc0) != 0x80) {
                 units += c >= 0xf0 ? 2 : 1;
                 offset--;
             }
+        }
+        // Bound source retained for diagnostics around the call, not the
+        // beginning of the line. Minified files can contain very long lines.
+        if (at - start > 4096) {
+            start = at - 4096;
+            while (start < stop && ((uint8_t)*start & 0xc0) == 0x80) start++;
+            units = 0;
+            for (const char *p = start; p < at; ++p) {
+                uint8_t c = (uint8_t)*p;
+                if ((c & 0xc0) != 0x80) units += c >= 0xf0 ? 2 : 1;
+            }
+        }
+        if (stop - start > 8192) {
+            stop = start + 8192;
+            while (stop > start && ((uint8_t)*stop & 0xc0) == 0x80) stop--;
         }
         JSValue out = JS_NewObjectProto(ctx, JS_NULL);
         if (JS_IsException(out)) return out;
@@ -313,7 +524,7 @@ static JSValue nm_stack_accessor(JSContext *ctx, JSValueConst receiver, int argc
     return JS_UNDEFINED;
 }
 
-static int nm_capture_error(JSContext *ctx, JSValueConst obj)
+static int nm_capture_error(JSContext *ctx, JSValueConst obj, JSValueConst target)
 {
     JSAtom key = JS_NewAtom(ctx, "stackTraceLimit");
     if (key == JS_ATOM_NULL) return -1;
@@ -329,7 +540,9 @@ static int nm_capture_error(JSContext *ctx, JSValueConst obj)
         double count;
         if (JS_ToFloat64(ctx, &count, property->u.value) < 0) goto fail;
         uint32_t limit = !(count > 0) ? 0 : count >= UINT32_MAX ? UINT32_MAX : (uint32_t)count;
-        JSValue frames = nm_qjs_call_sites(ctx, JS_GetActiveFunction(ctx), limit);
+        // In a derived error class, skip through the outermost constructor
+        // (new.target), including intermediate super() calls.
+        JSValue frames = nm_qjs_call_sites(ctx, target, limit);
         if (JS_IsException(frames) || JS_SetPropertyUint32(ctx, state, 0, frames) < 0) goto fail;
     }
     JSValue getter = JS_NewCFunctionData(ctx, nm_stack_accessor, 0, 0, 1, &state);

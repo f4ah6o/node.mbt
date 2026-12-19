@@ -72,6 +72,27 @@ fn Flow::consume(self : Flow, count : Int32, ready : Bool) -> Int32 {
 }
 
 ///|
+/// On an orderly secure client close, let the server finish its GOAWAY and
+/// TLS shutdown before half-closing TCP. A peer need not reply to GOAWAY,
+/// so after a bounded grace period the client initiates normal TLS shutdown.
+/// The TLS layer still verifies close_notify in either order.
+fn shutdown_action(
+  writing : Bool,
+  graceful : Bool,
+  secure_client : Bool,
+  peer_done : Bool,
+  elapsed : Bool,
+) -> String {
+  if writing {
+    "flush"
+  } else if graceful && secure_client && !peer_done && !elapsed {
+    "awaitPeer"
+  } else {
+    "end"
+  }
+}
+
+///|
 /// The server diagnostics event carries Node's local stream flags. The
 /// corresponding client event carries the received HEADERS frame flags.
 fn Flow::diagnostic_flags(self : Flow, head : Bool, trailers : Bool) -> Int32 {
@@ -105,10 +126,11 @@ extern "js" fn register(
   step : (Flow, String) -> Bool,
   consume : (Flow, Int32, Bool) -> Int32,
   diagnostic_flags : (Flow, Bool, Bool) -> Int32,
+  shutdown : (Bool, Bool, Bool, Bool, Bool) -> String,
 ) -> Unit =
-  #| (valid, pack, unpack, fieldError, requestKind, defaultEnd, bodyAllowed, fileLength, flow, step, consume, diagnosticFlags) => {
+  #| (valid, pack, unpack, fieldError, requestKind, defaultEnd, bodyAllowed, fileLength, flow, step, consume, diagnosticFlags, shutdown) => {
   #|   globalThis.__nodeMbt.http2Codec = {
-  #|     valid, pack, unpack, fieldError, requestKind, defaultEnd, bodyAllowed, fileLength, flow, step, consume, diagnosticFlags
+  #|     valid, pack, unpack, fieldError, requestKind, defaultEnd, bodyAllowed, fileLength, flow, step, consume, diagnosticFlags, shutdown
   #|   };
   #| }
 
@@ -127,11 +149,18 @@ pub fn install() -> Unit {
     Flow::step,
     Flow::consume,
     Flow::diagnostic_flags,
+    shutdown_action,
   )
   register_origins(
     Origins::new,
     Origins::merge,
     Origins::snapshot,
     Origins::forget,
+  )
+  register_settings(
+    SessionSettings::new,
+    SessionSettings::begin_frame,
+    SessionSettings::store,
+    SessionSettings::snapshot,
   )
 }

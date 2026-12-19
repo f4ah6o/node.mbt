@@ -142,6 +142,11 @@ test "UDP reconnect and cancellation preserve one-shot close" {
 ///|
 test "resolution retries and one-shot completion" {
   let q = resolution("demo.test", 1, 2, 2)
+  for status in [1, 2, 3, 4, 5] {
+    assert_false(retry_resolution(response_error(status)))
+  }
+  assert_true(retry_resolution("ETIMEOUT"))
+  assert_true(retry_resolution("ECONNREFUSED"))
   for i in [0, 1, 0, 1, -1] {
     assert_eq(next_server(q), i)
   }
@@ -152,9 +157,14 @@ test "resolution retries and one-shot completion" {
 ///|
 test "aliases must start at the requested name" {
   let q = resolution("a.test.", 1, 2, 1)
-  assert_true(add_alias(q, "A.test", "alias.test."))
-  assert_false(add_alias(q, "other.test", "foreign.test"))
-  assert_false(add_alias(q, "alias.test", "a.test"))
+  assert_true(add_alias(q, "A.test", "alias.test.", 30))
+  assert_false(add_alias(q, "other.test", "foreign.test", 2))
+  assert_false(add_alias(q, "alias.test", "a.test", 20))
+  assert_true(add_alias(q, "alias.test", "final.test", 45))
+  assert_eq(address_ttl(q, "FINAL.TEST.", 50), 30)
+  assert_eq(address_ttl(q, "final.test", 10), 10)
+  assert_true(answer_priority(28) < answer_priority(15))
+  assert_true(answer_priority(2) < answer_priority(16))
   assert_true(accepts(q, "Alias.TEST", 1))
   assert_false(accepts(q, "alias.test", 28))
   assert_false(accepts(q, "foreign.test", 1))

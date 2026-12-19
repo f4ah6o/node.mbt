@@ -116,6 +116,7 @@ fn position(text : String, columns : Int32, tabs : Int32) -> FixedArray[Int32] {
       (code >= 0xac00 && code <= 0xd7a3) ||
       (code >= 0xf900 && code <= 0xfaff) ||
       (code >= 0xff01 && code <= 0xff60) ||
+      (code >= 0xffe0 && code <= 0xffe6) ||
       (code >= 0x1f300 && code <= 0x1faff) ||
       (code >= 0x20000 && code <= 0x3fffd) {
       2
@@ -162,4 +163,6 @@ pub fn install() -> Unit {
     position,
   )
   install_keys()
+  install_editing()
+  install_history()
 }

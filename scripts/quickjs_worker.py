@@ -274,4 +274,22 @@ def adapt_worker(source: str) -> str:
     }
     if (ret != 0 && ret != ETIMEDOUT)
         return JS_ThrowInternalError(ctx, "Atomics.wait failed");""")
-    return _async_wait(_budgets(source[:first] + wait + source[last:]))
+    # Length tracking on a resizable backing store is an internal slot. The
+    # public accessors cannot distinguish a tracking view from a fixed view at
+    # the initial length without changing the buffer, which may destroy data.
+    return _async_wait(_budgets(source[:first] + wait + source[last:])) + """
+int nm_qjs_view_flags(JSValueConst value)
+{
+    JSClassID id = JS_GetClassID(value);
+    if (id < JS_CLASS_UINT8C_ARRAY || id > JS_CLASS_DATAVIEW)
+        return -1;
+    JSObject *obj = JS_VALUE_GET_OBJ(value);
+    JSTypedArray *view = obj->u.typed_array;
+    if (!view || (id == JS_CLASS_DATAVIEW ? dataview_is_oob(obj)
+                                             : typed_array_is_oob(obj)))
+        return -1;
+    JSArrayBuffer *buffer = view->buffer->u.array_buffer;
+    int rab = !buffer->shared && array_buffer_is_resizable(buffer);
+    return (view->track_rab ? 1 : 0) | (rab ? 2 : 0);
+}
+"""

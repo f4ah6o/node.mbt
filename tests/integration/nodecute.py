@@ -2,6 +2,7 @@
 """Build and exercise paired nodecute and emoon copies. See README.md."""
 
 import argparse
+import ast
 import hashlib
 import json
 import os
@@ -15,13 +16,16 @@ import time
 HERE = Path(__file__).resolve().parent
 SOURCES = json.loads((HERE / 'sources.json').read_text())
 NODE = 'node-v26.15.0.tar.xz'
-STEPS = ('prepare', 'configure', 'compile', 'stage', 'embed', 'test', 'loader')
+STEPS = ('prepare', 'configure', 'compile', 'js2c', 'stage', 'embed', 'test', 'loader', 'contexts')
 # Keep auto-detected features (e.g. Temporal via a local Rust installation) identical.
 NODE_ENV = {'PATH': '/usr/local/bin:/usr/bin:/bin'}
 EMOON_EXE = 'moon/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe'
 VM_TESTS = ('ipc_send', 'main_loader_ipc', 'main_loader_authority', 'menu_quit',
             'protocol_load_url_virtual', 'preload_document', 'web_primitives', 'web_request',
-            'electron_virtual_module', 'svg_parser', 'ws_client', 'ws_owner', 'ws_wire')
+            'electron_virtual_module', 'svg_parser', 'ws_client', 'ws_owner', 'ws_wire',
+            'preload_sandbox_isolation')
+APP_GROUPS = ('semver', 'commander', 'yaml', 'tsc', 'prettier', 'acorn', 'marked',
+              'eslint', 'webpack', 'babel', 'terser', 'postcss', 'asar')
 
 
 def sha256(path):
@@ -61,7 +65,8 @@ class Pair:
         self.label = 'common'
 
     def run(self, name, argv, *, cwd=None, env=None, timeout=300, required=True,
-            stdin=None, contains=(), excludes=(), stderr_contains=(), expected_code=0):
+            stdin=None, contains=(), excludes=(), stderr_contains=(), expected_code=0,
+            skip_prefix=None):
         """A command receipt is visible while building, including interrupted runs."""
         directory = cwd or self.work
         prefix = self.label + '.' + name + '.'
@@ -85,17 +90,19 @@ class Pair:
                 record.update(status='TIMEOUT', code=None)
             except OSError as error:
                 record.update(status='NOT_RUN', code=None, reason=str(error))
-        if record['status'] == 'PASS' and (contains or excludes or stderr_contains):
+        if record['status'] == 'PASS' and (contains or excludes or stderr_contains or skip_prefix):
             result = (self.output / record['stdout']).read_text()
             errors = (self.output / record['stderr']).read_text()
             missing = [s for s in contains if s not in result]
             missing += ['stderr: ' + s for s in stderr_contains if s not in errors]
             unexpected = [s for s in excludes if s in result]
-            if missing or unexpected:
+            if skip_prefix and result.startswith(skip_prefix):
+                record.update(status='SKIP', reason=result.strip())
+            elif missing or unexpected:
                 record.update(status='DIFF', missing=missing, unexpected=unexpected)
         record.update(finished=time.time())
         write_json(receipt, record)
-        if record['status'] != 'PASS':
+        if record['status'] not in ('PASS', 'SKIP'):
             self.failures.append(prefix[:-1])
             if required:
                 raise RuntimeError(f"Command failed, see {receipt}")
@@ -216,6 +223,37 @@ class Pair:
         self.verify_pair()
         self.run('build', ['nice', '-n', '10', 'make', f'-j{self.jobs}', 'V=0'],
                  cwd=self.src, env=NODE_ENV, timeout=None)
+
+    def js2c(self):
+        """Check actual v26 generated C++ literals independently of the runtime trace."""
+        source = self.src / 'out/Release/obj/gen/node_javascript.cc'
+        remaining = source.read_bytes()
+        details = {'file': str(source), 'file_sha256': sha256(source)}
+        for name in ('path', 'config'):
+            start = remaining.index(f'static const uint8_t *{name}_raw'.encode())
+            end = remaining.index(b'\n', remaining.index(f'{name}_resource({name}_raw,'.encode(), start))
+            literal = remaining[start:end].split(b'uint8_t*>(', 1)[1].split(
+                b');static StaticExternalOneByteResource ', 1)[0]
+            # js2c emits raw ASCII literals and escaped Latin-1 octets for
+            # one-byte V8 strings. Hash their JS source in UTF-8.
+            if literal.startswith(b'R"'):
+                octets = literal.split(b'(', 1)[1].rsplit(b')', 1)[0]
+            else:
+                octets = ast.literal_eval('b' + literal.decode('ascii'))
+            data = octets.decode('latin1').encode('utf-8')
+            if name == 'path':
+                details['path_sha256'] = hashlib.sha256(data).hexdigest()
+                details['status'] = 'PASS' if data == (self.src / 'lib/path.js').read_bytes() else 'DIFF'
+            else:
+                config = json.loads(data)
+                config['variables'].pop('node_js2c_override_file', None)
+                normalized = json.dumps(config, sort_keys=True).encode()
+                details['config_sha256'] = hashlib.sha256(normalized).hexdigest()
+            remaining = remaining[:start] + remaining[end:]
+        details['other_sources_sha256'] = hashlib.sha256(remaining).hexdigest()
+        write_json(self.output / f'{self.label}.js2c.json', details)
+        if details['status'] != 'PASS':
+            self.failures.append(self.label + '.js2c')
 
     def stage(self):
         plan = self.run('manifest', ['moon', 'run', '--target', 'native', '.', '--',
@@ -385,6 +423,73 @@ class Pair:
                                             'importModuleDynamicallyForEmbedder')))
         write_json(self.output / f'{self.label}.loader.json', results)
 
+    def contexts(self):
+        """Run IPC and isolated-context checks against the actual staged v26 libraries."""
+        self.env.pop('HOME', None)
+        suite = self.emoon / 'tests/acceptance'
+        shim = self.emoon / 'native/libnode_shim'
+        library = self.smoke_dir / 'libemoon_node_shim.a'
+        headers = self.stage_dir / 'include/node'
+        build = self.work / (self.label + '-contexts')
+        build.mkdir(exist_ok=True)
+        # The upstream shell runner pins 24.22.3. Compile its fixture against
+        # the actual v26 headers, recording any incompatibility separately.
+        addon = build / 'window_callback.node'
+        receipt = self.run('hosted-build', ['nice', '-n', '10', 'c++', '-std=c++20',
+                           '-O2', '-UNDEBUG', '-fPIC', '-shared', '-pthread',
+                           '-DEMOON_HAS_LIBNODE=1', '-isystem', headers, '-I', shim / 'include',
+                           '-I', shim / 'src', suite / 'window_callback.cpp', '-o', addon],
+                           cwd=build, required=False)
+        if json.loads(receipt.with_suffix('.json').read_text())['status'] == 'PASS':
+            self.run('main-reply', [self.src / 'out/Release/node', suite / 'main_reply.mjs',
+                     addon], cwd=build, required=False, timeout=60)
+        else:
+            write_json(self.output / f'{self.label}.main-reply.json',
+                       dict(status='NOT_RUN', reason='hosted-build failed'))
+
+        test = suite / 'structured_clone.mjs'
+        self.run('clone-upstream', [self.node, test], cwd=build, required=False,
+                 env={'EMOON_SHIM_LIB': str(library)}, skip_prefix='structuredClone test skipped:',
+                 contains=['structuredClone isolated preload/renderer PASS'])
+        # Keep the original test result above. Its JS driver looks under a
+        # fixed v24 directory. Build its literal C++ probe unmodified for v26.
+        source = test.read_text().split('const harnessSource = String.raw`', 1)[1].split('`', 1)[0]
+        if '${' in source or 'int main() {' not in source:
+            raise ValueError('Unexpected structuredClone harness source')
+        cpp = build / 'structured_clone.cpp'
+        cpp.write_text(source)
+        executable = build / 'structured_clone'
+        receipt = self.run('clone-build', ['nice', '-n', '10', 'c++', '-std=c++20', '-O0',
+                 '-I', shim / 'include', '-I', headers, cpp, '-o', executable,
+                 library, '@' + str(self.smoke_dir / 'libnode.rsp'), '-pthread', '-ldl', '-lm'],
+                 cwd=build, required=False)
+        if json.loads(receipt.with_suffix('.json').read_text())['status'] != 'PASS':
+            write_json(self.output / f'{self.label}.clone-native.json',
+                       dict(status='NOT_RUN', reason='clone-build failed'))
+            return
+        result = self.run('clone-native', [executable], cwd=build, timeout=15, required=False,
+                          contains=['preload={"pass":true', 'renderer={"pass":true'])
+        summary = {'source_sha256': sha256(cpp), 'executable_sha256': sha256(executable)}
+        for line in result.read_text().splitlines():
+            name, _, data = line.partition('=')
+            if name in ('preload', 'renderer'):
+                record = json.loads(data)
+                summary[name] = dict(passed=record['pass'], checks=len(record['checks']),
+                                     rejections=len(record['rejections']))
+        write_json(self.output / f'{self.label}.clone-details.json', summary)
+
+    def apps(self, modules):
+        """Reuse the package fixtures and entrypoints of the standalone CLI suite."""
+        self.env.pop('HOME', None)
+        for name, program in [('node', self.src / 'out/Release/node'),
+                              ('shim', self.smoke), ('emoon', self.binary)]:
+            result = self.output / f'{self.label}.{name}-apps.json'
+            self.run(name + '-apps-suite', [sys.executable, HERE.parent / 'apps/run.py',
+                     '--node', self.node, '--runtime', program, '--modules', modules.resolve(),
+                     '--semver', self.src / 'deps/npm/node_modules/semver', '--out', result,
+                     *(['--as-node'] if name != 'node' else []), *APP_GROUPS],
+                     cwd=self.temp, required=False, timeout=900)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -394,7 +499,9 @@ def main():
     parser.add_argument('--node', default=os.environ.get('NODE26', 'node'))
     parser.add_argument('--jobs', default=5, type=int)
     parser.add_argument('--variant', choices=['baseline', 'replacement'])
-    parser.add_argument('--step', action='append', choices=STEPS)
+    parser.add_argument('--step', action='append', choices=(*STEPS, 'apps'))
+    parser.add_argument('--modules', type=Path, default=HERE.parent / 'apps/node_modules',
+                        help='Existing dependencies from tests/apps for the optional --step apps')
     options = parser.parse_args()
     if options.jobs < 1:
         parser.error('--jobs must be positive')
@@ -408,6 +515,8 @@ def main():
             for step in STEPS[1:]:
                 if step in steps:
                     getattr(pair, step)()
+            if 'apps' in steps:
+                pair.apps(options.modules)
     if pair.failures:
         raise SystemExit('Failed checks: ' + ', '.join(pair.failures))
 

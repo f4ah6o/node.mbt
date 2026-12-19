@@ -171,10 +171,26 @@ fn glob_tokens(
         cursor += 1
       }
     }
+    let named = end != i && pattern[i:end].contains("[:")
     for index = text.length() - 1; index >= 0; index = index - 1 {
+      if named &&
+        index + 1 < text.length() &&
+        text[index] >= 0xd800 &&
+        text[index] <= 0xdbff &&
+        text[index + 1] >= 0xdc00 &&
+        text[index + 1] <= 0xdfff {
+        let scalar = 0x10000 +
+          (text[index].to_int() - 0xd800) * 1024 +
+          text[index + 1].to_int() -
+          0xdc00
+        reachable[index + 2] = reachable[index] &&
+          class_matches(pattern, i + 1, end, scalar)
+        reachable[index + 1] = false
+        continue
+      }
       reachable[index + 1] = reachable[index] &&
         (if end != i {
-          class_matches(pattern, i + 1, end, text[index])
+          class_matches(pattern, i + 1, end, text[index].to_int())
         } else {
           token == 63 || token == text[index]
         })
@@ -203,25 +219,49 @@ fn glob_segment(text : String, pattern : String) -> Bool {
 }
 
 ///|
-fn class_member(name : StringView, value : UInt16) -> Bool {
-  let digit = value >= 48 && value <= 57
-  let upper = value >= 65 && value <= 90
-  let lower = value >= 97 && value <= 122
+/// Use the JS engine's Unicode property tables for named bracket classes.
+/// Patterns and character ranges are still interpreted in MoonBit.
+extern "js" fn unicode_category(value : Int32) -> String =
+  #| value => {
+  #|   const ch = String.fromCodePoint(value);
+  #|   if (/\p{Lu}/u.test(ch)) return 'Lu';
+  #|   if (/\p{Ll}/u.test(ch)) return 'Ll';
+  #|   if (/[\p{L}\p{Nl}]/u.test(ch)) return 'Letter';
+  #|   if (/\p{Nd}/u.test(ch)) return 'Nd';
+  #|   if (/\p{Pc}/u.test(ch)) return 'Pc';
+  #|   if (/\p{P}/u.test(ch)) return 'P';
+  #|   if (/\p{Zs}/u.test(ch)) return 'Zs';
+  #|   if (/\p{Z}/u.test(ch)) return 'Z';
+  #|   if (/\p{Cc}/u.test(ch)) return 'Cc';
+  #|   if (/\p{C}/u.test(ch)) return 'C';
+  #|   return '';
+  #| }
+
+///|
+fn class_member(name : StringView, value : Int32) -> Bool {
+  let category = unicode_category(value)
+  let letter = category == "Lu" || category == "Ll" || category == "Letter"
+  let other = category == "C" || category == "Cc"
+  let separator = category == "Z" || category == "Zs"
   match name {
-    "digit" => digit
-    "alpha" => upper || lower
-    "alnum" => upper || lower || digit
-    "upper" => upper
-    "lower" => lower
-    "xdigit" => digit || (upper && value <= 70) || (lower && value <= 102)
-    "space" => (value >= 9 && value <= 13) || value == 32
-    "blank" => value == 9 || value == 32
-    "cntrl" => value < 32 || value == 127
+    "digit" => category == "Nd"
+    "alpha" => letter
+    "alnum" => letter || category == "Nd"
+    "upper" => category == "Lu"
+    "lower" => category == "Ll"
+    "xdigit" =>
+      (value >= 48 && value <= 57) ||
+      (value >= 65 && value <= 70) ||
+      (value >= 97 && value <= 102)
+    "space" => separator || (value >= 9 && value <= 13)
+    "blank" => category == "Zs" || value == 9
+    "cntrl" => category == "Cc"
     "ascii" => value < 128
-    "graph" => value > 32 && value < 127
-    "print" => value >= 32 && value < 127
-    "punct" => value > 32 && value < 127 && !upper && !lower && !digit
-    "word" => upper || lower || digit || value == 95
+    "graph" => !other && !separator
+    // v26.15.0's bundled minimatch maps [:print:] to Unicode category C.
+    "print" => other
+    "punct" => category == "P" || category == "Pc"
+    "word" => letter || category == "Nd" || category == "Pc"
     _ => false
   }
 }
@@ -231,7 +271,7 @@ fn class_matches(
   pattern : String,
   start : Int32,
   end : Int32,
-  value : UInt16,
+  value : Int32,
 ) -> Bool {
   let negate = pattern[start] == 33 || pattern[start] == 94
   let mut i = if negate { start + 1 } else { start }
@@ -250,12 +290,12 @@ fn class_matches(
       }
     }
     if i + 2 < end && pattern[i + 1] == 45 {
-      if value >= pattern[i] && value <= pattern[i + 2] {
+      if value >= pattern[i].to_int() && value <= pattern[i + 2].to_int() {
         return !negate
       }
       i += 3
     } else {
-      if value == pattern[i] {
+      if value == pattern[i].to_int() {
         return !negate
       }
       i += 1
@@ -265,35 +305,109 @@ fn class_matches(
 }
 
 ///|
-fn glob_parts(path : String, windows : Bool) -> Array[String] {
-  let input = if windows { path.replace_all(old="\\", new="/") } else { path }
+/// Glob patterns accept either separator. A POSIX filename can still contain
+/// a literal backslash. Keep the extra empty root of a Windows UNC path.
+fn glob_parts(path : String, windows : Bool, pattern : Bool) -> Array[String] {
+  let input = if windows || pattern {
+    path.replace_all(old="\\", new="/")
+  } else {
+    path
+  }
+  let raw : Array[String] = []
+  if input.has_prefix("/") {
+    raw.push("")
+    if windows && input.has_prefix("//") && input.length() > 2 && input[2] != 47 {
+      raw.push("")
+    }
+  }
+  for name in input.split("/") {
+    if !name.is_empty() {
+      raw.push(name.to_owned())
+    }
+  }
+  if input.has_suffix("/") {
+    raw.push("")
+  }
   let parts : Array[String] = []
-  for part in input.split("/") {
-    if part == "" && !parts.is_empty() {
+  for i, part in raw {
+    // An interior '.' is redundant. Leading './' and trailing '/.' can
+    // carry meaning for a glob, so ordinary path.normalize is unsuitable.
+    if part == "." && i > 0 && i + 1 < raw.length() {
       continue
     }
-    if part == ".." && !parts.is_empty() {
+    if !parts.is_empty() {
       let last = parts[parts.length() - 1]
-      if last != "" && last != ".." && last != "**" && last != "." {
+      if pattern && part == "**" && last == "**" {
+        continue
+      }
+      if part == ".." &&
+        last != "" &&
+        last != ".." &&
+        last != "**" &&
+        last != "." &&
+        !(!pattern && windows && last.length() == 2 && drive(last)) {
         ignore(parts.pop())
+        if pattern &&
+          parts.is_empty() &&
+          i + 1 < raw.length() &&
+          raw[i + 1] == "**" {
+          parts.push(".")
+        }
         continue
       }
     }
-    parts.push(part.to_owned())
+    parts.push(part)
   }
-  if input.length() > 0 && input.has_suffix("/") {
+  if parts.is_empty() {
     parts.push("")
+  } else if parts.length() == 2 &&
+    parts[0] == "." &&
+    (parts[1] == "." || parts[1] == "") {
+    ignore(parts.pop())
   }
   parts
 }
 
 ///|
-fn glob_path(segments : Array[String], pattern : String) -> Bool {
+fn glob_drive(parts : Array[String]) -> Int32? {
+  let i = if parts.length() > 3 &&
+    parts[0] == "" &&
+    parts[1] == "" &&
+    parts[2] == "?" {
+    3
+  } else {
+    0
+  }
+  if parts[i].length() == 2 && drive(parts[i]) {
+    Some(i)
+  } else {
+    None
+  }
+}
+
+///|
+fn glob_path(
+  segments : Array[String],
+  tokens : Array[String],
+  windows : Bool,
+) -> Bool {
   let count = segments.length()
   let row = FixedArray::make(count + 1, false)
-  row[0] = true
-  let tokens = glob_parts(pattern, true)
+  // The drive letter compares case-insensitively, even when the following
+  // filename remains case-sensitive. Accept the extended drive prefix.
+  let (start, first) = if windows &&
+    glob_drive(segments) is Some(a) &&
+    glob_drive(tokens) is Some(b) &&
+    fold(segments[a]) == fold(tokens[b]) {
+    (a + 1, b + 1)
+  } else {
+    (0, 0)
+  }
+  row[start] = true
   for i, token in tokens {
+    if i < first {
+      continue
+    }
     if token == "**" {
       if i + 1 == tokens.length() {
         row[count] = false
@@ -338,8 +452,10 @@ fn glob_range(body : StringView) -> Array[String]? {
     (Some(start), Some(end)) => (start, end, false)
     _ if first.length() == 1 &&
       last.length() == 1 &&
-      class_member("alpha", first[0]) &&
-      class_member("alpha", last[0]) =>
+      first[0] < 128 &&
+      last[0] < 128 &&
+      class_member("alpha", first[0].to_int()) &&
+      class_member("alpha", last[0].to_int()) =>
       (first[0].to_int(), last[0].to_int(), true)
     _ => return None
   }
@@ -441,11 +557,43 @@ fn expand_glob(pattern : String) -> FixedArray[String] {
 }
 
 ///|
+/// When two components follow "**/..", the globstar can consume a directory
+/// cancelled by "..", or no directory and leave ".." for the preceding part.
+fn globstar_parent(tokens : Array[String]) -> Int32? {
+  for i = 0; i + 3 < tokens.length(); i = i + 1 {
+    if tokens[i] == "**" && tokens[i + 1] == ".." {
+      match (tokens[i + 2], tokens[i + 3]) {
+        ("." | ".." | "", _) | (_, "." | ".." | "") => ()
+        _ => return Some(i)
+      }
+    }
+  }
+  None
+}
+
+///|
 fn matches_glob(path : String, pattern : String, windows : Bool) -> Bool {
-  let segments = glob_parts(path, windows)
+  if pattern == "" {
+    return path == ""
+  }
+  let segments = glob_parts(path, windows, false)
+  let mut budget = 4096
   for candidate in expand_glob(pattern) {
-    if glob_path(segments, candidate) {
-      return true
+    let pending = [glob_parts(candidate, windows, true)]
+    while pending.pop() is Some(tokens) {
+      if globstar_parent(tokens) is Some(i) {
+        budget -= 1
+        if budget < 0 {
+          return false
+        }
+        let parent = tokens.copy()
+        ignore(parent.remove(i))
+        ignore(tokens.remove(i + 1))
+        pending.push(glob_parts(parent.join("/"), windows, true))
+        pending.push(tokens)
+      } else if glob_path(segments, tokens, windows) {
+        return true
+      }
     }
   }
   false

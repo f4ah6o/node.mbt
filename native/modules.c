@@ -5,6 +5,8 @@
 #include <string.h>
 
 int nm_qjs_async_graph(JSModuleDef *m);
+void nm_qjs_keep_source(JSContext *ctx, JSModuleDef *m, JSValueConst source);
+JSValue nm_qjs_pending(JSContext *ctx, JSModuleDef *m);
 
 typedef struct ModuleRecord {
     struct ModuleRecord *next;
@@ -82,6 +84,16 @@ static int synthetic_init(JSContext *ctx, JSModuleDef *m) {
     return rc;
 }
 
+int nm_cached_import(JSContext *ctx, const char *name, JSValueConst attributes) {
+    JSValue args[] = { JS_NewString(ctx, name), attributes };
+    if (JS_IsException(args[0])) return -1;
+    JSValue checked = nm_call(ctx, "validateCachedImport", 2, args);
+    JS_FreeValue(ctx, args[0]);
+    if (JS_IsException(checked)) return -1;
+    JS_FreeValue(ctx, checked);
+    return 0;
+}
+
 static JSModuleDef *load(JSContext *ctx, const char *name, void *opaque, JSValueConst attributes) {
     ModuleStore *store = opaque;
     JSValue args[] = { JS_NewString(ctx, name), attributes };
@@ -103,6 +115,8 @@ static JSModuleDef *load(JSContext *ctx, const char *name, void *opaque, JSValue
     const char *source = JS_ToCStringLen(ctx, &size, payload);
     JSValue compiled = source ? JS_Eval(ctx, source, size, name,
         JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY) : JS_EXCEPTION;
+    if (!JS_IsException(compiled))
+        nm_qjs_keep_source(ctx, JS_VALUE_GET_PTR(compiled), payload);
     JS_FreeCString(ctx, source);
     JS_FreeValue(ctx, payload);
     if (JS_IsException(compiled)) return NULL;
@@ -135,6 +149,16 @@ static JSValue import_entry(JSContext *ctx, JSValueConst self, int argc, JSValue
     JSValue result = JS_LoadModule(ctx, name, name);
     JS_FreeCString(ctx, name);
     return result;
+}
+
+static JSValue pending_modules(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 1) return JS_NewArray(ctx);
+    const char *name = JS_ToCString(ctx, argv[0]);
+    if (!name) return JS_EXCEPTION;
+    ModuleRecord *rec = nm_modules(ctx)->head;
+    while (rec && strcmp(rec->name, name)) rec = rec->next;
+    JS_FreeCString(ctx, name);
+    return rec ? nm_qjs_pending(ctx, JS_VALUE_GET_PTR(rec->compiled)) : JS_NewArray(ctx);
 }
 
 static JSValue require_esm(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
@@ -199,6 +223,7 @@ static JSValue check_module(JSContext *ctx, JSValueConst self, int argc, JSValue
 
 ModuleStore *nm_install_modules(JSContext *ctx, JSValueConst host) {
     if (nm_bind(ctx, host, "importEntry", import_entry, 1) ||
+        nm_bind(ctx, host, "pendingModules", pending_modules, 1) ||
         nm_bind(ctx, host, "requireESM", require_esm, 1) ||
         nm_bind(ctx, host, "checkModule", check_module, 2)) return NULL;
     ModuleStore *store = calloc(1, sizeof(*store));

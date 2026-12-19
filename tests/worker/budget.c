@@ -2,6 +2,12 @@
 // reads the GC threshold internally; no diagnostic globals are exposed to JS.
 #include "quickjs.c"
 
+// This standalone engine probe evaluates scripts only. It intentionally
+// has no module loader or module cache.
+int nm_cached_import(JSContext *ctx, const char *name, JSValueConst attributes) {
+    abort();
+}
+
 static int exhausted;
 
 static void oom(void) {

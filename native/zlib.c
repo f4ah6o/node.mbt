@@ -29,6 +29,8 @@ typedef struct {
     ZSTD_DCtx *zs_dec;
     int64_t pledged;
     uint64_t supplied;
+    uint8_t prefix[3];
+    size_t prefix_size;
     uint8_t *dict, *input;
     size_t dict_size, length, cursor;
 } Codec;
@@ -83,26 +85,33 @@ static JSValue codec_error(JSContext *ctx, const char *name, const char *message
     return JS_Throw(ctx, err);
 }
 
-static int copy_bytes(JSContext *ctx, JSValueConst view, uint8_t **copy, size_t *length) {
+static int copy_prefixed(JSContext *ctx, JSValueConst view, uint8_t **copy, size_t *length,
+                         const uint8_t *prefix, size_t prefix_size) {
     size_t offset, n, size;
     JSValue root = JS_GetTypedArrayBuffer(ctx, view, &offset, &n, NULL);
     if (JS_IsException(root)) return -1;
     uint8_t *ptr = JS_GetArrayBuffer(ctx, &size, root);
-    if (!ptr || offset > size || n > size - offset || n > INT_MAX) {
+    if (!ptr || offset > size || n > size - offset || n > INT_MAX - prefix_size) {
         JS_FreeValue(ctx, root);
         if (ptr) JS_ThrowRangeError(ctx, "Invalid compression input range");
         return -1;
     }
-    uint8_t *data = malloc(n ? n : 1);
-    if (data) memcpy(data, ptr + offset, n);
+    size_t total = n + prefix_size;
+    uint8_t *data = malloc(total ? total : 1);
+    if (data && prefix_size) memcpy(data, prefix, prefix_size);
+    if (data) memcpy(data + prefix_size, ptr + offset, n);
     JS_FreeValue(ctx, root);
     if (!data) {
         JS_ThrowOutOfMemory(ctx);
         return -1;
     }
     *copy = data;
-    *length = n;
+    *length = total;
     return 0;
+}
+
+static int copy_bytes(JSContext *ctx, JSValueConst view, uint8_t **copy, size_t *length) {
+    return copy_prefixed(ctx, view, copy, length, NULL, 0);
 }
 
 static JSValue uint8_result(JSContext *ctx, const uint8_t *bytes, size_t size) {
@@ -194,7 +203,11 @@ static JSValue codec_open(JSContext *ctx, JSValueConst self, int argc, JSValueCo
     for (int i = 7; i + 1 < argc; i += 2) {
         int key, value;
         if (JS_ToInt32(ctx, &key, argv[i]) || JS_ToInt32(ctx, &value, argv[i + 1])) goto fail;
-        if (!set_parameter(c, key, value)) goto init_failure;
+        if (!set_parameter(c, key, value)) {
+            if (mode < ZSTD_COMPRESS) goto init_failure;
+            codec_error(ctx, "ERR_ZLIB_INITIALIZATION_FAILED", "Setting parameter failed", 0);
+            goto fail;
+        }
     }
     if (!attach_dictionary(c)) goto init_failure;
     c->pledged = pledged;
@@ -352,12 +365,43 @@ static void zstd_step(Work *job) {
     job->produced = output.pos;
 }
 
+// After the first frame only complete, recognized identifiers may start the
+// next frame. Keep a split identifier in native storage between writes.
+static int zstd_next_frame(Codec *c, int flush) {
+    size_t count = c->length - c->cursor;
+    const uint8_t *p = c->input + c->cursor;
+    if (count < 4) {
+        if (flush == ZSTD_e_end) c->chain = 0;
+        else {
+            memcpy(c->prefix, p, count);
+            c->prefix_size = count;
+            c->cursor += count;
+        }
+        return 0;
+    }
+    uint32_t magic = p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+                     ((uint32_t)p[3] << 24);
+    c->chain = magic == ZSTD_MAGICNUMBER ||
+               (magic & ZSTD_MAGIC_SKIPPABLE_MASK) == ZSTD_MAGIC_SKIPPABLE_START;
+    return c->chain;
+}
+
 static void run_work(uv_work_t *req) {
     Work *job = req->data;
     Codec *c = job->codec;
     if (c->ended) {
-        if (!c->chain || c->cursor == c->length) return;
-        if (c->mode != ZSTD_DECOMPRESS) {
+        if (c->cursor == c->length) return;
+        if (c->mode == ZSTD_COMPRESS) {
+            // A non-empty write after an explicit end starts a new frame.
+            // ZSTD resets its pledge at frame boundaries. An empty flush
+            // after the end of the last write must not add an empty frame.
+            c->supplied = 0;
+            c->pledged = -1;
+        } else if (!c->chain) {
+            return;
+        } else if (c->mode == ZSTD_DECOMPRESS) {
+            if (!zstd_next_frame(c, job->flush)) return;
+        } else {
             // A sequence of gzip members can end with zero padding.
             if (c->input[c->cursor] == 0) { c->chain = 0; return; }
             if (inflateReset(&c->z) != Z_OK) {
@@ -451,7 +495,9 @@ static JSValue codec_step(JSContext *ctx, JSValueConst self, int argc, JSValueCo
         free(c->input);
         c->input = NULL;
         c->length = c->cursor = 0;
-        if (copy_bytes(ctx, argv[1], &c->input, &c->length)) return JS_EXCEPTION;
+        if (copy_prefixed(ctx, argv[1], &c->input, &c->length, c->prefix, c->prefix_size))
+            return JS_EXCEPTION;
+        c->prefix_size = 0;
     } else if (!c->input) {
         return codec_error(ctx, "ERR_INVALID_STATE", "No pending codec input", 0);
     }
@@ -501,7 +547,10 @@ static JSValue codec_params(JSContext *ctx, JSValueConst self, int argc, JSValue
     if (argc < 3) return JS_ThrowTypeError(ctx, "Missing compression parameters");
     Codec *c = JS_GetOpaque2(ctx, argv[0], codec_class);
     if (!c) return JS_EXCEPTION;
-    if (c->busy || !c->encode) return codec_error(ctx, "ERR_INVALID_STATE", "Codec cannot change parameters", 0);
+    if (c->busy) return codec_error(ctx, "ERR_INVALID_STATE", "Codec cannot change parameters", 0);
+    // Decoders do not choose a compression strategy. The surrounding flush
+    // and its completion callback still participate in the stream queue.
+    if (!c->encode) return uint8_result(ctx, (const uint8_t *)"", 0);
     int level, strategy;
     if (JS_ToInt32(ctx, &level, argv[1]) || JS_ToInt32(ctx, &strategy, argv[2])) return JS_EXCEPTION;
     uint8_t out[4096];

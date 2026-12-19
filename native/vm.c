@@ -40,6 +40,11 @@ static JSValue vm_eval(JSContext *ctx, JSValueConst self, int argc, JSValueConst
     }
     int compile = JS_ToBool(ctx, args[3]);
     int flags = JS_EVAL_TYPE_GLOBAL | (compile ? JS_EVAL_FLAG_COMPILE_ONLY : 0);
+    // The interactive evaluator can request a strict script or a global
+    // async program without rewriting declarations into an async function.
+    if (argc > 4 && JS_ToBool(ctx, args[4])) flags |= JS_EVAL_FLAG_ASYNC;
+    if (argc > 5 && JS_ToBool(ctx, args[5])) flags |= JS_EVAL_FLAG_STRICT;
+    if (argc > 6 && JS_ToBool(ctx, args[6])) flags |= JS_EVAL_FLAG_BACKTRACE_BARRIER;
     Deadline frame = {uv_hrtime() + (uint64_t)timeout * 1000000, 0, active_deadline};
     if (timeout) active_deadline = &frame;
     JSValue result = JS_Eval(ctx, source, length, filename, flags);

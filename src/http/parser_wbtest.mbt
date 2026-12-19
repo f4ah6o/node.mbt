@@ -199,3 +199,62 @@ test "queued agent handoff and idle timeout hints" {
   assert_eq(idle_timeout(5000, "timeout=200", 1000), 5000)
   assert_eq(idle_timeout(5000, "timeout=unknown", 1000), 5000)
 }
+
+///|
+test "raw field lookup only folds ASCII towards a lowercase name" {
+  assert_true(ascii_match("X-SAMPLE", "x-sample"))
+  assert_true(ascii_match("Mixed", "Mixed"))
+  assert_false(ascii_match("mixed", "Mixed"))
+  assert_false(ascii_match("X-A", "x-ab"))
+  assert_false(ascii_match("Ü", "ü"))
+}
+
+///|
+test "request deadlines span the header and body of one message" {
+  assert_false(request_expired(39, false, 40, 70))
+  assert_true(request_expired(40, false, 40, 70))
+  assert_false(request_expired(41, true, 40, 70))
+  assert_true(request_expired(70, true, 40, 70))
+  assert_true(request_expired(70, false, 0, 70))
+  assert_false(request_expired(99, true, 40, 0))
+  assert_false(request_expired(99, false, 0, 0))
+  assert_true(valid_target("/foo%20bar"))
+  assert_false(valid_target("/foo bar"))
+  assert_false(valid_target("/テスト"))
+}
+
+///|
+test "one link per Early Hints entry" {
+  assert_true(valid_link("</site.css>; rel=preload; as=style"))
+  assert_true(valid_link("<https://localhost>; rel=preconnect; crossorigin"))
+  assert_false(valid_link("site.css"))
+  assert_false(valid_link("</a>, </b>"))
+  assert_false(valid_link("</site>; rel=preload now"))
+  assert_false(valid_link("</site>;"))
+  assert_false(valid_link("</site>\r\n"))
+}
+
+///|
+test "standalone parser limits are scoped to each field block" {
+  let p = Parser::new("", 16384, 0, false)
+  p.set_pair_limit(-1)
+  let wire = b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n" +
+    b"0\r\nA: 1\r\nB: 2\r\n\r\nGET / HTTP/1.1\r\nC: 3\r\nD: 4\r\n\r\n"
+  let mut pos = p.advance(wire, 0, false)
+  assert_eq(p.event, "pairLimit")
+  p.set_pair_limit(2)
+  pos = p.advance(wire, pos, false)
+  assert_eq(p.event, "headers")
+  pos = p.advance(wire, pos, false)
+  assert_eq(p.event, "pairLimit")
+  p.set_pair_limit(4)
+  pos = p.advance(wire, pos, false)
+  assert_eq(p.event, "complete")
+  pos = p.advance(wire, pos, false)
+  assert_eq(p.event, "pairLimit")
+  p.set_pair_limit(2)
+  pos = p.advance(wire, pos, false)
+  assert_eq(p.event, "error")
+  assert_eq(p.payload, "HPE_HEADER_OVERFLOW")
+  assert_eq(wire[pos:].to_owned(), b" 4\r\n\r\n")
+}

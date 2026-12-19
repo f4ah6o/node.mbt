@@ -83,6 +83,30 @@ test "globstar crosses separators without matching a dotfile" {
 }
 
 ///|
+test "glob dot segments retain the distinction between rooted and relative input" {
+  assert_true(matches_glob("a/./b", "a/b", false))
+  assert_true(matches_glob("a/b", "a/./b", false))
+  assert_true(matches_glob("a/./../b", "b", false))
+  assert_true(matches_glob("./foo", "a/../**", false))
+  assert_false(matches_glob("foo", "a/../**", false))
+  assert_false(matches_glob("./a", "a", false))
+  assert_false(matches_glob("a/.", "a", false))
+  assert_false(matches_glob("/", "", false))
+}
+
+///|
+test "glob drive letters and UNC roots are platform dependent" {
+  assert_false(matches_glob("C:/../b", "b", true))
+  assert_true(matches_glob("C:/../b", "b", false))
+  assert_true(matches_glob("C:/a.js", "c:/*.js", true))
+  assert_false(matches_glob("C:/a.js", "c:/A.js", true))
+  assert_true(matches_glob("//?/C:/x", "c:/x", true))
+  assert_true(matches_glob("D:/x", "//?/d:/x", true))
+  assert_false(matches_glob("//host/share/x", "/host/share/x", true))
+  assert_true(matches_glob("//host/share/x", "/host/share/x", false))
+}
+
+///|
 test "extglobs handle nested alternatives, repetition and exclusion" {
   assert_true(matches_glob("lib/index.mjs", "**/*.@(js|mjs)", false))
   assert_true(matches_glob("abcabc", "+(@(a|b)c|a)", false))
@@ -99,6 +123,23 @@ test "brace ranges, padded filenames and bracket classes" {
   assert_false(matches_glob("file04.ts", "file{01..05..2}.{ts,js}", false))
   assert_true(matches_glob("dir\\b5", "dir/{z..a}[[:digit:]]", true))
   assert_false(matches_glob("aaa", "[[:digit:]]*", false))
+}
+
+///|
+test "named classes distinguish Unicode letters, decimal digits and symbols" {
+  assert_true(matches_glob("日本語", "[[:alpha:]]*", false))
+  assert_true(matches_glob("𝔸", "[[:upper:]]", false))
+  assert_true(matches_glob("١", "[[:digit:]]", false))
+  assert_true(matches_glob("日", "[[:word:]]", true))
+  assert_false(matches_glob("∑", "[[:punct:]]", true))
+}
+
+///|
+test "a parent after globstar can either cancel the prefix or a traversed directory" {
+  assert_true(matches_glob("pkg/src/main.ts", "pkg/**/../src/*.ts", false))
+  assert_true(matches_glob("src/main.ts", "pkg/**/../src/*.ts", false))
+  assert_true(matches_glob("src/test/a.js", "**/../test/*.js", true))
+  assert_false(matches_glob("a.js", "**/../*.js", false))
 }
 
 ///|

@@ -13,7 +13,7 @@ fn temporary_directory(tmpdir : String, tmp : String, temp : String) -> String {
 }
 
 ///|
-fn parse_mask(mask : String) -> Int {
+fn parse_mask(mask : String) -> Int32 {
   if mask == "" {
     return -1
   }
@@ -28,7 +28,12 @@ fn parse_mask(mask : String) -> Int {
 }
 
 ///|
-fn terminal_colors(force : String, disabled : Bool, term : String, color_term : String) -> Int {
+fn terminal_colors(
+  force : String,
+  disabled : Bool,
+  term : String,
+  color_term : String,
+) -> Int32 {
   if force != "unset" {
     return match force {
       "" | "1" | "true" => 4
@@ -46,8 +51,12 @@ fn terminal_colors(force : String, disabled : Bool, term : String, color_term : 
   if term.contains("256") {
     return 8
   }
-  if color_term != "" || term.has_prefix("xterm") || term.has_prefix("screen") ||
-    term.has_prefix("ansi") || term.has_prefix("linux") || term.has_prefix("vt100") {
+  if color_term != "" ||
+    term.has_prefix("xterm") ||
+    term.has_prefix("screen") ||
+    term.has_prefix("ansi") ||
+    term.has_prefix("linux") ||
+    term.has_prefix("vt100") {
     return 4
   }
   1
@@ -56,7 +65,12 @@ fn terminal_colors(force : String, disabled : Bool, term : String, color_term : 
 ///|
 /// QuickJS reports -1 for an unlimited heap. In that case report the
 /// smallest applicable OS ceiling, never the unbounded allocator sentinel.
-fn heap_ceiling(total : Double, engine : Double, address : Double, group : Double) -> Double {
+fn heap_ceiling(
+  total : Double,
+  engine : Double,
+  address : Double,
+  group : Double,
+) -> Double {
   let mut ceiling = total
   for limit in [engine, address, group] {
     if limit > 0 && (ceiling <= 0 || limit < ceiling) {
@@ -76,13 +90,15 @@ test "heap capacity combines process and runtime limits" {
 ///|
 extern "js" fn expose_platform(
   tmp : (String, String, String) -> String,
-  mask : (String) -> Int,
-  colors : (String, Bool, String, String) -> Int,
+  mask : (String) -> Int32,
+  colors : (String, Bool, String, String) -> Int32,
   limit : (Double, Double, Double, Double) -> Double,
 ) -> Unit =
   #| (tmp, mask, colors, heapLimit) => { globalThis.__nodeMbt.platform = {tmp, mask, colors, heapLimit}; }
 
 ///|
 fn install_platform() -> Unit {
-  expose_platform(temporary_directory, parse_mask, terminal_colors, heap_ceiling)
+  expose_platform(
+    temporary_directory, parse_mask, terminal_colors, heap_ceiling,
+  )
 }

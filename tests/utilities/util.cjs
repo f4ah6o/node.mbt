@@ -20,6 +20,10 @@ print(util.format('%s', { [Symbol.toPrimitive]: hint => 'hint:' + hint }));
 print(util.inspect({ c: 3, a: 2, b: 1 }, { sorted: true }));
 print(util.inspect({ [util.inspect.custom]: () => 'custom' }));
 const custom = { [util.inspect.custom]: () => 'Thing {\n  x: 1\n}' };
+const revoked = Proxy.revocable({}, {});
+revoked.revoke();
+print(util.inspect(revoked), util.inspect(revoked.proxy, { colors:true }),
+  util.inspect(revoked.proxy, { showProxy:true }), util.format('%s', revoked.proxy));
 print(util.inspect([custom]), util.inspect({ x: { a: custom } }));
 print(util.inspect(new Map([[1, new Set([2, 3])]])));
 print(util.inspect([1, , 3]), util.inspect(Object.create(null)));
@@ -61,3 +65,20 @@ for (const [left, right] of [
   ['ABCABBA', 'CBABAC'], ['abca', 'acba'], ['abab', 'baba'], ['😀', '🙂'],
   [['first', 'last'], ['first', 'new', 'last']], [['1'], ['1']], ['same', 'same']
 ]) print(util.diff(left, right));
+
+const pending = Promise.withResolvers();
+const denied = Promise.reject('denied');
+denied.catch(() => {});
+class Task extends Promise {}
+for (const item of [
+  pending.promise, denied, Promise.resolve(1), Promise.resolve([1, 2]),
+  Object.assign(Task.resolve({ result: true }), { label: 'done' }), new WeakMap(), new WeakSet()
+]) print(util.inspect(item), util.inspect(item, { depth: -1 }), util.inspect(item, { colors: true }));
+pending.resolve('ready');
+print(util.inspect(pending.promise));
+const sparse = new Array(125000000);
+sparse[7] = 2;
+sparse[124999999] = 4;
+for (const maxArrayLength of [0, 1, 2, 3, 4]) {
+  print(util.inspect(sparse, { maxArrayLength }));
+}

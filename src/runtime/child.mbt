@@ -2,14 +2,14 @@
 /// libuv reports exit before, after, or between the two pipe EOFs. The JS
 /// close event additionally waits until each Readable has drained its queue.
 priv struct ChildState {
-  mut remaining : Int
+  mut remaining : Int32
   mut delivered : Bool
 }
 
 ///|
 fn child_state(stdout : Bool, stderr : Bool) -> ChildState {
   let expected = 1 + (if stdout { 1 } else { 0 }) + (if stderr { 1 } else { 0 })
-  { remaining: expected, delivered: false }
+  { remaining: expected, delivered: false, }
 }
 
 ///|
@@ -26,7 +26,7 @@ fn child_arrive(state : ChildState) -> Bool {
 }
 
 ///|
-fn stdio_mode(name : String, fd : Int) -> Int {
+fn stdio_mode(name : String, fd : Int32) -> Int32 {
   match name {
     "ignore" => -2
     "pipe" | "overlapped" => -1
@@ -39,7 +39,7 @@ fn stdio_mode(name : String, fd : Int) -> Int {
 extern "js" fn expose_child(
   state : (Bool, Bool) -> ChildState,
   arrive : (ChildState) -> Bool,
-  stdio : (String, Int) -> Int,
+  stdio : (String, Int32) -> Int32,
 ) -> Unit =
   #| (state, arrive, stdio) => { globalThis.__nodeMbt.child = {state, arrive, stdio}; }
 
@@ -47,6 +47,74 @@ extern "js" fn expose_child(
 fn install_child() -> Unit {
   expose_child(child_state, child_arrive, stdio_mode)
   expose_ipc(ipc_state, ipc_ref, ipc_send, ipc_finish)
+  expose_frame(FrameReader::new, FrameReader::prefix, FrameReader::take)
+}
+
+///|
+/// Advanced IPC uses a four-byte, network-order byte count. Read the
+/// header incrementally, without allocating a declared frame up front.
+priv struct FrameReader {
+  mut bytes : Int32
+  mut remaining : Int32
+}
+
+///|
+fn FrameReader::new() -> FrameReader {
+  { bytes: 0, remaining: 0 }
+}
+
+///|
+fn FrameReader::prefix(self : FrameReader, byte : Int32) -> Int32 {
+  if self.bytes >= 4 || byte < 0 || byte > 255 {
+    return -2
+  }
+  self.remaining = (self.remaining << 8) | byte
+  self.bytes += 1
+  if self.bytes < 4 {
+    -1
+  } else if self.remaining <= 0 {
+    // JS array buffer offsets must fit a positive signed host length.
+    -2
+  } else {
+    self.remaining
+  }
+}
+
+///|
+fn FrameReader::take(self : FrameReader, available : Int32) -> Int32 {
+  if self.bytes < 4 || available <= 0 || self.remaining <= 0 {
+    return 0
+  }
+  let take = self.remaining.min(available)
+  self.remaining -= take
+  if self.remaining == 0 {
+    self.bytes = 0
+  }
+  take
+}
+
+///|
+extern "js" fn expose_frame(
+  reader : () -> FrameReader,
+  prefix : (FrameReader, Int32) -> Int32,
+  take : (FrameReader, Int32) -> Int32,
+) -> Unit =
+  #| (reader, prefix, take) => Object.assign(globalThis.__nodeMbt.ipc, {reader, prefix, take})
+
+///|
+test "advanced IPC survives a split header and a coalesced next frame" {
+  let reader = FrameReader::new()
+  assert_eq(reader.prefix(0), -1)
+  assert_eq(reader.prefix(1), -1)
+  assert_eq(reader.prefix(0), -1)
+  assert_eq(reader.take(19), 0)
+  assert_eq(reader.prefix(1), 65537)
+  assert_eq(reader.take(65536), 65536)
+  assert_eq(reader.take(99), 1)
+  assert_eq(reader.prefix(128), -1)
+  assert_eq(reader.prefix(0), -1)
+  assert_eq(reader.prefix(0), -1)
+  assert_eq(reader.prefix(0), -2)
 }
 
 ///|
@@ -65,18 +133,18 @@ test "a child closes only after both pipes and native handle teardown" {
 priv struct IpcState {
   parent : Bool
   mut forced : Bool?
-  mut listeners : Int
+  mut listeners : Int32
   mut pending : Int64
   mut disconnecting : Bool
 }
 
 ///|
 fn ipc_state(parent : Bool) -> IpcState {
-  { parent, forced: None, listeners: 0, pending: 0, disconnecting: false }
+  { parent, forced: None, listeners: 0, pending: 0, disconnecting: false, }
 }
 
 ///|
-fn ipc_ref(state : IpcState, delta : Int, force : Int) -> Bool {
+fn ipc_ref(state : IpcState, delta : Int32, force : Int32) -> Bool {
   if force >= 0 {
     state.forced = Some(force == 1)
   }
@@ -85,13 +153,13 @@ fn ipc_ref(state : IpcState, delta : Int, force : Int) -> Bool {
 }
 
 ///|
-fn ipc_send(state : IpcState, size : Int) -> Bool {
+fn ipc_send(state : IpcState, size : Int32) -> Bool {
   state.pending += size.to_int64()
   state.pending < 131072
 }
 
 ///|
-fn ipc_finish(state : IpcState, size : Int) -> Bool {
+fn ipc_finish(state : IpcState, size : Int32) -> Bool {
   if size == 0 {
     state.disconnecting = true
   } else {
@@ -103,9 +171,9 @@ fn ipc_finish(state : IpcState, size : Int) -> Bool {
 ///|
 extern "js" fn expose_ipc(
   start : (Bool) -> IpcState,
-  refs : (IpcState, Int, Int) -> Bool,
-  send : (IpcState, Int) -> Bool,
-  finish : (IpcState, Int) -> Bool,
+  refs : (IpcState, Int32, Int32) -> Bool,
+  send : (IpcState, Int32) -> Bool,
+  finish : (IpcState, Int32) -> Bool,
 ) -> Unit =
   #| (start, refs, send, finish) => {
   #|   globalThis.__nodeMbt.ipc = {start, refs, send, finish};

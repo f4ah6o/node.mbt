@@ -2,6 +2,7 @@
  * workers never access values retained by QuickJS or a detached ArrayBuffer.
  * Both entry points use the same request decoder and result conversion. */
 #include "host.h"
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
@@ -9,6 +10,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef __linux__
+#include <sys/vfs.h>
+#endif
 #include <unistd.h>
 
 /* Directory cursors outlive an individual libuv request. Never expose a
@@ -55,12 +59,22 @@ static JSValue save_cursor(JSContext *ctx, uv_dir_t *value) {
 
 typedef struct FsRequest FsRequest;
 
+#ifdef __linux__
+/* libuv 1.48 does not expose f_frsize. Obtain both block units in a single
+ * statfs syscall on its worker pool, without a second lookup on the JS thread. */
+typedef struct {
+    uv_work_t work;
+    struct statfs value;
+} FsVolume;
+#endif
+
 struct FsRequest {
     uv_fs_t req;
     JSContext *ctx;
     JSValue callback;
     const char *name;
     uv_fs_type op;
+    uint32_t id;
     char *path, *dest;
     uv_buf_t data;
     FsDir *directory;
@@ -70,12 +84,16 @@ struct FsRequest {
     double atime, mtime;
     int raw;  /* byte names, or bigint for stat */
     int managed;
+#ifdef __linux__
+    FsVolume *volume;
+#endif
     FsRequest *prev, *next;
 };
 
 /* A context never moves between threads. The list allows shutdown to release
  * callbacks and cancel work still waiting in libuv's pool. */
 static _Thread_local FsRequest *pending;
+static _Thread_local uint32_t request_sequence;
 
 /* A worker shares the process descriptor table. Closing a descriptor in a
  * different thread must invalidate its original owner's cleanup entry before
@@ -303,6 +321,9 @@ static void fs_release(FsRequest *r) {
     }
     free(r->entries);
     free(r->data.base);
+#ifdef __linux__
+    free(r->volume);
+#endif
     free(r);
 }
 
@@ -404,6 +425,24 @@ static int fs_decode(FsRequest *r, const char *name, int argc, JSValueConst *arg
     return 0;
 }
 
+#ifdef __linux__
+static void fs_done(uv_fs_t *req);
+
+static void volume_work(uv_work_t *work) {
+    FsRequest *r = work->data;
+    int rc;
+    do rc = statfs(r->path, &r->volume->value);
+    while (rc < 0 && errno == EINTR);
+    r->req.result = rc < 0 ? uv_translate_sys_error(errno) : 0;
+}
+
+static void volume_done(uv_work_t *work, int status) {
+    FsRequest *r = work->data;
+    if (status < 0) r->req.result = status;
+    fs_done(&r->req);
+}
+#endif
+
 static int fs_submit(FsRequest *r, uv_loop_t *loop, uv_fs_cb cb) {
     uv_fs_t *q = &r->req;
     const char *p = r->path;
@@ -418,7 +457,17 @@ static int fs_submit(FsRequest *r, uv_loop_t *loop, uv_fs_cb cb) {
     case UV_FS_STAT:      return uv_fs_stat(loop, q, p, cb);
     case UV_FS_LSTAT:     return uv_fs_lstat(loop, q, p, cb);
     case UV_FS_FSTAT:     return uv_fs_fstat(loop, q, r->fd, cb);
-    case UV_FS_STATFS:    return uv_fs_statfs(loop, q, p, cb);
+    case UV_FS_STATFS:
+#ifdef __linux__
+        r->volume = calloc(1, sizeof(*r->volume));
+        if (!r->volume) return UV_ENOMEM;
+        r->volume->work.data = r;
+        if (cb) return uv_queue_work(loop, &r->volume->work, volume_work, volume_done);
+        volume_work(&r->volume->work);
+        return (int)q->result;
+#else
+        return uv_fs_statfs(loop, q, p, cb);
+#endif
     case UV_FS_REALPATH:  return uv_fs_realpath(loop, q, p, cb);
     case UV_FS_READLINK:  return uv_fs_readlink(loop, q, p, cb);
     case UV_FS_SCANDIR:   return uv_fs_scandir(loop, q, p, 0, cb);
@@ -487,11 +536,23 @@ static JSValue fs_stat(JSContext *ctx, const uv_stat_t *s, int bigint) {
     return obj;
 }
 
-static JSValue fs_statfs(JSContext *ctx, uv_statfs_t *s, int bigint) {
+static JSValue fs_statfs(JSContext *ctx, FsRequest *r) {
+#ifdef __linux__
+    const struct statfs *s = &r->volume->value;
+#else
+    const uv_statfs_t *s = r->req.ptr;
+#endif
+    const int bigint = r->raw;
     JSValue obj = JS_NewObjectProto(ctx, JS_NULL);
     if (JS_IsException(obj)) return obj;
 #define FIELD(key) JS_SetPropertyStr(ctx, obj, #key, fs_number(ctx, s->f_##key, bigint))
-    FIELD(type); FIELD(bsize); FIELD(blocks); FIELD(bfree); FIELD(bavail); FIELD(files); FIELD(ffree);
+    FIELD(type); FIELD(bsize);
+#ifdef __linux__
+    FIELD(frsize);
+#else
+    JS_SetPropertyStr(ctx, obj, "frsize", fs_number(ctx, s->f_bsize, bigint));
+#endif
+    FIELD(blocks); FIELD(bfree); FIELD(bavail); FIELD(files); FIELD(ffree);
 #undef FIELD
     return obj;
 }
@@ -548,7 +609,7 @@ static JSValue fs_value(FsRequest *r, int status) {
     case UV_FS_STAT:
     case UV_FS_LSTAT:
     case UV_FS_FSTAT:    return fs_stat(ctx, &q->statbuf, r->raw);
-    case UV_FS_STATFS:   return fs_statfs(ctx, q->ptr, r->raw);
+    case UV_FS_STATFS:   return fs_statfs(ctx, r);
     case UV_FS_MKDTEMP:  return fs_name(ctx, q->path, r->raw);
     case UV_FS_OPEN:
     case UV_FS_MKSTEMP: {
@@ -578,6 +639,13 @@ static JSValue fs_value(FsRequest *r, int status) {
     }
 }
 
+static void fs_cleanup(FsRequest *r) {
+#ifdef __linux__
+    if (r->op == UV_FS_STATFS) return;
+#endif
+    uv_fs_req_cleanup(&r->req);
+}
+
 static void fs_done(uv_fs_t *req) {
     FsRequest *r = req->data;
     JSContext *ctx = r->ctx;
@@ -598,7 +666,7 @@ static void fs_done(uv_fs_t *req) {
     } else if ((r->op == UV_FS_OPEN || r->op == UV_FS_MKSTEMP) && req->result >= 0) {
         close((int)req->result);
     }
-    uv_fs_req_cleanup(req);
+    fs_cleanup(r);
     fs_release(r);
     fs_drain_descriptors();
 }
@@ -632,6 +700,8 @@ static JSValue fs_call(JSContext *ctx, int argc, JSValueConst *argv, int async) 
     }
 
     if (async) {
+        const uint32_t id = ++request_sequence;
+        r->id = id;
         r->next = pending;
         if (pending) pending->prev = r;
         pending = r;
@@ -642,12 +712,12 @@ static JSValue fs_call(JSContext *ctx, int argc, JSValueConst *argv, int async) 
             r->req.result = rc;
             fs_done(&r->req);
         }
-        return JS_UNDEFINED;
+        return JS_NewUint32(ctx, id);
     }
 
     rc = fs_submit(r, NULL, NULL);
     JSValue result = fs_value(r, rc);
-    uv_fs_req_cleanup(&r->req);
+    fs_cleanup(r);
     fs_release(r);
     return result;
 }
@@ -660,6 +730,22 @@ static JSValue fs_sync(JSContext *ctx, JSValueConst self, int argc, JSValueConst
 static JSValue fs_async(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     (void)self;
     return fs_call(ctx, argc, argv, 1);
+}
+
+/* Only metadata reads are cancellable here. In particular, an open or a
+ * close must finish its descriptor bookkeeping even after caller abort. */
+static JSValue fs_cancel(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    (void)self;
+    uint32_t id;
+    if (argc < 1) return JS_UNDEFINED;
+    if (JS_ToUint32(ctx, &id, argv[0])) return JS_EXCEPTION;
+    for (FsRequest *r = pending; r; r = r->next) {
+        if (r->ctx != ctx || r->id != id) continue;
+        if (r->op == UV_FS_STAT || r->op == UV_FS_LSTAT || r->op == UV_FS_FSTAT)
+            uv_cancel((uv_req_t *)&r->req);
+        break;
+    }
+    return JS_UNDEFINED;
 }
 
 typedef struct FsWatch FsWatch;
@@ -805,6 +891,12 @@ void nm_shutdown_fs(JSContext *ctx) {
         if (r->ctx != ctx) continue;
         JS_FreeValue(ctx, r->callback);
         r->ctx = NULL;
+#ifdef __linux__
+        if (r->volume) {
+            uv_cancel((uv_req_t *)&r->volume->work);
+            continue;
+        }
+#endif
         if (r->op != UV_FS_CLOSE && r->op != UV_FS_CLOSEDIR) uv_cancel((uv_req_t *)&r->req);
     }
     track_descriptors = 0;
@@ -846,5 +938,6 @@ int nm_install_fs(JSContext *ctx, JSValueConst host) {
     if (nm_bind(ctx, host, "fsWatchControl", fs_watch_control, 2) < 0) return -1;
     if (nm_bind(ctx, host, "fsTrackDescriptors", fs_track, 1) < 0) return -1;
     if (nm_bind(ctx, host, "fsSync", fs_sync, 1) < 0) return -1;
+    if (nm_bind(ctx, host, "fsCancel", fs_cancel, 1) < 0) return -1;
     return nm_bind(ctx, host, "fsAsync", fs_async, 2);
 }

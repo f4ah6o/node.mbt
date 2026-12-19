@@ -4,6 +4,7 @@
 /// children when a subtree disappears.
 priv struct WatchSet {
   handles : Map[String, Int32]
+  entries : Map[String, Int32]
   control : (Int32, Int32) -> Unit
   mut closed : Bool
   mut referenced : Bool
@@ -14,7 +15,7 @@ fn WatchSet::new(
   referenced : Bool,
   control : (Int32, Int32) -> Unit,
 ) -> WatchSet {
-  { handles: {}, control, closed: false, referenced, }
+  { handles: {}, entries: {}, control, closed: false, referenced, }
 }
 
 ///|
@@ -34,13 +35,62 @@ fn WatchSet::detach(self : WatchSet, path : String) -> Unit {
   let removed : Array[String] = []
   let prefix = path + "/"
   for key, id in self.handles {
-    if key == path || key.has_prefix(prefix) {
+    if path.is_empty() || key == path || key.has_prefix(prefix) {
       (self.control)(id, -1)
       removed.push(key)
     }
   }
   for key in removed {
     self.handles.remove(key)
+  }
+  removed.clear()
+  for key, _ in self.entries {
+    if path.is_empty() || key == path || key.has_prefix(prefix) {
+      removed.push(key)
+    }
+  }
+  for key in removed {
+    self.entries.remove(key)
+  }
+}
+
+///|
+/// On Linux a directory's event mask does not distinguish the replacement
+/// of a known file from creation of a new one. Compare the observed entry
+/// with the last scan, including changes between file, directory and link.
+/// The type codes are the same as file_type, with 0 for a vanished entry.
+fn WatchSet::observe(
+  self : WatchSet,
+  path : String,
+  kind : Int32,
+  initial : Bool,
+) -> String {
+  if self.closed {
+    return "skip"
+  }
+  let previous = self.entries.get(path).unwrap_or(0)
+  if previous == kind {
+    return match kind {
+      0 => "skip"
+      2 => "scan"
+      3 => "rename"
+      _ => "change"
+    }
+  }
+  if previous != 0 {
+    if previous == 2 || previous == 3 || self.handles.contains(path) {
+      self.detach(path)
+    } else {
+      self.entries.remove(path)
+    }
+  }
+  if kind != 0 {
+    self.entries[path] = kind
+  }
+  if initial {
+    "init"
+  } else {
+    "rename"
   }
 }
 
@@ -64,6 +114,7 @@ fn WatchSet::close(self : WatchSet) -> Bool {
     (self.control)(id, -1)
   }
   self.handles.clear()
+  self.entries.clear()
   true
 }
 
@@ -103,14 +154,17 @@ extern "js" fn bind_watch(
   attach : (WatchSet, String, Int32) -> Unit,
   detach : (WatchSet, String) -> Unit,
   owns : (WatchSet, String, Int32) -> Bool,
+  observe : (WatchSet, String, Int32, Bool) -> String,
+  known : (WatchSet, String) -> Bool,
+  armed : (WatchSet, String) -> Bool,
   set_ref : (WatchSet, Bool) -> Unit,
   close : (WatchSet) -> Bool,
   backlog : (Int32, Bool) -> Backlog,
   enqueue : (Backlog, Change) -> String,
   take : (Backlog, Change) -> Change,
 ) -> Unit =
-  #| (create, attach, detach, owns, ref, close, backlog, enqueue, take) => {
-  #|   globalThis.__nodeMbt.fsWatchCore = { create, attach, detach, owns, ref, close, backlog, enqueue, take };
+  #| (create, attach, detach, owns, observe, known, armed, ref, close, backlog, enqueue, take) => {
+  #|   globalThis.__nodeMbt.fsWatchCore = { create, attach, detach, owns, observe, known, armed, ref, close, backlog, enqueue, take };
   #| }
 
 ///|
@@ -120,6 +174,9 @@ fn install_watch() -> Unit {
     WatchSet::attach,
     WatchSet::detach,
     (w, key, id) => w.handles.get(key) == Some(id),
+    WatchSet::observe,
+    (w, key) => w.entries.contains(key),
+    (w, key) => w.handles.contains(key),
     WatchSet::set_ref,
     WatchSet::close,
     Backlog::new,
