@@ -295,6 +295,7 @@ const hook = registerHooks({
   load(url, context, nextLoad) {
     const res = nextLoad(url, context);
     if (url.endsWith('/node-addon-require-builtin/lib/index.js') && Buffer.isBuffer(res.source)) {
+      res.source.fill(0x20);
       Buffer.from('module.exports = { replaced: "buf" };\\n').copy(res.source);
     }
     return res;
