@@ -7,6 +7,7 @@ priv struct Resolver {
   real : (String) -> String
   packages : Map[String, Map[String, Json]]
   conditions : Map[String, Bool]
+  mut override_pkg : (String) -> String
 }
 
 ///|
@@ -47,8 +48,12 @@ fn below(parent : String, suffix_ : String) -> String {
 extern "js" fn loader_error(code : String, message : String) -> String =
   #| (code, message) => {throw Object.assign(new Error(message), {code})}
 
+
 ///|
-fn Resolver::manifest(self : Resolver, root : String) -> Map[String, Json]? {
+fn Resolver::native_manifest(
+  self : Resolver,
+  root : String,
+) -> Map[String, Json]? {
   if self.packages.get(root) is Some(fields) {
     return Some(fields)
   }
@@ -73,6 +78,26 @@ fn Resolver::manifest(self : Resolver, root : String) -> Map[String, Json]? {
       None
     }
   }
+}
+
+///|
+fn Resolver::manifest(self : Resolver, root : String) -> Map[String, Json]? {
+  let path = below(root, "package.json")
+  let overridden = (self.override_pkg)(path)
+  if overridden != "" {
+    if overridden == "NONE" {
+      return None
+    }
+    if overridden.has_prefix("JSON:") {
+      let body = overridden[5:].to_owned()
+      let parsed = Some(@json.parse(body)) catch { _ => None }
+      match parsed {
+        Some(Object(fields)) => return Some(fields)
+        _ => return None
+      }
+    }
+  }
+  self.native_manifest(root)
 }
 
 ///|
@@ -422,6 +447,42 @@ fn Resolver::mapped(
 }
 
 ///|
+fn Resolver::try_node_modules(
+  self : Resolver,
+  modules : String,
+  id : String,
+  name : String,
+  sub : String,
+  parent : String,
+  esm : Bool,
+  depth : Int32,
+  meta : Bool,
+) -> String? {
+  let root = below(modules, name)
+  if self.manifest(root) is Some(pkg) &&
+    pkg.get("exports") is Some(exports_) &&
+    exports_ != @json.null {
+    return Some(self.mapped(root, exports_, sub, parent, esm, depth, meta))
+  }
+  let path = below(modules, id)
+  if !esm && self.file(path) is Some(file) {
+    return Some((self.real)(file))
+  }
+  if esm && meta && sub != "." && (self.kind)(root) == 2 {
+    return Some(self.exact(path, parent, true, meta))
+  }
+  if (self.kind)(path) != 0 {
+    if (!esm || sub == ".") && self.as_directory(path) is Some(file) {
+      return Some((self.real)(file))
+    }
+    if esm {
+      return Some(self.exact(path, parent, true, meta))
+    }
+  }
+  None
+}
+
+///|
 fn Resolver::resolve(
   self : Resolver,
   id : String,
@@ -429,6 +490,7 @@ fn Resolver::resolve(
   esm : Bool,
   depth : Int32,
   meta : Bool,
+  search_paths? : Array[String]? = None,
 ) -> String {
   if depth > 32 {
     return loader_error("ERR_INVALID_PACKAGE_TARGET", "Circular import map")
@@ -471,34 +533,24 @@ fn Resolver::resolve(
       "Package import '" + id + "' is not defined",
     )
   }
-  let mut dir = base
-  while true {
-    let modules = below(dir, "node_modules")
-    let root = below(modules, name)
-    if self.manifest(root) is Some(pkg) &&
-      pkg.get("exports") is Some(exports_) &&
-      exports_ != @json.null {
-      return self.mapped(root, exports_, sub, parent, esm, depth, meta)
-    }
-    let path = below(modules, id)
-    if !esm && self.file(path) is Some(file) {
-      return (self.real)(file)
-    }
-    if esm && meta && sub != "." && (self.kind)(root) == 2 {
-      return self.exact(path, parent, true, meta)
-    }
-    if (self.kind)(path) != 0 {
-      if (!esm || sub == ".") && self.as_directory(path) is Some(file) {
-        return (self.real)(file)
-      }
-      if esm {
-        return self.exact(path, parent, true, meta)
+  if search_paths is Some(dirs) {
+    for modules in dirs {
+      if self.try_node_modules(modules, id, name, sub, parent, esm, depth, meta) is Some(found) {
+        return found
       }
     }
-    if dir == "/" {
-      break
+  } else {
+    let mut dir = base
+    while true {
+      let modules = below(dir, "node_modules")
+      if self.try_node_modules(modules, id, name, sub, parent, esm, depth, meta) is Some(found) {
+        return found
+      }
+      if dir == "/" {
+        break
+      }
+      dir = directory(dir)
     }
-    dir = directory(dir)
   }
   Resolver::missing(id, parent, esm)
 }
@@ -518,20 +570,27 @@ extern "js" fn bind_resolver(
   format : (String) -> String,
   condition : (String, Bool) -> Unit,
   scoped : (String, String, Bool, Bool, FixedArray[String]) -> String,
+  with_paths : (String, String, Bool, Bool, FixedArray[String], Bool, FixedArray[String]) -> String,
+  native_pkg : (String) -> String,
+  set_override : ((String) -> String) -> Unit,
 ) -> Unit =
-  #| (resolve, format, condition, scoped) => {
+  #| (resolve, format, condition, scoped, withPaths, nativePkg, setOverride) => {
   #|   const R = globalThis.__nodeMbt;
   #|   R.resolve = (id, parent, esm, meta = false) => resolve(id, parent, esm, meta);
   #|   R.format = format;
   #|   R.condition = condition;
   #|   R.resolveScoped = scoped;
+  #|   R.resolveWithPaths = (id, parent, esm, meta, conditions, paths) =>
+  #|     withPaths(id, parent, esm, meta, conditions ?? [], conditions !== undefined, paths);
+  #|   R.nativeReadPackage = nativePkg;
+  #|   R.setPackageOverride = setOverride;
   #| }
 
 ///|
 fn install_resolver() -> Unit {
   publish_resolver((kind, read, real) => {
     let conditions = { "node": true, "node-addons": true, "module-sync": true }
-    let r : Resolver = { kind, read, real, packages: {}, conditions, }
+    let r : Resolver = { kind, read, real, packages: {}, conditions, override_pkg: _ => "", }
     bind_resolver(
       (id, parent, esm, meta) => r.resolve(id, parent, esm, 0, meta),
       file => r.format(file),
@@ -550,6 +609,24 @@ fn install_resolver() -> Unit {
         let scoped = { ..r, conditions, }
         scoped.resolve(id, parent, esm, 0, meta)
       },
+      (id, parent, esm, meta, names, has_conditions, paths) => {
+        let active = if has_conditions {
+          let map = { "import": false, "require": false }
+          for name in names {
+            map[name] = true
+          }
+          { ..r, conditions: map }
+        } else {
+          r
+        }
+        let search = Array::from_iter(paths.iter())
+        active.resolve(id, parent, esm, 0, meta, search_paths=Some(search))
+      },
+      root => match r.native_manifest(root) {
+        Some(fields) => Json::object(fields).stringify()
+        None => ""
+      },
+      hook => r.override_pkg = hook,
     )
   })
 }

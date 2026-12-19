@@ -67,6 +67,8 @@ fn worker_flags(
       | "--dns-result-order"
       | "--network-family-autoselection-attempt-timeout"
       | "--localstorage-file"
+      | "--node-mbt-compat"
+      | "--node-mbt-compat-trace"
       | "-C"
       | "--input-type" => {
         let value = match inline {
