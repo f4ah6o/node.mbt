@@ -21,10 +21,17 @@ typedef struct Completion {
     JSValue argv[];
 } Completion;
 
+typedef struct Rejected {
+    struct Rejected *next;
+    JSValue promise, reason;
+} Rejected;
+
 typedef struct {
     JSRuntime *rt;
     JSContext *ctx;
     JSValue runtime;
+    ModuleStore *modules;
+    Rejected *rejections, *last_rejection;
     uv_loop_t loop;
     uv_timer_t timeout;
     Completion *first, *last;
@@ -96,6 +103,51 @@ static JSValue call_runtime(Engine *e, const char *name, int argc, JSValueConst 
     return result;
 }
 
+ModuleStore *nm_modules(JSContext *ctx) {
+    return ((Engine *)JS_GetContextOpaque(ctx))->modules;
+}
+
+JSValue nm_call(JSContext *ctx, const char *name, int argc, JSValueConst *argv) {
+    return call_runtime(JS_GetContextOpaque(ctx), name, argc, argv);
+}
+
+static void free_rejection(JSContext *ctx, Rejected *item) {
+    JS_FreeValue(ctx, item->promise);
+    JS_FreeValue(ctx, item->reason);
+    free(item);
+}
+
+void nm_mark_handled(JSContext *ctx, JSValueConst promise) {
+    Engine *e = JS_GetContextOpaque(ctx);
+    Rejected *previous = NULL;
+    for (Rejected **slot = &e->rejections; *slot;) {
+        Rejected *item = *slot;
+        if (JS_VALUE_GET_PTR(item->promise) == JS_VALUE_GET_PTR(promise)) {
+            *slot = item->next;
+            if (item == e->last_rejection) e->last_rejection = previous;
+            free_rejection(ctx, item);
+            return;
+        }
+        previous = item;
+        slot = &item->next;
+    }
+}
+
+static void track_rejection(JSContext *ctx, JSValueConst promise, JSValueConst reason,
+                            JS_BOOL handled, void *opaque) {
+    Engine *e = opaque;
+    if (e->stopped || e->closing) return;
+    if (handled) { nm_mark_handled(ctx, promise); return; }
+    Rejected *item = malloc(sizeof(*item));
+    if (!item) { e->stopped = e->status = 1; return; }
+    item->promise = JS_DupValue(ctx, promise);
+    item->reason = JS_DupValue(ctx, reason);
+    item->next = NULL;
+    if (e->last_rejection) e->last_rejection->next = item;
+    else e->rejections = item;
+    e->last_rejection = item;
+}
+
 static void report(JSContext *ctx, JSValueConst value) {
     const char *text = JS_ToCString(ctx, value);
     fprintf(stderr, "%s\n", text ? text : "Uncaught JavaScript exception");
@@ -133,6 +185,19 @@ static void exception(Engine *e) {
         e->status = 1;
     }
     JS_FreeValue(ctx, error);
+}
+
+int32_t nm_rejection(Engine *e) {
+    Rejected *item = e->rejections;
+    if (!item) return 0;
+    e->rejections = item->next;
+    if (!e->rejections) e->last_rejection = NULL;
+    JSValue pair[] = { item->reason, item->promise };
+    JSValue handled = call_runtime(e, "rejection", 2, pair);
+    if (JS_IsException(handled)) exception(e);
+    JS_FreeValue(e->ctx, handled);
+    free_rejection(e->ctx, item);
+    return 1;
 }
 
 #define BINDING(name) static JSValue name(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv)
@@ -282,6 +347,10 @@ static JSValue environment(JSContext *ctx) {
 }
 
 static int bindings(JSContext *ctx, JSValueConst host) {
+    if (nm_install_buffer(ctx, host) < 0) return -1;
+    Engine *e = JS_GetContextOpaque(ctx);
+    e->modules = nm_install_modules(ctx, host);
+    if (!e->modules) return -1;
     struct { const char *name; JSCFunction *fn; int arity; } methods[] = {
         {"now", host_now, 0}, {"cwd", host_cwd, 0}, {"write", host_write, 2},
         {"exit", host_exit, 1}, {"readText", host_read_text, 1}, {"eval", host_eval, 2},
@@ -294,6 +363,7 @@ static int bindings(JSContext *ctx, JSValueConst host) {
     JS_SetPropertyStr(ctx, host, "ppid", JS_NewInt32(ctx, getppid()));
     setstr(ctx, host, "uvVersion", uv_version_string());
     if (nm_install_fs(ctx, host) < 0) return -1;
+    if (nm_install_net(ctx, host) < 0) return -1;
     return 0;
 }
 
@@ -302,6 +372,7 @@ static void dispose(void *opaque) {
     if (e->closing) return;
     e->closing = 1;
     if (e->ctx) nm_shutdown_fs(e->ctx);
+    if (e->ctx) nm_shutdown_net(e->ctx);
     if (e->initialized) {
         uv_close((uv_handle_t *)&e->timeout, NULL);
         uv_run(&e->loop, UV_RUN_DEFAULT);
@@ -313,6 +384,12 @@ static void dispose(void *opaque) {
             free_task(e->ctx, e->first);
             e->first = next;
         }
+        while (e->rejections) {
+            Rejected *item = e->rejections;
+            e->rejections = item->next;
+            free_rejection(e->ctx, item);
+        }
+        nm_free_modules(e->ctx, e->modules);
         JS_FreeValue(e->ctx, e->runtime);
         JS_FreeContext(e->ctx);
     }
@@ -320,11 +397,15 @@ static void dispose(void *opaque) {
 }
 
 Engine *nm_open(moonbit_bytes_t args) {
-    Engine *e = moonbit_make_external_object(dispose, sizeof(Engine));
-    memset(e, 0, sizeof(*e));
+    signal(SIGPIPE, SIG_IGN);
+    return nm_open_raw((const char *)args, Moonbit_array_length(args));
+}
+
+void *nm_open_raw(const char *args, size_t length) {
+    Engine *e = calloc(1, sizeof(Engine));
+    if (!e) return NULL;
     e->runtime = JS_UNDEFINED;
     e->stopped = e->status = 1;
-    signal(SIGPIPE, SIG_IGN);
     if (uv_loop_init(&e->loop) || uv_timer_init(&e->loop, &e->timeout)) return e;
     e->initialized = 1;
     e->rt = JS_NewRuntime();
@@ -333,9 +414,10 @@ Engine *nm_open(moonbit_bytes_t args) {
     JSContext *ctx = e->ctx = JS_NewContext(e->rt);
     if (!ctx) return e;
     JS_SetContextOpaque(ctx, e);
+    JS_SetHostPromiseRejectionTracker(e->rt, track_rejection, e);
     e->stopped = e->status = 0;
     JSValue host = JS_NewObject(ctx);
-    JSValue json = JS_ParseJSON(ctx, (const char *)args, Moonbit_array_length(args), "<argv>");
+    JSValue json = JS_ParseJSON(ctx, args, length, "<argv>");
     if (JS_IsException(json) || JS_SetPropertyStr(ctx, host, "argv", json) < 0 ||
         bindings(ctx, host) < 0) {
         JS_FreeValue(ctx, host);
@@ -352,12 +434,17 @@ Engine *nm_open(moonbit_bytes_t args) {
     return e;
 }
 
-int32_t nm_stopped(Engine *e) { return e->stopped; }
+int32_t nm_stopped(Engine *e) { return !e || e->stopped; }
 int32_t nm_alive(Engine *e) { return e->first || uv_loop_alive(&e->loop); }
 
 int32_t nm_invoke(Engine *e, moonbit_bytes_t stage) {
     if (e->stopped) return 0;
-    JSValue result = call_runtime(e, (const char *)stage, 0, NULL);
+    char name[32];
+    size_t length = Moonbit_array_length(stage);
+    if (length >= sizeof(name)) { e->stopped = e->status = 1; return 0; }
+    memcpy(name, stage, length);
+    name[length] = 0;
+    JSValue result = call_runtime(e, name, 0, NULL);
     int32_t rc = 0;
     if (JS_IsException(result) || JS_ToInt32(e->ctx, &rc, result) < 0) exception(e);
     JS_FreeValue(e->ctx, result);
@@ -399,6 +486,9 @@ int32_t nm_complete(Engine *e) {
 }
 
 int32_t nm_close(Engine *e) {
+    if (!e) return 1;
+    int rc = e->status;
     dispose(e);
-    return e->status;
+    free(e);
+    return rc;
 }

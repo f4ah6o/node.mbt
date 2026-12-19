@@ -36,7 +36,8 @@ fn maybe_ipv4(host : String) -> String? {
   guard parts.last() is Some(last) else { return Some(host) }
   // An otherwise ordinary hostname is parsed as IPv4 only if its last
   // component looks numeric. Invalid numeric hosts must not fall back to DNS.
-  if last.is_empty() || (!last.all(c => c.is_ascii_digit()) && ipv4_number(last) is None) {
+  let hex = last.has_prefix("0x") && last[2:].all(c => c.is_ascii_hexdigit())
+  if last.is_empty() || (!last.all(c => c.is_ascii_digit()) && !hex) {
     return Some(host)
   }
   if parts.length() > 4 {
@@ -150,7 +151,7 @@ extern "js" fn normalize_domain(host : String) -> String =
   #| host => {
   #|   try {
   #|     return decodeURIComponent(host).normalize('NFKC').toLowerCase()
-  #|       .replace(/[\u00ad\u200b\ufeff]/g, '').normalize('NFC');
+  #|       .replace(/[\u00ad\u200b\u2060\ufeff]/g, '').normalize('NFC');
   #|   } catch { return '\0'; }
   #| }
 
@@ -163,6 +164,9 @@ fn canonical_host(host : String, special : Bool) -> String? {
     return ipv6(host[1:host.length() - 1])
   }
   let value = if special { normalize_domain(host) } else { host }
+  if !host.is_empty() && value.is_empty() {
+    return None
+  }
   if value.contains_any(chars="\u0000\t\n\r #/:<>?@[\\]^|") {
     return None
   }
@@ -170,7 +174,8 @@ fn canonical_host(host : String, special : Bool) -> String? {
     return Some(percent_encode(value, "opaque"))
   }
   if value.any(c => c.is_ascii_control() || c == '%' || c == '\ufffd' ||
-    c == '\u200c' || c == '\u200d') {
+    c == '\u200c' || c == '\u200d' || (c.to_int() >= 0xfdd0 && c.to_int() <= 0xfdef) ||
+    (c.to_int() & 0xffff) >= 0xfffe) {
     return None
   }
   maybe_ipv4(map_domain(value, false))

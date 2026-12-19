@@ -12,4 +12,14 @@ int nm_bind(JSContext *ctx, JSValueConst host, const char *name, JSCFunction *fu
 
 int nm_install_fs(JSContext *ctx, JSValueConst host);
 void nm_shutdown_fs(JSContext *ctx);
+int nm_install_buffer(JSContext *ctx, JSValueConst host);
+int nm_install_net(JSContext *ctx, JSValueConst host);
+void nm_shutdown_net(JSContext *ctx);
+typedef struct ModuleStore ModuleStore;
+ModuleStore *nm_modules(JSContext *ctx);
+ModuleStore *nm_install_modules(JSContext *ctx, JSValueConst host);
+void nm_free_modules(JSContext *ctx, ModuleStore *store);
+JSValue nm_call(JSContext *ctx, const char *name, int argc, JSValueConst *argv);
+void nm_mark_handled(JSContext *ctx, JSValueConst promise);
+void *nm_open_raw(const char *args, size_t length);
 #endif

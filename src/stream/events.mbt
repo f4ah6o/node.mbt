@@ -13,7 +13,7 @@ extern "js" fn event_list(obj : Value, name : Value) -> FixedArray[Value] =
 
 ///|
 extern "js" fn event_keys(obj : Value) -> FixedArray[Value] =
-  #| (obj) => obj._events ? Reflect.ownKeys(obj._events) : []
+  #| (obj) => obj._events ? Reflect.ownKeys(obj._events).filter(key => obj._events[key] !== undefined) : []
 
 ///|
 extern "js" fn event_replace(
@@ -195,5 +195,8 @@ extern "js" fn bind_events(
 pub fn install() -> Unit {
   install_streams()
   install_lifecycle()
-  bind_events(event_add, event_remove, remove_all, event_emit, event_list, event_keys)
+  bind_web_queue(web_queue)
+  bind_events(
+    event_add, event_remove, remove_all, event_emit, event_list, event_keys,
+  )
 }

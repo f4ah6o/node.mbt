@@ -63,7 +63,7 @@ fn keep_byte(b : Int, mode : String) -> Bool {
     "query" => !" \"#<>".contains_code_unit(unit)
     "special" => !" \"#<>'".contains_code_unit(unit)
     "user" => !" \"#<>?\u0060{}^/:;=@[\\]|".contains_code_unit(unit)
-    "file" => !" \"#%<>?\u0060{}^\\".contains_code_unit(unit)
+    "file" => !" \"#%<>?\u0060{}^\\[]|~".contains_code_unit(unit)
     _ => !" \"#<>?\u0060{}^".contains_code_unit(unit)
   }
 }
@@ -73,7 +73,29 @@ fn percent_encode(str : String, mode : String) -> String {
   if str.is_empty() {
     return ""
   }
-  let bytes = encode_utf8(str)
+  let text = if mode == "component" {
+    // querystring accepts any following code unit as the second half of
+    // a non-BMP pair, but rejects a surrogate at the end of the input.
+    let repaired = StringBuilder()
+    let mut offset = 0
+    while offset < str.length() {
+      let unit = str[offset]
+      offset += 1
+      if unit.is_surrogate() {
+        if offset == str.length() { return "" }
+        let cp = 0x10000 + ((unit.to_int() & 1023) << 10) +
+          (str[offset].to_int() & 1023)
+        repaired.write_char(Int::unsafe_to_char(cp))
+        offset += 1
+      } else {
+        repaired.write_char(Int::unsafe_to_char(unit.to_int()))
+      }
+    }
+    repaired.to_string()
+  } else {
+    str
+  }
+  let bytes = encode_utf8(text)
   let buf = StringBuilder()
   for byte in bytes {
     let b = byte.to_int()

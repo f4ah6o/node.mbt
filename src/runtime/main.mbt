@@ -6,5 +6,8 @@ fn main {
   install_scheduler()
   @utilities.install()
   @fs.install()
+  @net.install()
+  @http.install()
+  @web.install()
   install_resolver()
 }

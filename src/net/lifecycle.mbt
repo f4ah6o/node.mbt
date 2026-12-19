@@ -1,0 +1,97 @@
+///|
+priv enum Phase {
+  Idle
+  Opening
+  Open
+  Closing
+  Closed
+}
+
+///|
+priv struct Socket {
+  mut phase : Phase
+  mut reading : Bool
+  mut eof : Bool
+}
+
+///|
+fn new_socket() -> Socket {
+  { phase: Idle, reading: false, eof: false, }
+}
+
+///|
+/// Only one native read can be outstanding. The adapter requests another on
+/// demand, so pressure from the stream consumer reaches libuv.
+fn socket_step(s : Socket, op : String) -> Bool {
+  match (s.phase, op) {
+    (Idle | Closed, "start") => {
+      s.phase = Opening
+      s.reading = false
+      s.eof = false
+    }
+    (Idle | Opening, "connected") => s.phase = Open
+    (Open, "read") if !s.reading && !s.eof => s.reading = true
+    (Open, "data") if s.reading => s.reading = false
+    (Open, "eof") if !s.eof => {
+      s.eof = true
+      s.reading = false
+    }
+    (Idle | Opening | Open, "destroy") => s.phase = Closing
+    (Closing, "close") => s.phase = Closed
+    (Opening, "connecting") | (Open, "open") => return true
+    (Idle | Opening | Closed, "pending") => return true
+    _ => return false
+  }
+  true
+}
+
+///|
+fn ready_state(s : Socket, readable : Bool, writable : Bool) -> String {
+  match (s.phase, readable, writable) {
+    (Opening, _, _) => "opening"
+    (Closing | Closed, _, _) => "closed"
+    (_, true, true) => "open"
+    (_, true, false) => "readOnly"
+    (_, false, true) => "writeOnly"
+    _ => "closed"
+  }
+}
+
+///|
+priv struct Server {
+  mut phase : Phase
+  mut clients : Int32
+  mut bound : Bool
+}
+
+///|
+fn new_server() -> Server {
+  { phase: Idle, clients: 0, bound: false, }
+}
+
+///|
+/// The listening handle and accepted sockets have independent native close
+/// callbacks. Signal server close exactly once after both are drained.
+fn server_step(s : Server, op : String) -> Bool {
+  match (s.phase, op) {
+    (Idle | Closed, "start") => s.phase = Opening
+    (Opening, "listen") => {
+      s.phase = Open
+      s.bound = true
+    }
+    (Opening, "failed") => s.phase = Closed
+    (Open, "accept") => s.clients += 1
+    (_, "disconnect") if s.clients > 0 => s.clients -= 1
+    (Opening | Open, "close") => s.phase = Closing
+    (Closing, "unbind") => s.bound = false
+    (Closing, "drained") if s.clients == 0 && !s.bound => s.phase = Closed
+    (Open, "listening") | (Opening, "opening") => return true
+    _ => return false
+  }
+  true
+}
+
+///|
+fn count_clients(s : Server) -> Int32 {
+  s.clients
+}

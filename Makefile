@@ -7,9 +7,9 @@ QJS := .deps/quickjs/src/native
 CPPFLAGS += -isystem $(QJS) -isystem .deps/libuv-v1.48.0/include -isystem $(MOON_HOME)/include -D_GNU_SOURCE
 CFLAGS ?= -O2 -g -fno-strict-aliasing -fwrapv
 QJS_OBJ := $(addprefix build/qjs-,quickjs.o cutils.o dtoa.o libregexp.o libunicode.o)
-HOST_OBJ := build/host.o build/fs.o build/embedded.o
-JS_LIB := lib/buffer.js lib/events.js lib/path.js lib/process.js lib/utilities.js lib/fs.js lib/loader.js
-JS_SRC := $(shell find src/runtime src/stream src/path src/buffer src/fs src/utilities -name '*.mbt' -o -name moon.pkg)
+HOST_OBJ := build/host.o build/modules.o build/fs.o build/net.o build/buffer.o build/embedded.o
+JS_LIB := lib/buffer.js lib/events.js lib/path.js lib/process.js lib/utilities.js lib/stream.js lib/fs.js lib/net.js lib/http.js lib/web.js lib/loader.js
+JS_SRC := $(shell find src/runtime src/stream src/path src/buffer src/fs src/utilities src/net src/http src/web -name '*.mbt' -o -name moon.pkg)
 
 .PHONY: all test deps
 all: dist/node-mbt
@@ -22,6 +22,12 @@ deps: .deps/ready
 build dist:
 	mkdir -p $@
 
+build/quickjs.c: .deps/ready scripts/quickjs.py | build
+	python3 scripts/quickjs.py $(QJS)/quickjs.c $@
+
+build/qjs-quickjs.o: build/quickjs.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
 build/qjs-%.o: .deps/ready | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $(QJS)/$*.c -o $@
 
@@ -32,7 +38,7 @@ build/runtime.js: moon.mod $(JS_SRC) | build
 	moon build --target js --release src/runtime
 	cp _build/js/release/build/runtime/runtime.js $@
 
-build/bootstrap.js: scripts/bootstrap.py build/runtime.js $(JS_LIB) | build
+build/bootstrap.js: scripts/bootstrap.py lib/engine.js build/runtime.js $(JS_LIB) | build
 	python3 scripts/bootstrap.py $(JS_LIB)
 
 build/embedded.o: native/embedded.S build/bootstrap.js

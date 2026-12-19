@@ -11,7 +11,7 @@ const R = {host: H, builtins: Object.create(null), readText: H.readText,
     throw error;
   }
 };
-globalThis.__nodeMbt = R;""", Path("build/runtime.js").read_text(),
+globalThis.__nodeMbt = R;""", Path("lib/engine.js").read_text(), Path("build/runtime.js").read_text(),
          "delete globalThis.__nodeMbt;"]
 for name in sys.argv[1:]:
     parts += ["(function(R, H){", Path(name).read_text(), "})(R, H);"]

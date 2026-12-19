@@ -1,0 +1,98 @@
+///|
+test "IPv4 rejects shortened and ambiguous decimal forms" {
+  for s in ["127.0.0.1", "255.0.120.20", "0.0.0.0"] {
+    assert_eq(ip_version(s), 4)
+  }
+  for
+    s in [
+      "1", "1.2.3", "1.2.3.4.5", "256.1.1.1", "00.0.0.0", "1..2.3", "1.2.3.4.",
+    ] {
+    assert_eq(ip_version(s), 0)
+  }
+}
+
+///|
+test "IPv6 compression, scoped and mixed forms" {
+  for
+    s in [
+      "::", "::1", "::ffff:127.0.0.1", "fe80::1%eth0", "0:1:2:3:4:5:6:7", "1:2:3:4:5:6:127.0.0.1",
+    ] {
+    assert_eq(ip_version(s), 6)
+  }
+  for
+    s in [
+      "1:", "1::2::3", ":::", "127.0.0.1::", "0:1:2:3:4:5:6:7::", "::1%", "::1%foo_bar",
+      "::1.2.3.4:0", "::1::",
+    ] {
+    assert_eq(ip_version(s), 0)
+  }
+}
+
+///|
+test "server close waits for the handle and accepted connections" {
+  let s = new_server()
+  assert_true(server_step(s, "start"))
+  assert_true(server_step(s, "listen"))
+  assert_true(server_step(s, "accept"))
+  assert_true(server_step(s, "accept"))
+  assert_true(server_step(s, "close"))
+  assert_false(server_step(s, "accept"))
+  assert_true(server_step(s, "disconnect"))
+  assert_false(server_step(s, "drained"))
+  assert_true(server_step(s, "unbind"))
+  assert_false(server_step(s, "drained"))
+  assert_true(server_step(s, "disconnect"))
+  assert_true(server_step(s, "drained"))
+  assert_false(server_step(s, "drained"))
+  assert_true(server_step(s, "start"))
+}
+
+///|
+test "socket read pressure and one-shot close" {
+  let s = new_socket()
+  assert_true(socket_step(s, "start"))
+  assert_eq(ready_state(s, true, true), "opening")
+  assert_false(socket_step(s, "read"))
+  assert_true(socket_step(s, "connected"))
+  assert_true(socket_step(s, "read"))
+  assert_false(socket_step(s, "read"))
+  assert_true(socket_step(s, "data"))
+  assert_true(socket_step(s, "read"))
+  assert_true(socket_step(s, "eof"))
+  assert_false(socket_step(s, "read"))
+  assert_eq(ready_state(s, false, true), "writeOnly")
+  assert_true(socket_step(s, "destroy"))
+  assert_true(socket_step(s, "close"))
+  assert_false(socket_step(s, "close"))
+}
+
+///|
+test "listen is limited to ephemeral loopback ports" {
+  assert_true(can_listen("::1", 0))
+  assert_true(can_listen("127.0.0.1", 0))
+  assert_false(can_listen("0.0.0.0", 0))
+  assert_false(can_listen("127.0.0.1", 80))
+}
+
+///|
+test "BlockList maps IPv4 peers and checks arbitrary prefix lengths" {
+  let rules = new_rules()
+  let loopback = b"\x7f\x00\x00\x01"
+  let mapped = b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\x7f\x00\x00\x01"
+  assert_true(
+    change_rule(rules, true, "Address", "loopback", loopback, loopback, 0),
+  )
+  assert_true(blocked(rules, mapped))
+  assert_true(
+    change_rule(rules, false, "Address", "loopback", loopback, loopback, 0),
+  )
+  assert_false(blocked(rules, mapped))
+  assert_true(
+    change_rule(rules, true, "Subnet", "subnet", loopback, loopback, 31),
+  )
+  assert_true(blocked(rules, b"\x7f\x00\x00\x00"))
+  assert_false(blocked(rules, b"\x7f\x00\x00\x02"))
+  assert_false(
+    change_rule(rules, true, "Range", "bad", loopback, b"\x00\x00\x00\x00", 0),
+  )
+}

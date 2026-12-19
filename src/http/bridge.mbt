@@ -1,0 +1,74 @@
+///|
+/// Select the framing before writing the first octet of a request or response.
+/// Only end(data) on a previously unwritten message has a known final size.
+fn outgoing(
+  request : Bool,
+  verb : String,
+  status : Int32,
+  known_size : Bool,
+  length_present : Bool,
+  transfer : String,
+  trailers : Bool,
+  auto_length : Bool,
+  auto_chunk : Bool,
+  chunk_default : Bool,
+) -> String {
+  if !request && !response_body(verb, status) {
+    return "none"
+  }
+  if !transfer.is_empty() {
+    return if has_token(transfer, "chunked") { "chunked" } else { "untilClose" }
+  }
+  if length_present {
+    return "fixed"
+  }
+  if request && !chunk_default {
+    return "empty"
+  }
+  if known_size && auto_length && !trailers {
+    "addLength"
+  } else if auto_chunk && chunk_default {
+    "addChunked"
+  } else {
+    "untilClose"
+  }
+}
+
+///|
+extern "js" fn register(
+  make : (String, Int32, Int32, Bool) -> Parser,
+  advance : (Parser, Bytes, Int32, Bool) -> Int32,
+  event : (Parser) -> String,
+  payload : (Parser) -> String,
+  body_start : (Parser) -> Int32,
+  idle : (Parser) -> Bool,
+  token : (String) -> Bool,
+  value : (String) -> Bool,
+  methods_json : String,
+  frame : (Bool, String, Int32, Bool, Bool, String, Bool, Bool, Bool, Bool) -> String,
+) -> Unit =
+  #| (make, advance, event, payload, bodyStart, idle, token, value, methods, frame) => {
+  #|   globalThis.__nodeMbt.httpCodec = {
+  #|     make, advance, event, payload, bodyStart, idle, token, value, frame,
+  #|     methods: JSON.parse(methods)
+  #|   };
+  #| }
+
+///|
+pub fn install() -> Unit {
+  register(
+    Parser::new,
+    Parser::advance,
+    p => p.event,
+    p => p.payload,
+    p => p.body_start,
+    Parser::idle,
+    valid_token,
+    valid_value,
+    Json(methods).stringify(),
+    outgoing,
+  )
+  install_policy(
+    dispatch_request, body_by_default, connection_header, fetch_value, websocket_mask,
+  )
+}

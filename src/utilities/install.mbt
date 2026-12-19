@@ -19,4 +19,6 @@ extern "js" fn bind(
 pub fn install() -> Unit {
   bind(format_args, inspect_string, deep_equal, scan_args)
   install_codec()
+  install_urls()
+  bind_legacy(legacy_parts, legacy_join_path)
 }

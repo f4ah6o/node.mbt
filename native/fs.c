@@ -10,6 +10,48 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+/* Directory cursors outlive an individual libuv request. Never expose a
+ * native pointer to guest JavaScript, or free a cursor during a pending read. */
+typedef struct FsDir FsDir;
+struct FsDir {
+    JSContext *ctx;
+    uv_dir_t *value;
+    uint32_t id;
+    int busy;
+    FsDir *next, *prev;
+};
+static _Thread_local FsDir *directories;
+static _Thread_local uint32_t dir_sequence;
+
+static void close_cursor(uv_dir_t *dir) {
+    uv_fs_t q;
+    uv_fs_closedir(NULL, &q, dir, NULL);
+    uv_fs_req_cleanup(&q);
+}
+
+static void discard_cursor(FsDir *dir, int close_native) {
+    if (close_native) close_cursor(dir->value);
+    if (dir->prev) dir->prev->next = dir->next;
+    else directories = dir->next;
+    if (dir->next) dir->next->prev = dir->prev;
+    free(dir);
+}
+
+static JSValue save_cursor(JSContext *ctx, uv_dir_t *value) {
+    FsDir *dir = calloc(1, sizeof(*dir));
+    if (!dir) {
+        close_cursor(value);
+        return JS_ThrowOutOfMemory(ctx);
+    }
+    dir->ctx = ctx;
+    dir->value = value;
+    dir->id = ++dir_sequence;
+    dir->next = directories;
+    if (directories) directories->prev = dir;
+    directories = dir;
+    return JS_NewUint32(ctx, dir->id);
+}
+
 typedef struct FsRequest FsRequest;
 
 struct FsRequest {
@@ -20,6 +62,8 @@ struct FsRequest {
     uv_fs_type op;
     char *path, *dest;
     uv_buf_t data;
+    FsDir *directory;
+    uv_dirent_t *entries;
     int fd, a, b;
     int64_t position;
     double atime, mtime;
@@ -84,6 +128,17 @@ static void fs_release(FsRequest *r) {
     if (r->ctx) JS_FreeValue(r->ctx, r->callback);
     free(r->path);
     free(r->dest);
+    if (r->directory) {
+        FsDir *dir = r->directory;
+        dir->busy = 0;
+        if (r->op == UV_FS_CLOSEDIR) discard_cursor(dir, 0);
+        else {
+            dir->value->dirents = NULL;
+            dir->value->nentries = 0;
+            if (!dir->ctx) discard_cursor(dir, 1);
+        }
+    }
+    free(r->entries);
     free(r->data.base);
     free(r);
 }
@@ -103,6 +158,9 @@ static int fs_decode(FsRequest *r, const char *name, int argc, JSValueConst *arg
         {"realpath",  UV_FS_REALPATH,  "p?"},
         {"readlink",  UV_FS_READLINK,  "p?"},
         {"scandir",   UV_FS_SCANDIR,   "p?"},
+        {"opendir",   UV_FS_OPENDIR,   "p"},
+        {"readdir",   UV_FS_READDIR,   "fa?"},
+        {"closedir",  UV_FS_CLOSEDIR,  "f"},
         {"open",      UV_FS_OPEN,      "pab"},
         {"close",     UV_FS_CLOSE,     "f"},
         {"read",      UV_FS_READ,      "flo"},
@@ -196,6 +254,24 @@ static int fs_submit(FsRequest *r, uv_loop_t *loop, uv_fs_cb cb) {
     case UV_FS_REALPATH:  return uv_fs_realpath(loop, q, p, cb);
     case UV_FS_READLINK:  return uv_fs_readlink(loop, q, p, cb);
     case UV_FS_SCANDIR:   return uv_fs_scandir(loop, q, p, 0, cb);
+    case UV_FS_OPENDIR:   return uv_fs_opendir(loop, q, p, cb);
+    case UV_FS_READDIR:
+    case UV_FS_CLOSEDIR: {
+        FsDir *dir = directories;
+        while (dir && (dir->ctx != r->ctx || dir->id != (uint32_t)r->fd)) dir = dir->next;
+        if (!dir) return UV_EBADF;
+        if (dir->busy) return UV_EBUSY;
+        dir->busy = 1;
+        r->directory = dir;
+        if (r->op == UV_FS_CLOSEDIR) return uv_fs_closedir(loop, q, dir->value, cb);
+        if (r->a < 1) return UV_EINVAL;
+        size_t count = (size_t)r->a;
+        r->entries = calloc(count, sizeof(*r->entries));
+        if (!r->entries) return UV_ENOMEM;
+        dir->value->dirents = r->entries;
+        dir->value->nentries = count;
+        return uv_fs_readdir(loop, q, dir->value, cb);
+    }
     case UV_FS_ACCESS:    return uv_fs_access(loop, q, p, r->a, cb);
     case UV_FS_FSYNC:     return uv_fs_fsync(loop, q, r->fd, cb);
     case UV_FS_FDATASYNC: return uv_fs_fdatasync(loop, q, r->fd, cb);
@@ -225,7 +301,7 @@ static JSValue fs_number(JSContext *ctx, uint64_t value, int bigint) {
     return bigint ? JS_NewBigUint64(ctx, value) : JS_NewFloat64(ctx, (double)value);
 }
 
-static JSValue fs_stat(JSContext *ctx, uv_stat_t *s, int bigint) {
+static JSValue fs_stat(JSContext *ctx, const uv_stat_t *s, int bigint) {
     JSValue obj = JS_NewObjectProto(ctx, JS_NULL);
     if (JS_IsException(obj)) return obj;
 #define FIELD(key) JS_SetPropertyStr(ctx, obj, #key, fs_number(ctx, s->st_##key, bigint))
@@ -273,8 +349,12 @@ static JSValue fs_entries(FsRequest *r) {
     if (JS_IsException(array)) return array;
     uv_dirent_t ent;
     uint32_t n = 0;
-    int rc;
-    while ((rc = uv_fs_scandir_next(&r->req, &ent)) == 0) {
+    int rc = UV_EOF;
+    for (;;) {
+        if (r->op == UV_FS_READDIR) {
+            if (n / 2 >= (uint32_t)r->req.result) break;
+            ent = r->entries[n / 2];
+        } else if ((rc = uv_fs_scandir_next(&r->req, &ent)) != 0) break;
         JSValue name = fs_name(ctx, ent.name, r->raw);
         if (JS_IsException(name) ||
             JS_SetPropertyUint32(ctx, array, n++, name) < 0 ||
@@ -310,6 +390,8 @@ static JSValue fs_value(FsRequest *r, int status) {
     }
     case UV_FS_REALPATH:
     case UV_FS_READLINK: return fs_name(ctx, q->ptr, r->raw);
+    case UV_FS_OPENDIR:  return save_cursor(ctx, q->ptr);
+    case UV_FS_READDIR:
     case UV_FS_SCANDIR:  return fs_entries(r);
     case UV_FS_OPEN:
     case UV_FS_WRITE:    return JS_NewInt32(ctx, status);
@@ -333,6 +415,8 @@ static void fs_done(uv_fs_t *req) {
         nm_enqueue(ctx, r->callback, 2, args);
         JS_FreeValue(ctx, args[0]);
         JS_FreeValue(ctx, args[1]);
+    } else if (r->op == UV_FS_OPENDIR && req->result >= 0) {
+        close_cursor(req->ptr);
     } else if ((r->op == UV_FS_OPEN || r->op == UV_FS_MKSTEMP) && req->result >= 0) {
         close((int)req->result);
     }
@@ -399,12 +483,150 @@ static JSValue fs_async(JSContext *ctx, JSValueConst self, int argc, JSValueCons
     return fs_call(ctx, argc, argv, 1);
 }
 
+typedef struct FsWatch FsWatch;
+struct FsWatch {
+    union { uv_fs_event_t event; uv_fs_poll_t poll; } handle;
+    JSContext *ctx;
+    JSValue listener;
+    char *path;
+    uint32_t id;
+    int polling;
+    int bigint;
+    FsWatch *next;
+};
+
+static _Thread_local FsWatch *watches;
+static _Thread_local uint32_t watch_sequence;
+
+static uv_handle_t *watch_handle(FsWatch *watch) {
+    return watch->polling ? (uv_handle_t *)&watch->handle.poll
+                          : (uv_handle_t *)&watch->handle.event;
+}
+
+static void watch_closed(uv_handle_t *handle) {
+    FsWatch *watch = handle->data;
+    free(watch->path);
+    free(watch);
+}
+
+static void watch_stop(FsWatch **slot) {
+    FsWatch *watch = *slot;
+    *slot = watch->next;
+    JS_FreeValue(watch->ctx, watch->listener);
+    watch->ctx = NULL;
+    uv_close(watch_handle(watch), watch_closed);
+}
+
+static void watch_emit(FsWatch *watch, JSValue a, JSValue b, JSValue c) {
+    JSValue args[] = { a, b, c };
+    JSContext *ctx = watch->ctx;
+    if (JS_IsException(a) || JS_IsException(b) || JS_IsException(c)) {
+        JS_FreeValue(ctx, a);
+        JS_FreeValue(ctx, b);
+        JS_FreeValue(ctx, c);
+        args[0] = JS_GetException(ctx);
+        args[1] = args[2] = JS_UNDEFINED;
+    }
+    nm_enqueue(ctx, watch->listener, 3, args);
+    for (int i = 0; i < 3; i++) JS_FreeValue(ctx, args[i]);
+}
+
+static void watch_event(uv_fs_event_t *handle, const char *filename, int events, int status) {
+    FsWatch *watch = handle->data;
+    JSContext *ctx = watch->ctx;
+    if (!ctx) return;
+    if (status < 0) {
+        watch_emit(watch, nm_error(ctx, status, "watch", watch->path), JS_UNDEFINED, JS_UNDEFINED);
+        return;
+    }
+    JSValue name = filename ? fs_name(ctx, filename, 1) : JS_NULL;
+    watch_emit(watch, JS_NULL, JS_NewInt32(ctx, events), name);
+}
+
+static void watch_poll(uv_fs_poll_t *handle, int status, const uv_stat_t *prev,
+                       const uv_stat_t *curr) {
+    FsWatch *watch = handle->data;
+    JSContext *ctx = watch->ctx;
+    if (!ctx) return;
+    const uv_stat_t missing = {0};
+    JSValue before = fs_stat(ctx, prev ? prev : &missing, watch->bigint);
+    JSValue after = fs_stat(ctx, status < 0 || !curr ? &missing : curr, watch->bigint);
+    watch_emit(watch, JS_NULL, after, before);
+}
+
+static JSValue fs_watch(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    (void)self;
+    uint32_t interval;
+    if (argc < 3 || !JS_IsFunction(ctx, argv[1])) {
+        return JS_ThrowTypeError(ctx, "Expected fs watch listener");
+    }
+    if (JS_ToUint32(ctx, &interval, argv[2])) return JS_EXCEPTION;
+    FsWatch *watch = calloc(1, sizeof(*watch));
+    if (!watch) return JS_ThrowOutOfMemory(ctx);
+    watch->path = fs_path(ctx, argv[0]);
+    if (!watch->path) { free(watch); return JS_EXCEPTION; }
+    watch->ctx = ctx;
+    watch->polling = interval != 0;
+    watch->bigint = argc > 3 && JS_ToBool(ctx, argv[3]);
+    int rc = watch->polling ? uv_fs_poll_init(nm_loop(ctx), &watch->handle.poll)
+                            : uv_fs_event_init(nm_loop(ctx), &watch->handle.event);
+    if (rc < 0) {
+        JSValue error = nm_error(ctx, rc, "watch", watch->path);
+        free(watch->path);
+        free(watch);
+        return JS_Throw(ctx, error);
+    }
+    watch_handle(watch)->data = watch;
+    rc = watch->polling ? uv_fs_poll_start(&watch->handle.poll, watch_poll, watch->path, interval)
+                        : uv_fs_event_start(&watch->handle.event, watch_event, watch->path, 0);
+    if (rc < 0) {
+        JSValue error = nm_error(ctx, rc, "watch", watch->path);
+        JS_SetPropertyStr(ctx, error, "filename", JS_NewString(ctx, watch->path));
+        uv_close(watch_handle(watch), watch_closed);
+        return JS_Throw(ctx, error);
+    }
+    watch->listener = JS_DupValue(ctx, argv[1]);
+    watch->id = ++watch_sequence;
+    watch->next = watches;
+    watches = watch;
+    return JS_NewUint32(ctx, watch->id);
+}
+
+static JSValue fs_watch_control(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    (void)self;
+    uint32_t id;
+    if (argc < 2) return JS_ThrowTypeError(ctx, "Missing fs watch state");
+    if (JS_ToUint32(ctx, &id, argv[0])) return JS_EXCEPTION;
+    for (FsWatch **slot = &watches; *slot; slot = &(*slot)->next) {
+        FsWatch *watch = *slot;
+        if (watch->ctx != ctx || watch->id != id) continue;
+        if (JS_IsNull(argv[1])) watch_stop(slot);
+        else if (JS_ToBool(ctx, argv[1])) uv_ref(watch_handle(watch));
+        else uv_unref(watch_handle(watch));
+        break;
+    }
+    return JS_UNDEFINED;
+}
+
 void nm_shutdown_fs(JSContext *ctx) {
+    FsWatch **slot = &watches;
+    while (*slot) {
+        if ((*slot)->ctx == ctx) watch_stop(slot);
+        else slot = &(*slot)->next;
+    }
+    for (FsDir *dir = directories; dir; ) {
+        FsDir *next = dir->next;
+        if (dir->ctx == ctx) {
+            if (dir->busy) dir->ctx = NULL;
+            else discard_cursor(dir, 1);
+        }
+        dir = next;
+    }
     for (FsRequest *r = pending; r; r = r->next) {
         if (r->ctx != ctx) continue;
         JS_FreeValue(ctx, r->callback);
         r->ctx = NULL;
-        if (r->op != UV_FS_CLOSE) uv_cancel((uv_req_t *)&r->req);
+        if (r->op != UV_FS_CLOSE && r->op != UV_FS_CLOSEDIR) uv_cancel((uv_req_t *)&r->req);
     }
 }
 
@@ -436,6 +658,8 @@ int nm_install_fs(JSContext *ctx, JSValueConst host) {
     ADD(UV_FS_O_SEQUENTIAL); ADD(UV_FS_O_RANDOM);
 #undef ADD
     if (JS_SetPropertyStr(ctx, host, "fsConstants", c) < 0) return -1;
+    if (nm_bind(ctx, host, "fsWatch", fs_watch, 3) < 0) return -1;
+    if (nm_bind(ctx, host, "fsWatchControl", fs_watch_control, 2) < 0) return -1;
     if (nm_bind(ctx, host, "fsSync", fs_sync, 1) < 0) return -1;
     return nm_bind(ctx, host, "fsAsync", fs_async, 2);
 }

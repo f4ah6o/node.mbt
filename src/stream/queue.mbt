@@ -4,34 +4,34 @@
 priv struct ReadQueue {
   chunks : @deque.Deque[Value]
   object_mode : Bool
-  mut high : Int
-  mut length : Int
+  mut high : Int32
+  mut length : Int32
 }
 
 ///|
 priv struct WriteQueue {
   chunks : @deque.Deque[Value]
-  high : Int
-  mut length : Int
-  mut active : Int
+  high : Int32
+  mut length : Int32
+  mut active : Int32
   mut writing : Bool
   mut need_drain : Bool
 }
 
 ///|
-extern "js" fn size(chunk : Value) -> Int =
+extern "js" fn size(chunk : Value) -> Int32 =
   #| chunk => chunk.length
 
 ///|
-extern "js" fn write_size(request : Value) -> Int =
+extern "js" fn write_size(request : Value) -> Int32 =
   #| request => request.length
 
 ///|
-extern "js" fn slice(chunk : Value, start : Int, end : Int) -> Value =
+extern "js" fn slice(chunk : Value, start : Int32, end : Int32) -> Value =
   #| (chunk, start, end) => chunk.slice(start, end)
 
 ///|
-extern "js" fn concat(parts : FixedArray[Value], length : Int) -> Value =
+extern "js" fn concat(parts : FixedArray[Value], length : Int32) -> Value =
   #| (parts, length) => typeof parts[0] === 'string' ? parts.join('') : Buffer.concat(parts, length)
 
 ///|
@@ -62,10 +62,10 @@ fn ReadQueue::put(self : ReadQueue, chunk : Value, front : Bool) -> Bool {
 /// A negative size means read() with no argument, distinct from read(0).
 fn ReadQueue::amount(
   self : ReadQueue,
-  want : Int,
+  want : Int32,
   ended : Bool,
-  flowing : Bool,
-) -> Int {
+  chunkwise : Bool,
+) -> Int32 {
   if want > self.high {
     let mut next = 1
     while next < want && next < 0x40000000 {
@@ -78,7 +78,7 @@ fn ReadQueue::amount(
   } else if self.object_mode {
     1
   } else if want < 0 {
-    if flowing {
+    if chunkwise {
       size(self.chunks[0])
     } else {
       self.length
@@ -93,14 +93,19 @@ fn ReadQueue::amount(
 }
 
 ///|
-fn ReadQueue::pull(self : ReadQueue, want : Int, flowing : Bool) -> Bool {
-  let available = self.amount(want, false, flowing)
+fn ReadQueue::pull(self : ReadQueue, want : Int32, chunkwise : Bool) -> Bool {
+  let available = self.amount(want, false, chunkwise)
   self.length == 0 || self.length - available < self.high
 }
 
 ///|
-fn ReadQueue::take(self : ReadQueue, want : Int, ended : Bool, flowing : Bool) -> Value {
-  let count = self.amount(want, ended, flowing)
+fn ReadQueue::take(
+  self : ReadQueue,
+  want : Int32,
+  ended : Bool,
+  chunkwise : Bool,
+) -> Value {
+  let count = self.amount(want, ended, chunkwise)
   if count <= 0 {
     return empty_read()
   }
@@ -187,18 +192,23 @@ fn WriteQueue::cancel(self : WriteQueue) -> FixedArray[Value] {
 
 ///|
 extern "js" fn read_methods(
-  length : () -> Int,
-  high : () -> Int,
+  length : () -> Int32,
+  high : () -> Int32,
   contents : () -> FixedArray[Value],
   put : (Value, Bool) -> Bool,
-  take : (Int, Bool, Bool) -> Value,
-  pull : (Int, Bool) -> Bool,
+  take : (Int32, Bool, Bool) -> Value,
+  pull : (Int32, Bool) -> Bool,
 ) -> Value =
   #| (length, high, contents, put, take, pull) => ({ length, high, contents, put, take, pull })
 
 ///|
-fn read_queue(object_mode : Bool, high : Int) -> Value {
-  let queue : ReadQueue = { object_mode, high, length: 0, chunks: @deque.Deque([]) }
+fn read_queue(object_mode : Bool, high : Int32) -> Value {
+  let queue : ReadQueue = {
+    object_mode,
+    high,
+    length: 0,
+    chunks: @deque.Deque([]),
+  }
   read_methods(
     () => queue.length,
     () => queue.high,
@@ -211,8 +221,8 @@ fn read_queue(object_mode : Bool, high : Int) -> Value {
 
 ///|
 extern "js" fn write_methods(
-  length : () -> Int,
-  queued : () -> Int,
+  length : () -> Int32,
+  queued : () -> Int32,
   writing : () -> Bool,
   need_drain : () -> Bool,
   contents : () -> FixedArray[Value],
@@ -227,7 +237,7 @@ extern "js" fn write_methods(
   #|   ({ length, queued, writing, needDrain, contents, put, accept, begin, complete, drain, cancel })
 
 ///|
-fn write_queue(high : Int) -> Value {
+fn write_queue(high : Int32) -> Value {
   let queue : WriteQueue = {
     high,
     length: 0,
@@ -253,8 +263,8 @@ fn write_queue(high : Int) -> Value {
 
 ///|
 extern "js" fn bind_streams(
-  read_queue : (Bool, Int) -> Value,
-  write_queue : (Int) -> Value,
+  read_queue : (Bool, Int32) -> Value,
+  write_queue : (Int32) -> Value,
 ) -> Unit =
   #| (readQueue, writeQueue) => {
   #|   globalThis.__nodeMbt.streamCore = { readQueue, writeQueue };

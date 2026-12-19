@@ -13,7 +13,7 @@ extern "js" fn State::set(self : State, key : String, value : Bool) -> Unit =
   #| (state, key, value) => { state[key] = value; }
 
 ///|
-extern "js" fn State::count(self : State, key : String) -> Int =
+extern "js" fn State::count(self : State, key : String) -> Int32 =
   #| (state, key) => state[key]
 
 ///|
@@ -137,5 +137,7 @@ extern "js" fn bind_lifecycle(
 
 ///|
 fn install_lifecycle() -> Unit {
-  bind_lifecycle(begin_read, push_action, claim_end, should_destroy, begin_finish, can_write)
+  bind_lifecycle(
+    begin_read, push_action, claim_end, should_destroy, begin_finish, can_write,
+  )
 }

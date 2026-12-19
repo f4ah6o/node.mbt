@@ -1,0 +1,82 @@
+///|
+test "POSIX segments preserve meaningful trailing separators" {
+  assert_eq(normalize("/foo/../../../bar", false), "/bar")
+  assert_eq(normalize("../x/../", false), "../")
+  assert_eq(normalize("./", false), "./")
+  assert_eq(normalize("foo\\bar", false), "foo\\bar")
+  assert_eq(join(["/a", "", "/b", "..", "c"], false), "/a/c")
+  assert_eq(dirname("//foo", false), "//")
+  assert_eq(basename("/x/👋.😀", ".😀", false), "👋")
+  assert_eq(extname("/x/.hidden", false), "")
+}
+
+///|
+test "POSIX resolution reads only the arguments needed" {
+  let parts = ["wrong", "/a", "b", "..", "c"]
+  let reads = []
+  let path = resolve(
+    parts.length(),
+    i => {
+      reads.push(i)
+      parts[i]
+    },
+    _ => "/cwd",
+    false,
+  )
+  assert_eq(path, "/a/c")
+  assert_eq(reads, [4, 3, 2, 1])
+  assert_eq(relative("/a/b", "/c/d", false), "../../c/d")
+}
+
+///|
+test "Win32 distinguishes rooted, drive-relative and UNC paths" {
+  assert_false(absolute("c:dir", true))
+  assert_true(absolute("C:/dir", true))
+  assert_true(absolute("\\dir", true))
+  assert_eq(normalize("c:", true), "c:.")
+  assert_eq(normalize("c:foo/../bar\\", true), "c:bar\\")
+  assert_eq(normalize("C:/../../file", true), "C:\\file")
+  assert_eq(
+    join(["//host", "share", "..", "file"], true),
+    "\\\\host\\share\\file",
+  )
+  assert_eq(normalize("//host/share", true), "\\\\host\\share\\")
+  assert_eq(dirname("//host/share/file.txt", true), "//host/share/")
+  assert_eq(normalize("dir/../C:/name", true), ".\\C:\\name")
+}
+
+///|
+test "Win32 drive resolution preserves the selected device" {
+  let parts = ["c:/base/a", "D:/unrelated", "C:../b"]
+  assert_eq(
+    resolve(parts.length(), i => parts[i], _ => "/tmp", true),
+    "C:\\base\\b",
+  )
+  assert_eq(relative("C:\\Foo", "c:\\foo\\file", true), "file")
+  assert_eq(relative("c:\\İ\\a", "c:\\i̇\\b\\x", true), "..\\b\\x")
+  assert_eq(relative("C:\\a", "D:\\b", true), "D:\\b")
+  assert_eq(namespaced("C:\\a", "C:\\a"), "\\\\?\\C:\\a")
+  assert_eq(namespaced("//s/x", "\\\\s\\x\\"), "\\\\?\\UNC\\s\\x\\")
+}
+
+///|
+test "parse starts after the actual root while basename inspects the last part" {
+  let parsed = parse("//host/share", true)
+  assert_eq(parsed[0], "//host/share")
+  assert_eq(parsed[1], "//host/share")
+  assert_eq(parsed[2], "")
+  assert_eq(basename("//host/share", "", true), "share")
+  assert_eq(format("/", true, "", "file", "txt", false), "/file.txt")
+  assert_eq(
+    format("C:\\a", false, "base", "ignored", "ignored", true),
+    "C:\\a\\base",
+  )
+}
+
+///|
+test "globstar crosses separators without matching a dotfile" {
+  assert_true(matches_glob("foo/bar/c.js", "foo/**/*.js", false))
+  assert_true(matches_glob("foo\\bar\\c.ts", "foo/**/[a-z].{js,ts}", true))
+  assert_false(matches_glob("foo/.hidden/index.js", "foo/**/*.js", false))
+  assert_false(matches_glob("foo/bar/c.js", "foo/*.js", false))
+}

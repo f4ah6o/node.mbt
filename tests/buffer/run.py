@@ -1,0 +1,104 @@
+"""Run identical binary and text cases through Node and the Linux Native CLI."""
+
+import argparse
+from collections import Counter
+import hashlib
+import json
+import os
+import re
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+CASES = ("binary", "numeric", "encoding", "decoder", "errors", "blob", "clone")
+# Small unmodified upstream tests. Keep these separate from the local cases.
+OFFICIAL = (
+    "test-buffer-ascii",
+    "test-buffer-badhex",
+    "test-buffer-compare",
+    "test-buffer-equals",
+    "test-buffer-isencoding",
+    "test-buffer-iterator",
+    "test-buffer-slice",
+    "test-buffer-tojson",
+    "test-buffer-write-utf8-two-byte",
+    "test-string-decoder-end",
+)
+
+
+def run(executable, args, cwd):
+    argv = [str(executable), *map(str, args)]
+    # Never pass on credentials, and give Node's test helpers only a scratch directory.
+    env = {"PATH": "/nonexistent", "LC_ALL": "C.UTF-8", "NODE_TEST_DIR": cwd}
+    try:
+        proc = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, timeout=15)
+        return dict(argv=argv, exit=proc.returncode, stdout=proc.stdout.decode(), stderr=proc.stderr.decode())
+    except subprocess.TimeoutExpired as exc:
+        return dict(argv=argv, exit=None, stdout=(exc.stdout or b"").decode(errors="replace"),
+                    stderr=(exc.stderr or b"").decode(errors="replace"))
+
+
+def classify(reference, runtime):
+    if reference["exit"] != 0:
+        return "REFERENCE_FAILURE"
+    if runtime["exit"] is None:
+        return "TIMEOUT"
+    if runtime["exit"] < 0:
+        return "CRASH"
+    if runtime["exit"] != 0:
+        return "UNSUPPORTED" if "not implemented" in runtime["stderr"] else "FAIL"
+    # Legacy Buffer() emits a deprecation warning tagged with the process ID.
+    def warning_text(record):
+        return re.sub(r"(?m)^\(node:\d+\) \[DEP0005\]", "(node:<pid>) [DEP0005]", record["stderr"])
+    if reference["stdout"] != runtime["stdout"] or warning_text(reference) != warning_text(runtime):
+        return "DIFF"
+    return "PASS"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--runtime", type=Path, default=ROOT / "dist/node-mbt")
+    parser.add_argument("--node", type=Path, default=os.getenv("NODE_REFERENCE") or shutil.which("node"))
+    parser.add_argument("--official", type=Path, help="Node.js v26.15.0 source root to include official cases")
+    parser.add_argument("--out", type=Path, help="preserve commands, outputs, and results as JSON")
+    args = parser.parse_args()
+    if not args.node or not args.node.is_file() or not args.runtime.is_file():
+        parser.error("set --node to a v26.15.0 binary and --runtime to a built node-mbt")
+    node, runtime = args.node.resolve(), args.runtime.resolve()
+    with tempfile.TemporaryDirectory(prefix="node-mbt-buffer-") as cwd:
+        version = run(node, ["--version"], cwd)
+        if version["exit"] != 0 or version["stdout"].strip() != "v26.15.0":
+            parser.error("reference must be Node.js v26.15.0")
+        engine = run(runtime, ["-p", "JSON.stringify(process.versions)"], cwd)
+        records = []
+        tests = [("differential", HERE / (name + ".cjs")) for name in CASES]
+        if args.official:
+            directory = args.official.resolve() / "test" / "parallel"
+            tests.extend(("official", directory / (name + ".js")) for name in OFFICIAL)
+        for kind, path in tests:
+            if not path.is_file():
+                record = dict(kind=kind, name=path.name, status="NOT_RUN", reason="missing file")
+            else:
+                reference = run(node, [path], cwd)
+                result = run(runtime, [path], cwd)
+                status = classify(reference, result)
+                record = dict(kind=kind, name=path.name, status=status,
+                              sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                              reference=reference, runtime=result)
+            records.append(record)
+            print(record["status"], "buffer/" + path.name)
+        if args.out:
+            summary = {kind: dict(Counter(row["status"] for row in records if row["kind"] == kind))
+                       for kind in ("differential", "official")}
+            data = dict(node=version, engine=engine, binary_sha256=hashlib.sha256(runtime.read_bytes()).hexdigest(),
+                        summary=summary, results=records)
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return int(any(record["status"] != "PASS" for record in records))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

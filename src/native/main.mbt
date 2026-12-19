@@ -21,6 +21,10 @@ extern "C" fn Engine::execute_job(engine : Engine) -> Bool = "nm_job"
 
 ///|
 #borrow(engine)
+extern "C" fn Engine::rejection(engine : Engine) -> Bool = "nm_rejection"
+
+///|
+#borrow(engine)
 extern "C" fn Engine::has_io(engine : Engine) -> Bool = "nm_alive"
 
 ///|
@@ -44,7 +48,7 @@ fn Engine::checkpoint(self : Engine) -> Unit {
     while !self.stopped() && self.execute_job() {
       continue
     }
-    if self.stopped() || invoke(self, b"needsTicks") == 0 {
+    if self.stopped() || (invoke(self, b"needsTicks") == 0 && !self.rejection()) {
       break
     }
   }

@@ -18,6 +18,8 @@ extern "js" fn bind(
 
 ///|
 pub fn install() -> Unit {
+  install_watch()
+  install_dir()
   bind(
     flags,
     file_type,

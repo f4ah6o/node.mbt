@@ -1,0 +1,269 @@
+///|
+/// A single HTTP/1 parser for client and server. Only textual lines are copied.
+/// A body event denotes a slice of this read's buffer. The consumer can stop
+/// after any event for stream backpressure or a protocol upgrade.
+priv enum Phase {
+  Start
+  Headers
+  Fixed(UInt64)
+  ChunkSize
+  Chunk(UInt64)
+  ChunkEnd
+  Trailers
+  UntilClose
+  Done
+  Failed
+}
+
+///|
+priv struct Parser {
+  // Empty on the server, otherwise the originating method (HEAD/CONNECT).
+  response_to : String
+  max_size : Int32
+  max_fields : Int32
+  join : Bool
+  mut phase : Phase
+  mut head : Head
+  line : StringBuilder
+  mut after_cr : Bool
+  mut header_bytes : Int32
+  mut event : String
+  mut payload : String
+  mut body_start : Int32
+}
+
+///|
+fn Parser::new(
+  response_to : String,
+  max_size : Int32,
+  max_fields : Int32,
+  join : Bool,
+) -> Parser {
+  {
+    response_to,
+    max_size,
+    max_fields,
+    join,
+    phase: Start,
+    head: Head::new(),
+    line: StringBuilder(),
+    after_cr: false,
+    header_bytes: 0,
+    event: "",
+    payload: "",
+    body_start: 0,
+  }
+}
+
+///|
+fn Parser::idle(self : Parser) -> Bool {
+  self.phase is Start && self.header_bytes == 0
+}
+
+///|
+fn response_body(verb : String, status : Int32) -> Bool {
+  verb != "HEAD" && !(status is (100..<=199 | 204 | 304))
+}
+
+///|
+fn Parser::framing(self : Parser) -> Phase raise ParseFailure {
+  let h = self.head
+  let request = self.response_to.is_empty()
+  if !request && !response_body(self.response_to, h.status) {
+    return Done
+  }
+  if !h.encodings.is_empty() {
+    if h.encodings.last() == Some("chunked") {
+      return ChunkSize
+    }
+    guard !request else { raise Failure("HPE_INVALID_TRANSFER_ENCODING") }
+  }
+  match h.content_length {
+    Some(0UL) => Done
+    Some(n) => Fixed(n)
+    None => if request { Done } else { UntilClose }
+  }
+}
+
+///|
+fn Parser::finish_headers(self : Parser) -> Unit raise ParseFailure {
+  let h = self.head
+  self.phase = self.framing()
+  let request = self.response_to.is_empty()
+  let connect = h.verb == "CONNECT" ||
+    (self.response_to == "CONNECT" && h.status is (200..<=299))
+  let upgrade = connect ||
+    (h.has_upgrade && h.connection_upgrade && (request || h.status == 101))
+  let keep = !h.close &&
+    (h.version == "1.1" || h.keep_alive) &&
+    !(self.phase is UntilClose)
+  let meta : Json = {
+    "method": Json(h.verb),
+    "url": Json(h.url),
+    "version": Json(h.version),
+    "status": Json(h.status),
+    "reason": Json(h.reason),
+    "fields": h.fields.view(self.join),
+    "keepAlive": Json(keep),
+    "upgrade": Json(upgrade),
+    "connect": Json(connect),
+  }
+  self.payload = meta.stringify()
+  self.event = "headers"
+  self.head = Head::new()
+  self.header_bytes = 0
+}
+
+///|
+fn chunk_size(line : String) -> UInt64 raise ParseFailure {
+  let text = match line.split_once(";") {
+    Some((number, extensions)) => {
+      guard valid_value(extensions.to_owned()) else {
+        raise Failure("HPE_INVALID_CHUNK_SIZE")
+      }
+      number
+    }
+    None => line[:]
+  }
+  guard size_number(text.trim_end(chars=" \t"), 16UL) is Some(n) else {
+    raise Failure("HPE_INVALID_CHUNK_SIZE")
+  }
+  n
+}
+
+///|
+fn Parser::consume_line(self : Parser) -> Unit raise ParseFailure {
+  let line = self.line.to_string()
+  self.line.reset()
+  match self.phase {
+    Start =>
+      if !line.is_empty() {
+        self.head.start(line, self.response_to.is_empty())
+        self.phase = Headers
+      }
+    Headers =>
+      if line.is_empty() {
+        self.finish_headers()
+      } else {
+        self.head.add(line, self.max_fields, false)
+      }
+    ChunkSize => {
+      let size = chunk_size(line)
+      self.header_bytes = 0
+      self.phase = if size == 0UL { Trailers } else { Chunk(size) }
+    }
+    ChunkEnd => {
+      guard line.is_empty() else { raise Failure("HPE_CR_EXPECTED") }
+      self.header_bytes = 0
+      self.phase = ChunkSize
+    }
+    Trailers =>
+      if line.is_empty() {
+        self.phase = Done
+      } else {
+        self.head.add(line, self.max_fields, true)
+      }
+    _ => raise Failure("HPE_INVALID_INTERNAL_STATE")
+  }
+}
+
+///|
+fn Parser::fail(self : Parser, code : String) -> Unit {
+  self.event = "error"
+  self.payload = code
+  self.phase = Failed
+}
+
+///|
+fn Parser::advance(
+  self : Parser,
+  bytes : Bytes,
+  offset : Int32,
+  eof : Bool,
+) -> Int32 {
+  self.event = ""
+  let mut pos = offset
+  while true {
+    if self.phase is Done {
+      self.event = "complete"
+      self.payload = if self.head.fields.raw.is_empty() {
+        ""
+      } else {
+        self.head.fields.view(self.join).stringify()
+      }
+      self.head = Head::new()
+      self.header_bytes = 0
+      self.phase = Start
+      break
+    }
+    if pos == bytes.length() {
+      if eof {
+        if self.phase is UntilClose {
+          self.phase = Done
+          continue
+        }
+        if !self.idle() {
+          self.fail("HPE_INVALID_EOF_STATE")
+        }
+      }
+      break
+    }
+    match self.phase {
+      Fixed(left) | Chunk(left) => {
+        let count = left.min((bytes.length() - pos).to_uint64())
+        self.event = "body"
+        self.body_start = pos
+        pos += count.to_int()
+        self.phase = if self.phase is Fixed(_) {
+          if left == count {
+            Done
+          } else {
+            Fixed(left - count)
+          }
+        } else if left == count {
+          ChunkEnd
+        } else {
+          Chunk(left - count)
+        }
+        break
+      }
+      UntilClose => {
+        self.event = "body"
+        self.body_start = pos
+        pos = bytes.length()
+        break
+      }
+      Failed | Done => break
+      Start | Headers | ChunkSize | ChunkEnd | Trailers => {
+        let byte = bytes[pos]
+        pos += 1
+        self.header_bytes += 1
+        if self.header_bytes > self.max_size {
+          self.fail("HPE_HEADER_OVERFLOW")
+          break
+        }
+        if self.after_cr {
+          self.after_cr = false
+          if byte != b'\n' {
+            self.fail("HPE_LF_EXPECTED")
+            break
+          }
+          self.consume_line() catch {
+            Failure(code) => self.fail(code)
+          }
+          if !self.event.is_empty() {
+            break
+          }
+        } else if byte == b'\r' {
+          self.after_cr = true
+        } else if byte == b'\n' || self.phase is ChunkEnd {
+          self.fail("HPE_CR_EXPECTED")
+          break
+        } else {
+          self.line.write_char(byte.to_char())
+        }
+      }
+    }
+  }
+  pos
+}

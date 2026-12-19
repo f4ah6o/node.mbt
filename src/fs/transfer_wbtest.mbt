@@ -73,3 +73,52 @@ test "directories retain verbatim parents and mode categories" {
   assert_eq(retryable("EBUSY"), true)
   assert_eq(retryable("ENOENT"), false)
 }
+
+///|
+test "recursive watchers propagate ref, prune subtrees and close once" {
+  let refs : Array[(Int32, Int32)] = []
+  let watch = WatchSet::new(false, (id, state) => refs.push((id, state)))
+  watch.attach("", 1)
+  watch.attach("a", 2)
+  watch.attach("a/b", 3)
+  watch.attach("ab", 4)
+  watch.detach("a")
+  watch.set_ref(true)
+  watch.attach("ab", 5)
+  assert_eq(watch.close(), true)
+  assert_eq(watch.close(), false)
+  watch.attach("late", 6)
+  assert_eq(refs, [
+    (1, 0),
+    (2, 0),
+    (3, 0),
+    (4, 0),
+    (2, -1),
+    (3, -1),
+    (1, 1),
+    (4, 1),
+    (5, -1),
+    (1, -1),
+    (4, -1),
+    (6, -1),
+  ])
+}
+
+///|
+test "directory operations queue reads before close and reject sync overlap" {
+  let directory = Directory::new()
+  let order : Array[String] = []
+  let read = fn() { order.push("read") }
+  let close = fn() { order.push("close") }
+  assert_eq(directory.reserve(false, false, read), "ready")
+  assert_eq(directory.reserve(true, true, close), "busy")
+  assert_eq(directory.reserve(false, false, read), "queued")
+  assert_eq(directory.reserve(true, false, close), "queued")
+  assert_eq(directory.reserve(false, false, read), "closed")
+  directory.finish()
+  assert_eq(order, ["read"])
+  directory.finish()
+  assert_eq(order, ["read", "close"])
+  directory.finish()
+  assert_eq(directory.reserve(true, true, close), "closed")
+}
