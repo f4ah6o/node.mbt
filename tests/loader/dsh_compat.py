@@ -12,6 +12,10 @@ import sys
 import tempfile
 
 
+class _SkipTest(Exception):
+    pass
+
+
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -122,6 +126,10 @@ def test_stage2_hooks_coexistence(runtime: Path, tmp: Path) -> None:
     d = tmp / 'stage2_hooks'
     d.mkdir()
     make_pkg(d, 'node-addon-require-builtin', '0.1.10')
+    alt_cjs = d / 'alt.cjs'
+    alt_cjs.write_text("module.exports = { marker: 'alt-file' };\n")
+    alt_mjs = d / 'alt.mjs'
+    alt_mjs.write_text("export const marker = 'alt-esm';\n")
 
     # 1. CJS + passthrough resolve hook -> compat must still be selected
     cjs_resolve = d / 'cjs_resolve.cjs'
@@ -157,10 +165,14 @@ console.log(JSON.stringify({ mode: m.getBindingInfo?.().mode ?? null, hasReq: ty
     assert p.returncode == 0, (p.stdout, p.stderr)
     assert json.loads(p.stdout.strip()) == {'mode': 'node-mbt-compat', 'hasReq': True}, p.stdout
 
-    # 3. CJS + load hook explicitly replacing source (shortCircuit & modified source) -> hook wins
+    # 3. CJS + load hook explicitly replacing source (shortCircuit, new object, in-place mutation, other URL) -> hook wins
     cjs_override = d / 'cjs_override.cjs'
     cjs_override.write_text("""
 const { registerHooks } = require('node:module');
+const { pathToFileURL } = require('node:url');
+const path = require('node:path');
+const altUrl = pathToFileURL(path.join(process.cwd(), 'alt.cjs')).href;
+
 const h1 = registerHooks({
   load(url, context, nextLoad) {
     if (url.endsWith('/node-addon-require-builtin/lib/index.js')) {
@@ -184,13 +196,40 @@ const h2 = registerHooks({
 });
 const m2 = require('node-addon-require-builtin');
 h2.deregister();
-console.log(JSON.stringify({ m1, m2 }));
+delete require.cache[require.resolve('node-addon-require-builtin')];
+
+const h3 = registerHooks({
+  load(url, context, nextLoad) {
+    const res = nextLoad(url, context);
+    if (url.endsWith('/node-addon-require-builtin/lib/index.js')) {
+      res.source = 'module.exports = { replaced: "mutated" };';
+    }
+    return res;
+  },
+});
+const m3 = require('node-addon-require-builtin');
+h3.deregister();
+delete require.cache[require.resolve('node-addon-require-builtin')];
+
+const h4 = registerHooks({
+  load(url, context, nextLoad) {
+    if (url.endsWith('/node-addon-require-builtin/lib/index.js')) {
+      return nextLoad(altUrl, context);
+    }
+    return nextLoad(url, context);
+  },
+});
+const m4 = require('node-addon-require-builtin');
+h4.deregister();
+console.log(JSON.stringify({ m1, m2, m3, m4 }));
 """)
     p = run_cmd([str(runtime), '--node-mbt-compat=dsh', str(cjs_override)], d)
     assert p.returncode == 0, (p.stdout, p.stderr)
     assert json.loads(p.stdout.strip()) == {
         'm1': {'replaced': 'shortCircuit'},
         'm2': {'replaced': 'modified'},
+        'm3': {'replaced': 'mutated'},
+        'm4': {'marker': 'alt-file'},
     }, p.stdout
 
     # 4. ESM + passthrough resolve & load hooks -> compat must still be selected
@@ -215,6 +254,70 @@ console.log(JSON.stringify({
     p = run_cmd([str(runtime), '--node-mbt-compat=dsh', str(esm_hooks)], d)
     assert p.returncode == 0, (p.stdout, p.stderr)
     assert json.loads(p.stdout.strip()) == {'mode': 'node-mbt-compat', 'hasReq': True}, p.stdout
+
+    # 5. ESM + in-place string mutation, other URL delegation, and in-place Buffer mutation -> hook wins
+    esm_mutations = {
+        'mutate-string': """
+import { registerHooks } from 'node:module';
+const hook = registerHooks({
+  load(url, context, nextLoad) {
+    const res = nextLoad(url, context);
+    if (url.endsWith('/node-addon-require-builtin/lib/index.js')) {
+      res.source = 'module.exports = { replaced: "esm-mutated" };';
+    }
+    return res;
+  },
+});
+const ns = await import('node-addon-require-builtin');
+hook.deregister();
+console.log(JSON.stringify(ns.default));
+""",
+        'delegate-other-url': """
+import { registerHooks } from 'node:module';
+import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+const altUrl = pathToFileURL(path.join(process.cwd(), 'alt.mjs')).href;
+const hook = registerHooks({
+  load(url, context, nextLoad) {
+    if (url.endsWith('/node-addon-require-builtin/lib/index.js')) {
+      return nextLoad(altUrl, context);
+    }
+    return nextLoad(url, context);
+  },
+});
+const ns = await import('node-addon-require-builtin');
+hook.deregister();
+console.log(JSON.stringify({ marker: ns.marker }));
+""",
+        'mutate-buffer': """
+import { registerHooks } from 'node:module';
+const hook = registerHooks({
+  load(url, context, nextLoad) {
+    const res = nextLoad(url, context);
+    if (url.endsWith('/node-addon-require-builtin/lib/index.js') && Buffer.isBuffer(res.source)) {
+      res.source.fill(0x20);
+      Buffer.from('module.exports = { replaced: "buf" };\\n').copy(res.source);
+    }
+    return res;
+  },
+});
+const ns = await import('node-addon-require-builtin');
+hook.deregister();
+console.log(JSON.stringify(ns.default));
+""",
+    }
+    expected_esm = {
+        'mutate-string': {'replaced': 'esm-mutated'},
+        'delegate-other-url': {'marker': 'alt-esm'},
+        'mutate-buffer': {'replaced': 'buf'},
+    }
+    for case_name, code in esm_mutations.items():
+        script = d / f'esm_{case_name}.mjs'
+        script.write_text(code)
+        p = run_cmd([str(runtime), '--node-mbt-compat=dsh', str(script)], d)
+        assert p.returncode == 0, (case_name, p.stdout, p.stderr)
+        assert json.loads(p.stdout.strip()) == expected_esm[case_name], (case_name, p.stdout)
+
     print('PASS stage2/hooks-coexistence')
 
 
@@ -418,14 +521,12 @@ console.log('OK');
     print('PASS stage4/cjs-and-esm-interception')
 
 
-
-
-def test_stage6_hmr_internals_and_package_manifests(runtime: Path, node: Path, tmp: Path, dsh_root: Path | None) -> None:
-    d = tmp / 'stage6'
+def test_stage6_hmr_internals(runtime: Path, tmp: Path) -> None:
+    d = tmp / 'stage6_internals'
     d.mkdir()
     make_pkg(d, 'node-addon-require-builtin', '0.1.10')
 
-    # 1. Verify the 3 HMR internals and restriction on internalBinding
+    # Verify the 3 HMR internals and restriction on internalBinding
     check = d / 'hmr_internals.cjs'
     check.write_text("""
 const assert = require('node:assert/strict');
@@ -461,13 +562,17 @@ console.log('OK');
     assert p.stdout.strip() == 'OK'
     print('PASS stage6/hmr-internals')
 
-    if dsh_root is None:
-        return
 
+def test_stage6_dsh_package_manifests(runtime: Path, node: Path, tmp: Path, dsh_root: Path | None) -> None:
+    if dsh_root is None:
+        raise _SkipTest('--dsh not specified')
+
+    d = tmp / 'stage6_dsh'
+    d.mkdir()
     pm_file = dsh_root / 'packages/boot/hmr/lib/types/package-manifest.js'
     assert pm_file.is_file(), f'Missing {pm_file}'
 
-    # 2. Run actual DSH PackageManifests scenario on both Node oracle and node.mbt compat
+    # Run actual DSH PackageManifests scenario on both Node oracle and node.mbt compat
     scenario = r"""
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -654,7 +759,7 @@ console.log(JSON.stringify(out));
         'afterDisposeCjs': 'v1',
         'afterDisposeOther': 'o1',
     }, results['compat']
-    print('PASS stage6/dsh-package-manifests-oracle-match')
+    print('PASS stage6/dsh-package-manifests')
 
 
 def main() -> int:
@@ -672,7 +777,8 @@ def main() -> int:
         ('stage2/hooks-coexistence', lambda tmp: test_stage2_hooks_coexistence(runtime, tmp)),
         ('stage3/five-internals', lambda tmp: test_stage3_five_internals(runtime, node, tmp)),
         ('stage4/cjs-esm-interception', lambda tmp: test_stage4_cjs_and_esm_interception(runtime, tmp)),
-        ('stage6/hmr-internals-and-manifests', lambda tmp: test_stage6_hmr_internals_and_package_manifests(runtime, node, tmp, dsh_root)),
+        ('stage6/hmr-internals', lambda tmp: test_stage6_hmr_internals(runtime, tmp)),
+        ('stage6/dsh-package-manifests', lambda tmp: test_stage6_dsh_package_manifests(runtime, node, tmp, dsh_root)),
     ]
     results = []
     failed = False
@@ -682,6 +788,9 @@ def main() -> int:
             try:
                 fn(tmp)
                 results.append({'name': name, 'status': 'PASS'})
+            except _SkipTest as reason:
+                print(f'SKIP {name}: {reason}')
+                results.append({'name': name, 'status': 'SKIP', 'reason': str(reason)})
             except Exception as err:
                 failed = True
                 print(f'FAIL {name}: {err}', file=sys.stderr)
