@@ -1,0 +1,337 @@
+"""Execute complete files from a checksum-pinned Node source archive."""
+import argparse
+import errno
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+import os
+from pathlib import Path
+import pty
+import re
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import threading
+import time
+import tty
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+VERSION = "v26.15.0"
+COMMIT = "d818f1a89471e73fe9d139b743784b7a9d24224c"
+ARCHIVE = "node-" + VERSION + ".tar.xz"
+SHA = "b41e7fba2d7ecb25d3a6155bb6a4308023ac1df783e05ae078d3e24340235f4b"
+# These are upstream files, including the test harness. No rewriting, preload,
+# environment flag for skipping checks, or substitutions in the tested code.
+FIXTURES = {
+    "test-runner/mock-nm.js", "test-runner/rerun.js", "test-runner/rerun-todo.js", "test-runner/rerun-duration.js",
+    "test-runner/rerun-shared-helper-swallows-failure.mjs",
+    "source-map/disk-relative-path.js", "source-map/disk.map", "source-map/disk-index.map",
+    "source-map/typescript-throw.js", "source-map/typescript-throw.js.map",
+    "source-map/get-call-sites-mapped.js", "source-map/get-call-sites-mapped.map",
+    "source-map/get-call-sites-function-name-mapped.js", "source-map/get-call-sites-function-name-mapped.map",
+    "snapshot/typescript.js", "test-runner/test-runner-global-hooks.mjs",
+    "repl-load-multiline.js", "repl-load-multiline-no-trailing-newline.js",
+    "value.cjs", "es-modules/message.mjs", "node_modules/bar.js", "simple.wasm", "shared-memory.wasm",
+    "empty.txt", "x.txt", "loop.js", "baz.js", "a.js", "path-resolve.js",
+    "mime-whatwg.js", "mime-whatwg-generated.js", "url-tests-additional.js",
+    "url-searchparams.js", "url-setter-tests-additional.js", "wpt/url/resources/urltestdata.json",
+    "wpt/url/resources/urltestdata-javascript-only.json", "wpt/url/resources/setters_tests.json",
+    "worker-data.cjs", "worker-data.mjs", "pseudo-multimember-gzip.z",
+    "pseudo-multimember-gzip.gz", "person.jpg",
+    "person.jpg.gz", "person.jpg.br", "person.jpg.zst",
+    "dotenv/valid.env", "pss-vectors.json",
+    "test-nodetiming-uvmetricsinfo.js", "worker-script.mjs",
+    "es-modules/import-process-exit.mjs", "es-modules/process-exit.mjs",
+    "es-modules/tla/terminate-worker.mjs", "es-modules/tla/terminate-worker-tla.mjs",
+    "elipses.txt", "assert-first-line.js", "assert-long-line.js",
+    "test-runner/test-id-fixture.js", "test-runner/mock-timers-with-timeout.js",
+    "test-runner/diagnostics-channel-bindstore-end.js",
+    "test-runner/diagnostics-channel-error-test.js", "test-runner/throws-after-test.mjs",
+    "test-runner/filtered-suite-async-build.mjs", "test-runner/tagged.js", "empty.js",
+    "test-runner/throws_sync_and_async.js", "test-runner/log-events/basic.mjs",
+    "test-runner/reporters.js", "test-runner/default-behavior/index.test.js",
+    "test-runner/custom_reporters/custom.mjs", "test-runner/custom_reporters/custom.js",
+    "test-runner/custom_reporters/custom.cjs", "test-runner/custom_reporters/throwing.js",
+    "test-runner/custom_reporters/throwing-async.js",
+    "test-runner/node_modules/reporter-cjs/package.json", "test-runner/node_modules/reporter-cjs/index.js",
+    "test-runner/node_modules/reporter-esm/package.json", "test-runner/node_modules/reporter-esm/index.mjs",
+}
+EXCLUDED = {
+    "test-fs-promises-file-handle-readFile.js":
+        "This upstream file reads the host's /proc/sys/kernel/hostname outside the test directory."
+}
+
+
+def sha(file):
+    h = hashlib.sha256()
+    with file.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def source_path(name, spec):
+    directory = spec.get("directory", "parallel")
+    if directory not in {"parallel", "module-hooks", "es-module", "async-hooks"} or Path(name).name != name:
+        raise ValueError(f"Unreviewed source location: {directory}/{name}")
+    return f"{directory}/{name}"
+
+
+def prepare(archive, destination, tests):
+    if sha(archive) != SHA:
+        raise ValueError(f"Use the unmodified nodejs.org/dist/{VERSION}/{ARCHIVE}")
+    wanted = {source_path(key, spec) for key, spec in tests.items()} | {"fixtures/" + key for key in FIXTURES}
+    hashes = {}
+    prefix = f"node-{VERSION}/test/"
+    with tarfile.open(archive, "r|xz") as tar:
+        for item in tar:
+            if not item.isfile() or not item.name.startswith(prefix):
+                continue
+            suffix = item.name[len(prefix):]
+            support = suffix.startswith("common/") and suffix.endswith((".js", ".mjs", ".cjs", ".json"))
+            support |= suffix.startswith(("fixtures/module-mocking/", "fixtures/module-hooks/", "fixtures/es-modules/custom-condition/")) \
+                       and suffix.endswith((".js", ".mjs", ".cjs", ".json", ".ts", ".mts", ".cts"))
+            support |= suffix.startswith(("fixtures/test-runner/global-setup-teardown/",
+                                          "fixtures/test-runner/worker-id/", "fixtures/test-runner/shards/",
+                                          "fixtures/test-runner/randomize/")) and suffix.endswith(
+                                              (".js", ".mjs", ".cjs", ".ts"))
+            support |= suffix.startswith("fixtures/typescript/") and suffix.endswith(
+                (".js", ".cjs", ".mjs", ".ts", ".cts", ".mts", ".tsx", ".json"))
+            support |= suffix.startswith("fixtures/copy/") and suffix.endswith((".js", ".json", ".md"))
+            support |= suffix.startswith(("fixtures/test-runner/no-isolation/", "fixtures/test-runner/plan/")) \
+                       and suffix.endswith((".js", ".mjs", ".cjs"))
+            if not support and suffix not in wanted:
+                continue
+            path = destination / "test" / suffix
+            if not path.resolve().is_relative_to(destination):
+                raise ValueError("Invalid source path")
+            path.parent.mkdir(exist_ok=True, parents=True)
+            with tar.extractfile(item) as src, path.open("xb") as out:
+                shutil.copyfileobj(src, out)
+            hashes[suffix] = sha(path)
+    for name, spec in tests.items():
+        if hashes.get(source_path(name, spec)) != spec["sha256"]:
+            raise ValueError(f"Mismatched source: {name}")
+    if not {"common/index.js", "common/tmpdir.js"} <= set(hashes):
+        raise ValueError("Missing test helper")
+    return hashes
+
+
+def files(cwd):
+    result = {}
+    for p in cwd.rglob("*"):
+        key = str(p.relative_to(cwd))
+        if p.is_symlink():
+            result[key] = {"link": os.readlink(p)}
+        elif p.is_file():
+            result[key] = {"size": p.stat().st_size, "sha256": sha(p)}
+        elif p.is_dir():
+            result[key] = {"directory": True}
+    return result
+
+
+def drain_terminal(master, output):
+    try:
+        while block := os.read(master, 16384):
+            output.extend(block)
+    except OSError as error:
+        if error.errno != errno.EIO:
+            raise
+    finally:
+        os.close(master)
+
+
+def run(binary, source, cwd, timeout, flags, terminal, file_stdio=False):
+    env = {"LANG": "C.UTF-8", "PATH": "/nonexistent", "TMPDIR": str(cwd),
+           "NODE_TEST_DIR": str(cwd), "NODE_DISABLE_COMPILE_CACHE": "1", "TZ": "UTC"}
+    argv = [str(binary), *flags, str(source)]
+    if terminal:
+        master, slave = pty.openpty()
+        tty.setraw(slave)
+        collected = bytearray()
+        reader = threading.Thread(target=drain_terminal, args=(master, collected), daemon=True)
+        reader.start()
+    start = time.monotonic()
+    try:
+        # A pipe can itself add PipeWrap to the active handles being counted.
+        # Regular file output still records every byte, with no such handle.
+        out_file = err_file = None
+        if file_stdio:
+            out_file, err_file = tempfile.TemporaryFile(), tempfile.TemporaryFile()
+        process = subprocess.run(argv, cwd=cwd, env=env, stdout=out_file or subprocess.PIPE,
+                                 stderr=slave if terminal else err_file or subprocess.PIPE,
+                                 stdin=subprocess.DEVNULL, timeout=timeout)
+        code, out, err = process.returncode, process.stdout, process.stderr
+    except subprocess.TimeoutExpired as e:
+        code, out, err = None, e.stdout or b"", e.stderr or b""
+    finally:
+        if out_file:
+            out_file.seek(0)
+            err_file.seek(0)
+            out, err = out_file.read(), err_file.read()
+            out_file.close()
+            err_file.close()
+        if terminal:
+            os.close(slave)
+            reader.join(timeout=5)
+            if reader.is_alive():
+                raise RuntimeError("Terminal still open")
+            err = bytes(collected)
+    return dict(argv=argv, cwd=str(cwd), env=env, exit=code, stderr_tty=terminal, file_stdio=file_stdio,
+                stdout=out.decode(errors="replace"),
+                stderr=err.decode(errors="replace"), stdout_sha256=hashlib.sha256(out).hexdigest(),
+                stderr_sha256=hashlib.sha256(err).hexdigest(), files=files(cwd),
+                elapsed_ms=round(1000 * (time.monotonic() - start), 3))
+
+
+def normalized(text, console_time=False):
+    # Preserve the timer names and units. The wall time between timeLog calls varies.
+    if console_time:
+        text = re.sub(r"^([^\n]+: )[0-9]+(?:\.[0-9]+)?ms$", r"\1<elapsed>ms", text, flags=re.MULTILINE)
+    # Preserve repeated close operands and identities within a set of log
+    # messages. The two unmanaged-mode warnings originate in separate Workers
+    # with different opens. OS descriptor reuse across Workers is optional.
+    text = re.sub(r"(?<=\.removeme-fs-readfile-)\d+(?=-)", "<pid>", text)
+    identities = {}
+    def fd(match):
+        number = match.group(2)
+        label = identities.setdefault(number, f"<fd{len(identities)}>")
+        return match.group(1) + label
+    text = re.sub(r"^fs\.close (\d+) \1$", "fs.close <fd> <fd>", text, flags=re.MULTILINE)
+    text = re.sub(r"^(\(node:\d+\) Warning: File descriptor )\d+"
+                  r"(?= (?:opened in unmanaged mode twice|closed but not opened in unmanaged mode)$)",
+                  r"\1<fd>", text, flags=re.MULTILINE)
+    # Compare only default en-US date/time prefixes. A padded single-digit
+    # hour remains a format difference; the seconds themselves vary.
+    text = re.sub(r"^(?:[1-9]|1[0-2])/(?:[1-9]|[12]\d|3[01])/\d{4}, (?:[1-9]|1[0-2]):[0-5]\d:[0-5]\d [AP]M ",
+                  "<time> ", text, flags=re.MULTILINE)
+    text = re.sub(r"^(<time> closed )(\d+)$", fd, text, flags=re.MULTILINE)
+    text = re.sub(r"^\(node:\d+\)", "(node:<pid>)", text, flags=re.MULTILINE)
+    if re.search(r"^ℹ duration_ms [0-9.]+$", text, re.MULTILINE):
+        text = re.sub(r"^(ℹ duration_ms )[0-9.]+$", r"\1<elapsed>", text, flags=re.MULTILINE)
+        text = re.sub(r"^( *[✔✖﹣⚠] .*) \([0-9.]+ms\)(?= # |$)", r"\1 (<elapsed>ms)", text, flags=re.MULTILINE)
+    return text
+
+
+def classify(a, b, diff):
+    if a["exit"] != 0:
+        return "REFERENCE_TIMEOUT" if a["exit"] is None else "REFERENCE_FAIL"
+    if b["exit"] is None:
+        return "TIMEOUT"
+    if b["exit"] < 0:
+        return "CRASH"
+    if b["exit"] and "Cannot find module" in b["stderr"] and (
+        "/test/common/" in b["stderr"] or "internal/test/binding" in b["stderr"]
+    ):
+        return "HELPER_FAIL"
+    if b["exit"] and re.search("bad option|not implemented|Cannot find module|No such built-in", b["stderr"]):
+        return "UNSUPPORTED"
+    if b["exit"]:
+        return "FAIL"
+    skipped = r"^1\.\.0 # Skip"
+    if re.search(skipped, a["stdout"], re.I):
+        return "SKIP" if re.search(skipped, b["stdout"], re.I) else "REFERENCE_SKIP"
+    if re.search(skipped, b["stdout"], re.I):
+        return "CANDIDATE_SKIP"
+    count_skips = r"^ℹ skipped ([0-9]+)$"
+    skipped_a = re.search(count_skips, a["stdout"], re.MULTILINE)
+    skipped_b = re.search(count_skips, b["stdout"], re.MULTILINE)
+    if skipped_a and skipped_b and int(skipped_a.group(1)) < int(skipped_b.group(1)):
+        return "CANDIDATE_SKIP"
+    if diff:
+        return "DIFF"
+    return "PASS"
+
+
+def exercise(source, spec, opts):
+    name = source.name
+    row = dict(name=name, **spec)
+    if name in EXCLUDED:
+        return dict(row, status="NOT_RUN", reason=EXCLUDED[name])
+    flags = [arg for line in source.read_text().splitlines() if line.startswith("// Flags:")
+             for arg in line.split()[2:]]
+    if set(flags) - {"--expose-gc", "--expose_gc", "--expose-internals", "--no-warnings", "--zero-fill-buffers",
+                     "--experimental-test-module-mocks", "--experimental-require-module", "--enable-source-maps",
+                     "--network-family-autoselection-attempt-timeout=123", "--no-network-family-autoselection",
+                     "--no-node-snapshot", "--pending-deprecation", "--experimental-stream-iter",
+                     "--no-experimental-strip-types", "--experimental-eventsource", "--no-experimental-websocket", "--test-only"}:
+        return dict(row, status="NOT_RUN", reason=f"Unreviewed upstream flags: {flags}")
+    with tempfile.TemporaryDirectory(prefix="node-mbt-official-") as work:
+        cwd = Path(work) / "cwd"
+        terminal = spec.get("stderr_tty", False)
+        def one(executable):
+            cwd.mkdir()
+            entry = source
+            if spec.get("copy_fixtures") or spec.get("project_fixtures"):
+                # Some cases pass fixture directories as destinations in
+                # failing operations. Keep even unexpected writes isolated.
+                entry = cwd / "test" / source_path(name, spec)
+                entry.parent.mkdir(parents=True)
+                shutil.copyfile(source, entry)
+                # Some native runner tests assert location keys relative to the project root.
+                folders = spec.get("project_fixtures", ["copy"])
+                for subdir in ("common", *("fixtures/" + name for name in folders)):
+                    shutil.copytree(source.parents[1] / subdir, cwd / "test" / subdir)
+            return run(executable, entry, cwd, spec.get("timeout", opts.timeout), flags, terminal,
+                       spec.get("file_stdio", False))
+        left = one(opts.node)
+        shutil.rmtree(cwd)
+        right = one(opts.runtime)
+        diff = [key for key in ("exit", "files") if left[key] != right[key]]
+        for key in ("stdout", "stderr"):
+            timer = spec.get("console_time", False) and key == "stdout"
+            if normalized(left[key], timer) != normalized(right[key], timer):
+                diff.append(key)
+        return dict(row, reference=left, candidate=right, status=classify(left, right, diff), differences=diff)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--node", type=Path, default=os.getenv("NODE26", shutil.which("node")))
+    parser.add_argument("--runtime", type=Path, default=ROOT / "dist/node-mbt")
+    parser.add_argument("--archive", type=Path, default=ROOT / ".deps" / ARCHIVE)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--case", action="append")
+    parser.add_argument("--group", action="append")
+    parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--timeout", type=float, default=90)
+    opts = parser.parse_args()
+    opts.node = opts.node.resolve(strict=True)
+    opts.runtime = opts.runtime.resolve(strict=True)
+    if opts.node.samefile(opts.runtime) or subprocess.check_output([opts.node, "--version"], env={}, text=True).strip() != VERSION:
+        parser.error(f"Independent CLI and {VERSION} reference are required")
+    selection = json.loads((HERE / "selection.json").read_text())
+    tests = {name: spec for name, spec in selection.items()
+             if (not opts.case or name in opts.case) and (not opts.group or spec["group"] in opts.group)}
+    if not tests or (opts.case and set(opts.case) != set(tests)):
+        parser.error("No matching complete selection")
+    opts.out.parent.mkdir(exist_ok=True, parents=True)
+    report = dict(reference=VERSION, commit=COMMIT, archive=ARCHIVE, sha256=SHA,
+                  reference_sha256=sha(opts.node), runtime_sha256=sha(opts.runtime),
+                  normalization="Ignore warning and temporary readFile filename PIDs, node:test duration, en-US wall time and OS file descriptor IDs only. Keep close operand equality. Separate Worker warnings refer to independent opens.",
+                  planned=len(tests), tests=[])
+    with tempfile.TemporaryDirectory(prefix="node-mbt-node-source-") as tmp:
+        tree = Path(tmp)
+        report["source_sha256"] = prepare(opts.archive, tree, tests)
+        with ThreadPoolExecutor(max_workers=opts.jobs) as executor:
+            def compare(name):
+                return exercise(tree / "test" / source_path(name, tests[name]), tests[name], opts)
+            for row in executor.map(compare, tests):
+                report["tests"].append(row)
+                if row["status"] != "PASS":
+                    print(row["status"], row["name"], row.get("differences", []), flush=True)
+                if len(report["tests"]) % 20 == 0:
+                    opts.out.write_text(json.dumps(report, ensure_ascii=False) + "\n")
+    if report["runtime_sha256"] != sha(opts.runtime):
+        raise RuntimeError("Runtime changed during the run")
+    report["summary"] = dict(Counter(t["status"] for t in report["tests"]))
+    opts.out.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+    print("upstream", report["summary"])
+    return int(any(t["status"] not in ("PASS", "SKIP") for t in report["tests"]))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

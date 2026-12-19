@@ -1,0 +1,2 @@
+import { twice } from './lib';
+console.log(twice(17));

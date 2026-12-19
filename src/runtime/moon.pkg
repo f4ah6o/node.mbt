@@ -1,0 +1,34 @@
+import {
+  "moonbitlang/core/priority_queue",
+  "moonbitlang/core/queue",
+  "moonbitlang/core/json",
+  "f4ah6o/node/buffer",
+  "f4ah6o/node/utilities",
+  "f4ah6o/node/fs",
+  "f4ah6o/node/net",
+  "f4ah6o/node/tls",
+  "f4ah6o/node/http",
+  "f4ah6o/node/async_hooks",
+  "f4ah6o/node/http2",
+  "f4ah6o/node/zlib",
+  "f4ah6o/node/readline",
+  "f4ah6o/node/diagnostics",
+  "f4ah6o/node/serialization",
+  "f4ah6o/node/repl",
+  "f4ah6o/node/console",
+  "f4ah6o/node/wasm",
+  "f4ah6o/node/sqlite",
+  "f4ah6o/node/addon",
+  "f4ah6o/node/web",
+  "f4ah6o/node/worker",
+  "f4ah6o/node/stream",
+  "f4ah6o/node/path",
+}
+
+supported_targets = "+js"
+
+pkgtype(kind: "executable")
+
+options(
+  link: { "js": { "format": "iife" } },
+)

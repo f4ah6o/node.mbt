@@ -1,0 +1,25 @@
+import { createInterface } from 'node:readline';
+import { Readable, PassThrough } from 'node:stream';
+import { once } from 'node:events';
+
+const rl = createInterface({input:Readable.from(['first\r', '\nsecond\nlast']), crlfDelay: Infinity});
+const lines = [];
+for await (const line of rl) lines.push(line);
+console.log(JSON.stringify([lines,rl.closed]));
+const stream = new PassThrough();
+const early = createInterface({input:stream});
+const next = early[Symbol.asyncIterator]();
+console.log(next === early[Symbol.asyncIterator]());
+stream.write('one\ntwo\n');
+console.log(JSON.stringify(await next.next()));
+console.log(JSON.stringify(await next.return()));
+console.log(JSON.stringify(await next.next()));
+console.log(JSON.stringify([early.closed,stream.isPaused()]));
+stream.end();
+const abort = new AbortController();
+const cancelled = createInterface({input:new PassThrough(),signal:abort.signal});
+const closing = once(cancelled, 'close');
+abort.abort();
+await closing;
+console.log(JSON.stringify([cancelled.closed,cancelled.paused]));
+console.log('complete');

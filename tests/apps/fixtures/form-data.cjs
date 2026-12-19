@@ -1,0 +1,10 @@
+'use strict';
+const FormData = require('form-data');
+const form = new FormData();
+form.setBoundary('sample-boundary-123');
+form.append('topic', 'first');
+form.append('topic', '日本語');
+form.append('upload', Buffer.from([255, 0, 1, 2]), { filename: 'file.bin', contentType: 'application/octet-stream' });
+const bytes = form.getBuffer();
+console.log(JSON.stringify([form.getHeaders(), form.hasKnownLength(), form.getLengthSync(), bytes.length]));
+console.log(bytes.toString('base64'));

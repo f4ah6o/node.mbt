@@ -1,0 +1,7 @@
+supported_targets = "+js"
+
+pkgtype(kind: "foreign_library")
+
+options(
+  link: { "js": { "format": "cjs" } },
+)

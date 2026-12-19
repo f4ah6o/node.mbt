@@ -1,0 +1,132 @@
+///|
+/// Return the length of the visible process.execArgv prefix. Only switches
+/// with child-runtime effects go to the child CLI. In particular, an eval
+/// option may be visible without evaluating the parent's script a second time.
+fn worker_flags(
+  flags : FixedArray[String],
+  inherited : Bool,
+  apply : (String) -> Unit,
+  invalid : (String) -> Unit,
+  heap : (String) -> Unit,
+) -> Int32 {
+  let mut i = 0
+  let mut format = ""
+  let mut rejection = None
+  while i < flags.length() {
+    let flag = flags[i]
+    if flag == "--" || flag == "-" || !flag.has_prefix("-") {
+      break
+    }
+    i += 1
+    let (raw, inline) = match flag.split_once("=") {
+      Some((key, value)) => (key.to_owned(), Some(value.to_owned()))
+      None => (flag, None)
+    }
+    let key = raw.replace_all(old="_", new="-")
+    match key {
+      "--trace-warnings"
+      | "--no-trace-warnings"
+      | "--trace-deprecation"
+      | "--no-trace-deprecation"
+      | "--warnings"
+      | "--no-warnings"
+      | "--deprecation"
+      | "--no-deprecation"
+      | "--pending-deprecation"
+      | "--no-pending-deprecation"
+      | "--addons"
+      | "--no-addons"
+      | "--strip-types"
+      | "--no-strip-types"
+      | "--experimental-strip-types"
+      | "--no-experimental-strip-types"
+      | "--experimental-strip-private-modules"
+      | "--no-experimental-strip-private-modules"
+      | "--require-module"
+      | "--no-require-module"
+      | "--experimental-require-module"
+      | "--no-experimental-require-module"
+      | "--experimental-stream-iter"
+      | "--enable-source-maps"
+      | "--no-enable-source-maps"
+      | "--experimental-eventsource"
+      | "--no-experimental-eventsource"
+      | "--experimental-websocket"
+      | "--no-experimental-websocket"
+      | "--network-family-autoselection"
+      | "--no-network-family-autoselection"
+      | "--enable-network-family-autoselection"
+      | "--webstorage"
+      | "--no-webstorage" => apply(key)
+      "--require"
+      | "-r"
+      | "--import"
+      | "--conditions"
+      | "--disable-warning"
+      | "--unhandled-rejections"
+      | "--dns-result-order"
+      | "--network-family-autoselection-attempt-timeout"
+      | "--localstorage-file"
+      | "--node-mbt-compat"
+      | "--node-mbt-compat-trace"
+      | "-C"
+      | "--input-type" => {
+        let value = match inline {
+          Some(value) if !value.is_empty() => value
+          None if i < flags.length() && !flags[i].has_prefix("-") => {
+            i += 1
+            flags[i - 1]
+          }
+          _ => {
+            invalid(flag + " requires an argument")
+            return i
+          }
+        }
+        if key == "--input-type" {
+          format = value
+        } else if key == "--unhandled-rejections" {
+          rejection = Some(value)
+        } else if inline is None {
+          apply(key)
+          apply(value)
+        } else {
+          apply(key + "=" + value)
+        }
+      }
+      "--max-old-space-size" =>
+        if !inherited {
+          invalid(flag)
+        } else if inline is Some(amount) {
+          heap(amount)
+        } else if i < flags.length() {
+          heap(flags[i])
+          i += 1
+        }
+      "--eval" | "-e" | "-pe" | "-ep" | "--print" | "-p" => {
+        let optional = key == "--print" || key == "-p"
+        if inline is None &&
+          i < flags.length() &&
+          (inherited || !flags[i].has_prefix("-")) {
+          i += 1
+        } else if !optional && (inline is None || inline is Some("")) {
+          invalid(flag + " requires an argument")
+        }
+      }
+      "--check" | "-c" | "--interactive" | "-i" => ()
+      _ => if !inherited { invalid(flag) }
+    }
+  }
+  match format {
+    "" => ()
+    "module" | "commonjs" | "module-typescript" | "commonjs-typescript" =>
+      apply("--input-type=" + format)
+    _ =>
+      invalid(
+        "--input-type must be \"module\",\"commonjs\", \"module-typescript\" or \"commonjs-typescript\"",
+      )
+  }
+  if rejection is Some(mode) {
+    apply("--unhandled-rejections=" + mode)
+  }
+  i
+}

@@ -1,0 +1,16 @@
+import {
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "moonbitlang/core/encoding/utf8",
+}
+supported_targets = "+native"
+
+pkgtype(kind: "executable")
+options(
+  "link": {
+    "native": {
+      "cc": "cc",
+      "cc-link-flags": "build/host.a .deps/wasmtime-v51.0.2-x86_64-linux-c-api/lib/libwasmtime.a -l:libuv.so.1 -lssl -lcrypto -lresolv -lnghttp2 build/compat-zlib/libcompat-z.a -licui18n -licuuc -licudata -lstdc++ -lbrotlienc -lbrotlidec -lbrotlicommon -lzstd -lm -lpthread -ldl -Wl,--export-dynamic-symbol-list=build/addon/exports.list -Wl,-Map=build/node-mbt.map"
+    }
+  }
+)

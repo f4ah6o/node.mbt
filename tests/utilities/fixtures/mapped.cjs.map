@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": ["original.ts"],
+  "sourceRoot": "src/",
+  "names": ["original"],
+  "mappings": "AAIA;AACA;AACAA;AACAA;AACA;AACAA;AACA;AACA;"
+}

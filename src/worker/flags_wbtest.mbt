@@ -1,0 +1,165 @@
+///|
+test "propagate preloads and heap settings without starting the parent entry" {
+  let args = []
+  let bad = []
+  let limits = []
+  let _ = worker_flags(
+    [
+      "-r", "./preload.cjs", "--import=./setup.mjs", "-C", "development", "--max-old-space-size=64",
+      "--no-warnings", "-e", "--import=not-a-flag",
+    ],
+    true,
+    value => args.push(value),
+    value => bad.push(value),
+    value => limits.push(value),
+  )
+  assert_eq(args, [
+    "-r", "./preload.cjs", "--import=./setup.mjs", "-C", "development", "--no-warnings",
+  ])
+  assert_eq(limits, ["64"])
+  assert_eq(bad, [])
+}
+
+///|
+test "explicit worker options reject process settings and missing values" {
+  let args = []
+  let bad = []
+  let _ = worker_flags(
+    ["--no-addons", "--max_old_space_size=32", "--title=x", "--require"],
+    false,
+    value => args.push(value),
+    value => bad.push(value),
+    _ => (),
+  )
+  assert_eq(args, ["--no-addons"])
+  assert_eq(bad, [
+    "--max_old_space_size=32", "--title=x", "--require requires an argument",
+  ])
+}
+
+///|
+test "worker web storage flags preserve the file and enable switch" {
+  let args = []
+  let bad = []
+  let _ = worker_flags(
+    [
+      "--webstorage", "--localstorage-file=store.db", "--no-webstorage", "--localstorage-file",
+    ],
+    false,
+    value => args.push(value),
+    value => bad.push(value),
+    _ => (),
+  )
+  assert_eq(args, [
+    "--webstorage", "--localstorage-file=store.db", "--no-webstorage",
+  ])
+  assert_eq(bad, ["--localstorage-file requires an argument"])
+}
+
+///|
+test "worker boolean switches ignore inline text and preserve polarity" {
+  let args = []
+  let bad = []
+  let _ = worker_flags(
+    [
+      "--experimental-eventsource", "--no-experimental-eventsource", "--experimental-websocket",
+      "--no-experimental-websocket", "--experimental-websocket=no",
+    ],
+    false,
+    value => args.push(value),
+    value => bad.push(value),
+    _ => (),
+  )
+  assert_eq(args, [
+    "--experimental-eventsource", "--no-experimental-eventsource", "--experimental-websocket",
+    "--no-experimental-websocket", "--experimental-websocket",
+  ])
+  assert_eq(bad, [])
+}
+
+///|
+test "worker type stripping, source maps and warning filter options" {
+  let args = []
+  let bad = []
+  let _ = worker_flags(
+    [
+      "--strip-types", "--no-strip-types", "--experimental-strip-types", "--no-experimental-strip-types",
+      "--enable-source-maps", "--no-enable-source-maps", "--disable-warning=DEP0005",
+      "--disable-warning", "ExperimentalWarning", "--disable-warning",
+    ],
+    false,
+    value => args.push(value),
+    value => bad.push(value),
+    _ => (),
+  )
+  assert_eq(args, [
+    "--strip-types", "--no-strip-types", "--experimental-strip-types", "--no-experimental-strip-types",
+    "--enable-source-maps", "--no-enable-source-maps", "--disable-warning=DEP0005",
+    "--disable-warning", "ExperimentalWarning",
+  ])
+  assert_eq(bad, ["--disable-warning requires an argument"])
+}
+
+///|
+test "worker entry flags stay visible without being reexecuted" {
+  let args = []
+  let bad = []
+  let visible = worker_flags(
+    [
+      "--input-type=wrong", "-e", "provided by parent", "--trace_warnings", "--input-type",
+      "commonjs", "--", "--ignore",
+    ],
+    false,
+    value => args.push(value),
+    value => bad.push(value),
+    _ => (),
+  )
+  assert_eq(visible, 6)
+  assert_eq(args, ["--trace-warnings", "--input-type=commonjs"])
+  assert_eq(bad, [])
+}
+
+///|
+test "worker network flags preserve explicit options and inherited defaults" {
+  let flags = [
+    "--dns-result-order=ipv4first", "--network-family-autoselection-attempt-timeout",
+    "200", "--no-network-family-autoselection", "--network-family-autoselection",
+    "--enable-network-family-autoselection", "--dns-result-order", "verbatim", "--network-family-autoselection-attempt-timeout=120",
+  ]
+  for inherited in [false, true] {
+    let args = []
+    let bad = []
+    let _ = worker_flags(
+      FixedArray::from_array(flags),
+      inherited,
+      value => args.push(value),
+      value => bad.push(value),
+      _ => (),
+    )
+    assert_eq(args, flags)
+    assert_eq(bad, [])
+  }
+}
+
+///|
+test "worker invalid input types are rejected before any thread is created" {
+  let bad = []
+  for
+    flags in [
+      ["--input-type=bad"],
+      ["--input-type="],
+      ["--disable-warning", "--no-warnings"],
+    ] {
+    let _ = worker_flags(
+      FixedArray::from_array(flags),
+      false,
+      _ => (),
+      value => bad.push(value),
+      _ => (),
+    )
+  }
+  assert_eq(bad, [
+    "--input-type must be \"module\",\"commonjs\", \"module-typescript\" or \"commonjs-typescript\"",
+    "--input-type= requires an argument", "--disable-warning requires an argument",
+  ])
+}

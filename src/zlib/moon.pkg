@@ -1,0 +1,5 @@
+import {
+  "moonbitlang/core/buffer",
+}
+
+supported_targets = "+js"

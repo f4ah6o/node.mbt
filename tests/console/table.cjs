@@ -1,0 +1,16 @@
+'use strict';
+const { Console } = require('node:console');
+const { PassThrough } = require('node:stream');
+const sink = new PassThrough();
+const c = new Console({ stdout:sink, colorMode:false, ignoreErrors:false });
+const values = new Map([['a', [1, 2]], ['日本', { a:true }], ['last', null]]);
+const iterator = values.entries();
+iterator.next();
+c.table(iterator);
+console.log(JSON.stringify(iterator.next()));
+c.table([1, , { a:'文字', b:false }, { b:'😀', c:0 }]);
+c.table(Object.assign(Object.create(null), { x:undefined, y:{ size:2 } }), ['size', 'missing']);
+c.table(new Set(['e\u0301', '🎨', '￥', '🇯🇵']));
+c.table(new Uint8Array([0,1,255]));
+c.table([]);
+console.log(sink.read().toString());

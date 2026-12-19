@@ -1,0 +1,19 @@
+[
+  "test-http-agent-no-protocol.js",
+  "test-http-client-abort-completed-keepalive.js",
+  "test-http-client-input-function.js",
+  "test-http-createConnection.js",
+  "test-http-flush-headers.js",
+  "test-http-max-sockets.js",
+  "test-http-response-no-headers.js",
+  "test-http-server-close-idle-connections-pre-request.js",
+  "test-http-server-delete-parser.js",
+  "test-http-server-destroy-pipelined-request.js",
+  "test-http-server-destroy-socket-in-body.js",
+  "test-http-server-invalid-headers-timeout-no-abort.js",
+  "test-http-server-parser-reuse-after-destroy.js",
+  "test-http-upgrade-agent.js",
+  "test-http2-server-destroy-socket-mid-read.js",
+  "test-http2-session-destroy-stream-handler.js",
+  "test-http2-session-memory-after-cancel.js"
+]

@@ -1,0 +1,715 @@
+"""Small offline differential cases. Each pair runs in the same fresh directory."""
+import argparse
+from collections import Counter
+import hashlib
+import json
+import runpy
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CASES = {
+    "commonjs": {
+        "relative": {
+            "main.cjs": """console.log(require('./a'), require('./b'), require('./json'))
+console.log(require('./deep').answer, require('./lib').answer, require('./conf.json').key)
+console.log(require.main === module, module.id, require.resolve('./json').endsWith('/json.json'))
+console.log(require('node:path') === require('path'), require('./a') === require('./a'))
+""",
+            "a/index.js": "module.exports = require('./item')",
+            "a/item.js": "module.exports = 'left'",
+            "b/index.js": "module.exports = require('./item')",
+            "b/item.js": "module.exports = 'right'",
+            "json.json": '"json"',
+            "conf.json": '{"key":"ok"}',
+            "deep/package.json": '{"main":"entry"}',
+            "deep/entry/index.js": 'exports.answer = 42',
+            "lib.js": "exports.answer = 24"
+        },
+        "lookup": {
+            "main.cjs": """console.log(require('bag'), require('bag/core'), require('./sub'))
+console.log(require('@local/color'), require('map'), require('map/x/foo'))
+try { require('map/private') } catch (e) { console.log(e.code) }
+try { require('missing-lib') } catch (e) { console.log(e.code, e.requireStack.length) }
+""",
+            "sub/index.js": "module.exports = require('bag')",
+            "node_modules/bag/index.js": "module.exports = 'outer'",
+            "node_modules/bag/core.json": "123",
+            "sub/node_modules/bag/index.js": "module.exports = 'inner'",
+            "node_modules/@local/color/index.js": "module.exports = 'green'",
+            "node_modules/map/package.json": json.dumps({"exports": {
+                ".": {"import": "./entry.mjs", "require": "./entry.cjs"}, "./x/*": "./lib/*.js"}}),
+            "node_modules/map/entry.cjs": "module.exports='require'",
+            "node_modules/map/lib/foo.js": "module.exports = 'subpath'"
+        },
+        "cycle-retry": {
+            "main.cjs": """const a = require('./a')
+console.log(a.done, a.partial, a === require('./a'))
+try { require('./retry') } catch (e) { console.log(e.message) }
+console.log(Object.hasOwn(require.cache, require.resolve('./retry')))
+console.log(require('./retry'), require('./retry'), globalThis.runs)
+console.log(module.children.filter(m => m.filename.endsWith('retry.js')).length)
+""",
+            "a.js": "exports.done=false;exports.partial=require('./b').partial;exports.done=true",
+            "b.js": "exports.partial=require('./a').done",
+            "retry.js": "globalThis.runs=(globalThis.runs||0)+1;if(runs===1)throw new Error('again');module.exports=runs"
+        },
+        "argv": {
+            "main.cjs": """#!/usr/bin/env node
+console.log(process.env.TEST_VALUE, process.cwd() === __dirname)
+console.log(process.argv[1] === __filename, JSON.stringify(process.argv.slice(2)))
+console.error('diagnostic')
+process.exitCode = 23
+""",
+            "__args__": ["alpha", "β", "two words", "-f"], "__code__": 23
+        }
+    }
+}
+
+
+CASES["esm"] = {
+    "cjs-default-getters": {
+        "run.mjs": """import item from './library.cjs'
+console.log(typeof item,globalThis.ran, item.visible)
+console.log(item.lazy,globalThis.ran)
+""",
+        "library.cjs": """globalThis.ran = 0
+module.exports = {visible:1,get lazy() {return ++globalThis.ran}}
+"""
+    },
+    "relative-importers": {
+        "main.mjs": """import {a} from './a/load.mjs'
+import {b} from './b/load.mjs'
+import path, { basename } from 'node:path'
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+const require = createRequire(import.meta.url)
+console.log(a,b,basename(import.meta.filename), import.meta.main)
+console.log(fileURLToPath(import.meta.url) === import.meta.filename)
+console.log(import.meta.resolve('./a/item.js') === new URL('./a/item.js', import.meta.url).href)
+console.log(require('path') === path, require('./legacy.cjs').x)
+""",
+        "package.json": '{"type":"module"}',
+        "a/load.mjs": "import value from './item.js'; export const a = value",
+        "a/item.js": "export default 'A'",
+        "b/load.mjs": "export const b = (await import('./item.js')).default",
+        "b/item.js": "export default 'B'",
+        "legacy.cjs": "exports.x = 123"
+    },
+    "conditional": {
+        "main.js": """import mapped from '#mapped'
+import lib from 'dual'
+import {name} from 'dual/other'
+import { createRequire } from 'module'
+const require = createRequire(import.meta.url)
+console.log(mapped, lib, name, require('dual'), require('dual/other').name)
+for (const spec of ['dual/private','./missing.js','./dir']) {
+  try { await import(spec) } catch (e) { console.log(e.code) }
+}
+""",
+        "package.json": '{"type":"module","imports":{"#mapped":"./map.js"}}',
+        "map.js": "export default 'internal'",
+        "node_modules/dual/package.json": json.dumps({
+            "type": "module", "exports": {".": {"node": {"import": "./esm.js", "require": "./cjs.cjs"}},
+                                           "./other": "./other.cjs"}}),
+        "node_modules/dual/esm.js": "export default 'esm'",
+        "node_modules/dual/cjs.cjs": "module.exports = 'commonjs'",
+        "node_modules/dual/other.cjs": "exports.name = 'both'",
+        "dir/index.js": "export default 42"
+    },
+    "identity": {
+        "main.mjs": """import lib, { x } from './thing.cjs'
+import { count, inc } from './counter.mjs'
+import * as ns from './counter.mjs'
+import { createRequire } from 'node:module'
+const require = createRequire(import.meta.url)
+inc()
+console.log(count, ns.count, (await import('./counter.mjs')).count)
+console.log(x, lib === require('./thing.cjs'), (await import('./thing.cjs')).default === lib)
+const loaded = require('./counter.mjs')
+loaded.inc()
+console.log(count, loaded.count, require('./counter.mjs') === loaded)
+console.log((await import('./counter.mjs?another')).count)
+""",
+        "thing.cjs": "exports.x = 8; exports.self = exports",
+        "counter.mjs": "export let count = 0; export function inc() { count++ }"
+    },
+    "json": {
+        "main.mjs": """import data from './conf.json' with { type: 'json' }
+const more = await import('./conf.json', { with: {type:'json'} })
+console.log(data.x, data === more.default)
+try { await import('./second.json') } catch (err) { console.log(err.code) }
+""",
+        "conf.json": '{"x":19}', "second.json": '{"y":12}'
+    },
+    "caught-import": {
+        "main.mjs": """for (const id of ['./failure.mjs', './bad-syntax.mjs', './missing.mjs']) {
+  try { await import(id) } catch (e) { console.log(e.name, e.code ?? 'js') }
+}
+console.log('after')
+""",
+        "failure.mjs": "throw new TypeError('probe')",
+        "bad-syntax.mjs": "export const = 2"
+    },
+    "dynamic-from-cjs": {
+        "main.cjs": """const load = require('./lib/loader')
+Promise.all([load(), import('./item.mjs')]).then(([a,b])=>console.log(a.default,b.default))
+""",
+        "lib/loader.js": "module.exports = new Function('return import(\\\"./item.mjs\\\")')",
+        "lib/item.mjs": "export default 'nested'",
+        "item.mjs": "export default 'root'"
+    },
+    "require-tla": {
+        "main.cjs": """try { require('./middle.mjs') } catch (err) { console.log(err.code) }
+console.log('evaluated:', !!globalThis.didRun)
+import('./middle.mjs').then(m=>console.log(m.value))
+""",
+        "middle.mjs": "export { default as value } from './async.mjs'",
+        "async.mjs": "globalThis.didRun=true;export default await Promise.resolve(42)"
+    },
+}
+ORDER = """const log = []
+process.nextTick(()=>{log.push('tick');Promise.resolve().then(()=>log.push('after-tick'))})
+Promise.resolve().then(()=>{log.push('promise');process.nextTick(()=>log.push('after-promise'))})
+queueMicrotask(()=>log.push('microtask'))
+setImmediate(()=>{log.push('check');process.nextTick(()=>log.push('nested'))})
+process.on('exit',()=>console.log(log.join(' ')))
+"""
+CASES["async"] = {
+    "cjs-order": {"entry.cjs": ORDER},
+    "esm-order": {"entry.mjs": ORDER},
+    "esm-tla-order": {"entry.mjs": ORDER + "\nawait Promise.resolve();\n"},
+    "esm-nested-tla-order": {"entry.mjs": "import './child.mjs'", "child.mjs": ORDER + "\nawait 0\n"},
+    "lifecycle": {"entry.cjs": """
+const never = setTimeout(()=>console.log('cancelled'), 1)
+clearTimeout(never)
+const u = setTimeout(()=>console.log('too late'), 20000)
+console.log(u.hasRef(), u.unref().hasRef(), u.ref().hasRef())
+u.unref()
+const cancelled = setImmediate(()=>console.log('immediate'))
+clearImmediate(cancelled)
+let count = 0
+const repeat = setInterval(()=>{ if(++count === 3) clearInterval(repeat) }, 2)
+process.once('beforeExit', c=>{console.log('before', c, count); setTimeout(()=>console.log('restarted'), 1)})
+process.on('exit', c=>console.log('exit', c, count))
+process.exitCode=4
+""", "__code__": 4},
+    "fs-batch": {
+        "run.cjs": """const fs = require('node:fs')
+const { readFile, writeFile } = require('node:fs/promises')
+const bytes = Buffer.from([0, 255, 254, 128, 10])
+const slice=bytes.subarray(1,3)
+slice[1]=231
+let callbacks=0
+writeFile('bytes.bin',bytes).then(()=>Promise.all([...Array(32)].map(async(_,i)=>{
+  try {return (await readFile(i%2?'bytes.bin':'missing')).toString('hex')}
+  catch(e) {return e.code}
+}))).then(records=> {
+  console.log(records.length, records[0], records[1], new Set(records).size)
+  fs.readFile('missing',(err,data)=>{callbacks++;console.log(err.code, data === undefined)})
+  fs.readFile('bytes.bin',(err,data)=>{callbacks++;if(err || !data.equals(bytes)) throw Error('bytes')})
+})
+process.on('exit',()=>console.log('callbacks',callbacks))
+"""},
+    "nested-jobs": {"run.cjs": """
+const fs = require('node:fs')
+const trace = []
+fs.readFile('run.cjs', () => {
+  process.nextTick(()=>trace.push('tick'))
+  Promise.resolve().then(()=>trace.push('promise'))
+  setTimeout(()=>trace.push('timer'),0)
+  setImmediate(()=>trace.push('check'))
+})
+process.on('exit',()=>console.log(trace.join(' ')))
+""" },
+    "reject-and-handle": {"run.cjs": """
+process.on('unhandledRejection', (reason, promise) => console.log(reason.message, promise instanceof Promise))
+const a = Promise.reject(new Error('handled'))
+process.nextTick(()=>a.catch(()=>console.log('caught')))
+Promise.reject(new Error('reported'))
+""" },
+    "uncaught-handler": {"run.cjs": """
+process.on('uncaughtException', (err, origin) => console.log('caught', err.message, origin))
+setImmediate(()=>{throw new Error('async')})
+setImmediate(()=>console.log('after'))
+""" },
+    "promised-timeout": {"run.mjs": """
+import { setTimeout as wait, setImmediate as check } from 'node:timers/promises'
+const ctrl = new AbortController()
+const aborted = wait(10000,'later',{signal:ctrl.signal})
+ctrl.abort()
+try {await aborted} catch(e) { console.log(e.name,e.code) }
+console.log(await check('check'), await wait(1,'ready'))
+""" },
+}
+
+
+CASES["child"] = {
+    "sync": {"run.cjs": r"""
+const {spawnSync, execFileSync, execSync} = require('node:child_process')
+const script = "console.log(process.env.ITEM,process.argv[1],process.cwd().endsWith('src')); console.error('diagnostic');process.exitCode=3"
+const result = spawnSync(process.execPath,['-e',script,'two words'], {encoding:'utf8',cwd:'src',env:{ITEM:'dummy'}})
+console.log(result.status,result.signal,result.pid>0,JSON.stringify(result.output))
+const copy = execFileSync('/bin/cat',[],{input:Buffer.alloc(256*1024, 0x87)})
+console.log(copy.length,copy[copy.length-1])
+console.log(execSync("printf '%s' sample",{encoding:'utf8'}))
+""", "src/empty": ""},
+    "failures": {"run.cjs": """
+const cp = require('node:child_process')
+const r=cp.spawnSync('./missing',['a'])
+console.log(r.error.code,r.error.syscall,r.error.path,r.error.spawnargs[0],r.pid,r.status,r.signal,r.output)
+try {cp.execFileSync(process.execPath,['-e',"console.log('fail');process.exitCode=4"],{encoding:'utf8'})}
+catch(e){console.log(e.status, e.signal, e.stdout.trim())}
+const overflow=cp.spawnSync('/bin/cat',[],{input:'x'.repeat(65536),maxBuffer:100})
+console.log(overflow.error.code)
+const timeout=cp.spawnSync(process.execPath,['-e','setInterval(()=>{},1000)'],{timeout:100})
+console.log(timeout.error.code,timeout.signal)
+"""},
+    "async": {"run.cjs": """
+const {spawn} = require('node:child_process')
+const c=spawn(process.execPath,['child.js','α','b c'],{env:{FOO:'dummy'}})
+const events=[]
+let out='',err=''
+c.on('spawn',()=>events.push('spawn'))
+c.stdout.setEncoding('utf8').on('data',b=>out+=b)
+c.stderr.on('data',b=>err+=b)
+c.once('exit',(code,signal)=>events.push([code,signal]))
+c.once('close',(code,signal)=>console.log(c.pid>0,code,signal,JSON.stringify(events),out.trim(),err.trim()))
+c.stdin.write('first')
+c.stdin.end('second')
+""", "child.js": """
+let input=''
+process.stdin.setEncoding('utf8').on('data',data=>input+=data).on('end',()=>{
+ console.log(process.argv.slice(2).join('|'),process.env.FOO,input)
+ console.error('oops');process.exitCode=6
+})
+"""},
+    "promisify": {"run.mjs": """
+import {execFile,exec} from 'node:child_process'
+import {promisify} from 'node:util'
+const p=promisify(execFile)(process.execPath,['-e',"console.log('done');console.error('note')"])
+console.log(p.child.pid>0,JSON.stringify(await p))
+try {await promisify(exec)('printf fail; exit 7')} catch(e) {console.log(e.code,e.signal,e.stdout,e.stderr)}
+try {await promisify(execFile)('./missing')} catch(e) {console.log(e.code,e.path,e.stdout,e.stderr)}
+"""},
+    "kill": {"run.cjs": """
+const {spawn}=require('node:child_process')
+const child=spawn(process.execPath,['-e',"console.log('ready');setInterval(()=>{},1000)"])
+child.stdout.once('data',()=>console.log(child.kill('SIGTERM'),child.killed))
+child.once('close',(code,sig)=>console.log(code,sig,child.kill('SIGTERM')))
+"""},
+    "pipes": {"run.cjs": """
+const {spawn}=require('node:child_process')
+const child=spawn('/bin/cat')
+let count=0, mismatches=0
+child.stdout.on('data',data=>{ count+=data.length;for (const b of data) if(b!==201) mismatches++ })
+const block=Buffer.alloc(65536,201)
+for(let i=0;i<16;++i)child.stdin.write(block)
+child.stdin.end()
+child.once('close',code=>console.log(code,count,mismatches))
+"""},
+    "abort": {"run.cjs": """
+const {spawn}=require('node:child_process')
+const controller=new AbortController()
+const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{signal:controller.signal,stdio:'ignore'})
+child.on('error',e=>console.log(e.name,e.code,e.cause.message))
+child.once('spawn',()=>controller.abort(new Error('cancel')))
+child.once('close',(code,sig)=>console.log(code,sig,child.stdout,child.stdin))
+"""}
+}
+
+
+CASES["crypto"] = {
+    "hash": {"run.cjs": """
+const {createHash, hash, getHashes, createHmac} = require('node:crypto')
+const input = Buffer.from([1,2,3,4,5]).subarray(1,4)
+for (const algo of ['sha256','sha384','sha512','sha3-256']) {
+ const h=createHash(algo).update(input)
+ const branch=h.copy().update('branch')
+ console.log(algo,getHashes().includes(algo),branch.digest('base64'),h.digest('hex') === hash(algo,input))
+ try {h.update('again')} catch(e){console.log(e.code)}
+}
+const mac=createHmac('sha256',Buffer.from('dummy')).update('x').update(input)
+console.log(mac.digest('base64url'),mac.digest('hex'))
+console.log(createHash('shake256',{outputLength:21}).update('test').digest('hex'))
+console.log(hash('sha256','value','buffer').length)
+for (const f of [()=>createHash('no-such-hash'),()=>createHmac('no-such-hash','dummy')]) {
+ try { f() } catch(e) {console.log(e.name,e.code)}
+}
+"""},
+    "stream": {"run.mjs": """
+import {Readable,Writable} from 'node:stream'
+import {pipeline} from 'node:stream/promises'
+import {createHash} from 'node:crypto'
+const output=[]
+await pipeline(Readable.from(['aa','bb',Buffer.from('cc')]),createHash('sha256'),
+ new Writable({write(data,encoding,cb){output.push(data);cb()}}))
+console.log(Buffer.concat(output).toString('hex'))
+"""},
+    "web": {"run.mjs": """
+import {subtle,webcrypto} from 'node:crypto'
+console.log(webcrypto===globalThis.crypto,subtle===crypto.subtle,crypto instanceof Crypto)
+for (const name of ['SHA-256', 'sha-384', 'SHA-512']) {
+ const digest=await subtle.digest({name},new TextEncoder().encode('試験'))
+ console.log(digest instanceof ArrayBuffer, Buffer.from(digest).toString('base64'))
+}
+try{await subtle.digest('SHA256',new Uint8Array(2))} catch(e){console.log(e.name)}
+for(const a of [new Uint8Array(65537),new Float32Array(2)])
+ try {crypto.getRandomValues(a)} catch(e){console.log(e.name)}
+"""},
+    "random": {"run.mjs": r"""
+import {randomFillSync,randomFill,randomInt,randomUUID,randomBytes,timingSafeEqual} from 'node:crypto'
+import {promisify} from 'node:util'
+const data=Buffer.alloc(64)
+console.log(randomFillSync(data,2,32)===data, data[1], data[34])
+console.log((await promisify(randomFill)(data,4,45))===data)
+console.log(randomBytes(0).byteLength,(await promisify(randomBytes)(5)).length)
+console.log(timingSafeEqual(Buffer.from('same'),Buffer.from('same')),timingSafeEqual(data,Buffer.alloc(64)))
+try {timingSafeEqual(Buffer.alloc(1),Buffer.alloc(2))} catch(e){console.log(e.name,e.code)}
+const integers=[new Int8Array(9),new Uint8Array(3),new BigInt64Array(4),new Uint16Array(2)]
+console.log(integers.every(x=>crypto.getRandomValues(x)===x))
+const check=/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/
+console.log(check.test(randomUUID()),check.test(crypto.randomUUID()))
+console.log(randomInt(1),randomInt(-1,0),(await promisify(randomInt)(1)))
+for(const n of [-1,2**32])try {randomBytes(n)} catch(e){console.log(e.name,e.code)}
+"""}
+}
+
+
+CASES["vm"] = {
+    "code-generation": {"run.cjs": """
+const vm=require('node:vm')
+const c=vm.createContext({},{codeGeneration:{strings:false,wasm:false}})
+console.log(vm.runInContext('(function(){return {item:42}})().item',c))
+for(const source of ["eval('2+2')", "Function('return 3')()"]) {
+ try {vm.runInContext(source,c)} catch(e){console.log(e.name,e.message)}
+}
+console.log(vm.runInContext('2+2',c))
+"""},
+    "realms": {"run.cjs": """
+const vm = require('node:vm')
+const ctx = {n:3, x:{field:9}, add:(a,b)=>a+b}
+console.log(vm.createContext(ctx) === ctx,vm.isContext(ctx),vm.isContext({}))
+console.log(vm.runInContext("let retained=10; var result=add(n,x.field); result",ctx),ctx.result)
+ctx.n=8
+console.log(vm.runInContext("retained+n",ctx),Object.hasOwn(ctx,'retained'))
+const other=vm.runInContext("x.field++; [n,x.field,typeof process,typeof require]",ctx)
+console.log(Array.isArray(other),other instanceof Array,JSON.stringify(other),ctx.x.field)
+const sb={}
+vm.runInNewContext("this.mark=7; this.me=this",sb)
+console.log(sb.mark,sb.me===sb)
+const a=vm.runInNewContext("new Uint16Array([1,2,3])")
+console.log(ArrayBuffer.isView(a),a instanceof Uint16Array,a.length)
+"""},
+    "script": {"run.mjs": """
+import {Script, createContext, runInThisContext, compileFunction} from 'node:vm'
+const script=new Script('value += 3; value', {filename:'sample.js'})
+const box=createContext({value:7})
+console.log(script.runInContext(box),script.runInContext(box),box.value)
+console.log(script.runInNewContext({value:1}),runInThisContext('Math.pow(2,8)'))
+const fn=compileFunction('return x+value',['x'],{parsingContext:box})
+console.log(fn.name,fn.length,fn(2))
+try {new Script('const =')} catch(e){console.log(e.name)}
+"""},
+    "interrupt": {"run.cjs": """
+const vm=require('vm')
+const c=vm.createContext({seen:false})
+try {vm.runInContext('seen=true;while(true){}',c,{timeout:30})}
+catch(e){console.log(e.code,e.message)}
+console.log(c.seen,vm.runInContext('2+2',c))
+try {vm.runInNewContext('throw new RangeError("hi")')} catch(e){console.log(e.name,e.message,e instanceof RangeError)}
+"""},
+}
+
+
+CASES["platform"] = {
+    "report": {"run.cjs": r"""
+process.report.excludeEnv=true
+process.report.excludeNetwork=true
+const {header, sharedObjects,environmentVariables,resourceUsage}=process.report.getReport()
+console.log(header.processId===process.pid, header.nodejsVersion===process.version, header.wordSize,
+            header.arch,header.platform,!!header.glibcVersionRuntime,!!header.glibcVersionCompiler)
+console.log(header.networkInterfaces===undefined,environmentVariables===undefined,
+            Array.isArray(sharedObjects),sharedObjects.some(s=>/libc\.so/.test(s)),resourceUsage.rss>0)
+"""}
+}
+CASES["ipc"] = {
+    "fork": {"run.cjs": """
+const {fork} = require('node:child_process')
+const child = fork('./sub.cjs', ['dummy'], {silent:true, env:{TEST_VALUE:'dummy'}})
+let text = '', notices = 0, sent = 0
+child.stdout.setEncoding('utf8').on('data',chunk=>text+=chunk)
+child.once('disconnect',()=>notices++)
+child.on('message',msg=>{
+  console.log(JSON.stringify(msg))
+  if (msg.done) child.disconnect()
+})
+child.on('close',(status,signal)=>{
+  console.log('closed', status, signal, child.connected, notices, sent, text.trim())
+})
+console.log(child.connected,child.stdio.length,child.stdio[3] === null,
+  child.send({request:'こんにちは'},e=>{if(e) throw e;sent++}))
+""", "sub.cjs": """
+process.once('message',msg=>{
+  console.log('received',msg.request)
+  process.send([process.argv[2],process.env.TEST_VALUE, process.connected,
+                process.env.NODE_CHANNEL_FD === undefined, process.channel.fd, msg])
+  process.send({done:true})
+})
+process.once('disconnect',()=>console.log('closed',process.connected))
+"""},
+    "fragmented": {"run.mjs": """
+import { fork } from 'node:child_process'
+const cp = fork(new URL('./child.mjs',import.meta.url), {silent:true})
+const input='😀漢字'.repeat(60000)
+cp.on('message', msg=>console.log('got', msg.data===input, msg.seq))
+cp.on('close', (status,signal)=>console.log('closed',status,signal,cp.connected))
+cp.send({seq:1,data:input})
+cp.send({seq:2,data:input})
+""", "child.mjs": """
+process.on('message',msg=>{
+  process.send(msg)
+  if(msg.seq===2) process.disconnect()
+})
+"""},
+    "spawn": {"run.cjs": """
+const {spawn}=require('child_process')
+const c = spawn(process.execPath,['./sub.cjs'],{stdio:['ignore','pipe','pipe','ipc']})
+const replies=[]
+c.on('message',x=>replies.push(x))
+c.on('close',(code,sig)=>{
+  console.log(JSON.stringify(replies),code,sig,c.connected)
+  console.log(c.send(true,e=>console.log(e.code)))
+})
+for (const x of [true,42,'a\\nb',null,[1,2]]) c.send(x)
+""","sub.cjs": """
+let n=0
+process.on('message',x=>{ process.send(x);if(++n===5) process.disconnect() })
+"""},
+    "validation": {"run.cjs": """
+const {fork,spawnSync}=require('child_process')
+for (const stdio of [['ignore','ignore','ignore'],['pipe','pipe','pipe','ipc','ipc']]){
+  try{fork('./sub.cjs',{stdio})}catch(e){console.log(e.code)}
+}
+try{spawnSync(process.execPath,['./sub.cjs'],{stdio:['ignore','ignore','ignore','ipc']})}catch(e){console.log(e.code)}
+const p=fork('./sub.cjs',{silent:true})
+for (const msg of [undefined, 10n, Symbol(), ()=>0]) {
+  try{p.send(msg)} catch(e){console.log(e.name,e.code)}
+}
+p.on('close',(code,signal)=>console.log(code,signal,p.connected))
+""","sub.cjs":"process.exitCode=5"},
+    "no-listeners": {"run.cjs": """
+const {fork}=require('child_process')
+const c=fork('./sub.cjs',{silent:true})
+c.on('message', x=>console.log('message', x))
+c.on('close', code=>console.log('close',code))
+""","sub.cjs": "process.send('completed')"},
+}
+
+
+CASES["ipc"]["large-acknowledged"] = {
+  **CASES["ipc"]["fragmented"],
+  "child.mjs": """process.on('message',msg=>{
+    process.send(msg,err=>{
+      if(err)throw err
+      if(msg.seq===2)process.disconnect()
+    })
+  })"""
+}
+CASES["ipc"]["child-disconnect"] = {
+  "run.cjs": CASES["ipc"]["fork"]["run.cjs"].replace("if (msg.done) child.disconnect()", ""),
+  "sub.cjs": CASES["ipc"]["fork"]["sub.cjs"].replace("process.send({done:true})",
+                                                   "process.send({done:true},()=>process.disconnect())")
+}
+
+
+CASES["intl"] = {
+    "canonical": {"run.cjs": """
+console.log(Intl.getCanonicalLocales(['en-us','iw','ja-jp','en-US']).join())
+console.log(Intl.NumberFormat.supportedLocalesOf(['en','xx','de','ja']).join())
+for(const tag of ['EN_us','invalid@x','','a','xx-x']) {
+  try {console.log(new Intl.Locale(tag).toString())} catch (e){console.log(e.name)}
+}
+const loc=new Intl.Locale('ja-jp')
+console.log(loc.language,loc.region,loc.baseName,loc.maximize().toString(),loc.minimize().toString())
+console.log('i'.toLocaleUpperCase('tr'), 'I'.toLocaleLowerCase('tr'))
+"""},
+    "decimal": {"run.cjs": """
+for (const [locale,opts] of [['en-US',{}],['fr-FR',{maximumFractionDigits:2}],['de-DE',{useGrouping:false}],
+  ['en',{minimumIntegerDigits:3,signDisplay:'always'}],['ja-JP',{style:'percent'}],
+  ['en',{maximumSignificantDigits:3}],['de',{minimumFractionDigits:1,roundingMode:'halfEven'}]]) {
+  const f=Intl.NumberFormat(locale,opts)
+  console.log([1000.125,1.5,0,-0,-9.999,0.005,NaN,Infinity].map(f.format).join('|'))
+}
+console.log((1234567890123456789012345n).toLocaleString('de'))
+console.log(JSON.stringify(Intl.NumberFormat('en-US').resolvedOptions()))
+"""},
+    "currency": {"run.cjs": """
+for(const currency of ['USD','JPY','EUR','KWD']){
+ const f=new Intl.NumberFormat('en-US',{style:'currency',currency})
+ console.log(currency,f.format(1234.5678),JSON.stringify(f.formatToParts(-1234.56)))
+}
+console.log(new Intl.NumberFormat('ja-JP',{currency:'JPY',style:'currency'}).format(2323))
+console.log(new Intl.NumberFormat('en',{style:'unit',unit:'kilometer-per-hour',unitDisplay:'long'}).format(85))
+console.log(new Intl.NumberFormat('en',{notation:'compact'}).format(11000))
+"""},
+    "calendar": {"run.cjs": """
+const dec=new Date('2020-12-31T16:30:01.001Z')
+console.log(dec.toLocaleString(),new Date(0).toLocaleString(),new Date(NaN).toLocaleDateString('en'))
+for (const tag of ['en-US','ja-JP','de-DE']) {
+ const f=new Intl.DateTimeFormat(tag,{timeZone:'Asia/Tokyo',year:'numeric',month:'long',day:'numeric'})
+ console.log(f.format(dec),JSON.stringify(f.formatToParts(dec)))
+ console.log(dec.toLocaleDateString(tag,{timeZone:'UTC'}),dec.toLocaleTimeString(tag,{timeZone:'UTC'}))
+ console.log(Intl.DateTimeFormat(tag,{dateStyle:'short',timeZone:'UTC'}).format(dec))
+}
+const opts={timeZone:'America/New_York',hourCycle:'h23',hour:'2-digit',minute:'2-digit'}
+console.log(Intl.DateTimeFormat('en-US',opts).format(new Date(0)))
+console.log(JSON.stringify(Intl.DateTimeFormat('en-US',{timeZone:'UTC'}).resolvedOptions()))
+"""},
+    "collator": {"run.cjs": """
+const f=new Intl.Collator('en',{numeric:true,sensitivity:'base'})
+console.log(['a12','A1','a2','b'].sort(f.compare).join(),f.compare('a','á'))
+console.log('ä'.localeCompare('z','sv'),'ö'.localeCompare('z','de'))
+console.log(JSON.stringify(new Intl.Collator('de').resolvedOptions()))
+for(const tag of ['en','ja','ar','fr']) {
+ const p=new Intl.PluralRules(tag)
+ console.log(tag,[0,1,2,3,4,11,22,45].map(n=>p.select(n)).join(),p.resolvedOptions().pluralCategories.join())
+}
+"""},
+    "segments": {"run.cjs": """
+for (const [tag,mode,text] of [['ja','grapheme','a👨‍👩‍👧‍👦が!'],['en','word','One 42.5!'],['en','sentence','Go now. Right?']]) {
+ const segments = new Intl.Segmenter(tag,{granularity:mode}).segment(text)
+ console.log(JSON.stringify([...segments].map(s=>[s.index,s.segment,s.isWordLike])))
+ console.log(segments.containing(2)?.segment,segments.containing(-1))
+}
+"""},
+    "relative": {"run.cjs": """
+for (const tag of ['en','ja','de']) {
+ const f=new Intl.RelativeTimeFormat(tag,{numeric:'auto'})
+ console.log(f.format(-1,'days'), f.format(5,'hour'),JSON.stringify(f.formatToParts(-42,'days')))
+ const list=new Intl.ListFormat(tag,{type:'disjunction'})
+ console.log(list.format(['a','b','c']),JSON.stringify(list.formatToParts(['a','b'])))
+}
+"""},
+    "errors": {"run.cjs": """
+for (const f of [()=>Intl.NumberFormat('en',{style:'currency'}),()=>Intl.NumberFormat('en',{maximumFractionDigits:-1}),
+ ()=>Intl.DateTimeFormat('en',{timeZone:'No/Such'}),()=>Intl.DateTimeFormat('en').format(NaN),
+ ()=>new Intl.ListFormat('en').format(['a',3]),()=>new Intl.Segmenter('en',{granularity:'page'}),
+ ()=>new Intl.RelativeTimeFormat('en').format(1,'yearly')]) {
+  try { console.log(f()) } catch(e) { console.log(e.name) }
+}
+"""},
+}
+
+
+CASES["inline"] = {
+    "combined": {"__entry__":"-pe", "__args__":["process.execArgv.join('|')"]},
+    "print-eval": {"__entry__":"-p", "__args__":["-e","8+5"]},
+    "eval-option": {"__entry__":"--eval=console.log(process.argv.slice(1).join('|'))",
+                    "__args__":["--","-x","y"]},
+    "after-source": {"__entry__":"-e", "__args__":["console.log(process.execArgv.length)", "--no-warnings"]},
+    "escape-negative": {"__entry__":"-p", "__args__":[r"\-1"]},
+    "stdin-print": {"__entry__":"--print", "__stdin__":"6 * 7"},
+    "repeat-eval": {"__entry__":"-p", "__args__":["1+2","-e","2+3"]},
+}
+CASES["sqlite"] = runpy.run_path(str(ROOT / "tests/sqlite/cases.py"))["CASES"]
+CASES["options"] = runpy.run_path(str(ROOT / "tests/loader/options.py"))["CASES"]
+CASES["rejections"] = runpy.run_path(str(ROOT / "tests/loader/rejections.py"))["CASES"]
+CASES["resolution"] = runpy.run_path(str(ROOT / "tests/loader/cases.py"))["CASES"]
+CASES["typescript"] = runpy.run_path(str(ROOT / "tests/loader/typescript.py"))["CASES"]
+CASES["hooks"] = runpy.run_path(str(ROOT / "tests/loader/hooks.py"))["CASES"]
+CASES["signals"] = runpy.run_path(str(ROOT / "tests/loader/signals.py"))["CASES"]
+CASES["cluster"] = runpy.run_path(str(ROOT / "tests/loader/cluster.py"))["CASES"]
+CASES["resources"] = runpy.run_path(str(ROOT / "tests/loader/resources.py"))["CASES"]
+CASES["ipc"].update(runpy.run_path(str(ROOT / "tests/loader/cluster.py"))["IPC"])
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def write_sources(cwd, files):
+    cwd.mkdir(parents=True, exist_ok=True)
+    for filename, content in files.items():
+        if filename.startswith("__"):
+            continue
+        dest = cwd / filename
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(content, encoding="utf-8")
+
+
+def execute(binary, cwd, files):
+    entry = files.get("__entry__", next(iter(files)))
+    argv = [str(binary), *files.get("__flags__", []), entry, *files.get("__args__", [])]
+    env = {"TEST_VALUE": "dummy", "PATH": "/nonexistent", "LANG": "C.UTF-8",
+           "TZ": "UTC", "TMPDIR": str(cwd), "NODE_DISABLE_COMPILE_CACHE": "1"}
+    if "__node_options__" in files:
+        env["NODE_OPTIONS"] = files["__node_options__"]
+    try:
+        result = subprocess.run(argv, cwd=cwd, env=env, text=True, input=files.get("__stdin__", ""),
+                                capture_output=True, timeout=files.get("__timeout__", 8))
+        status = "CRASH" if result.returncode < 0 else "EXIT"
+        code, out, err = result.returncode, result.stdout, result.stderr
+    except subprocess.TimeoutExpired as ex:
+        status, code = "TIMEOUT", None
+        out, err = (ex.stdout or b"").decode(), (ex.stderr or b"").decode()
+    effects = {str(f.relative_to(cwd)): digest(f) for f in cwd.rglob("*")
+               if f.is_file() and str(f.relative_to(cwd)) not in files}
+    return {"argv": argv, "cwd": str(cwd), "env": env, "state": status, "exit": code,
+            "stdout": out, "stderr": err, "effects": effects}
+
+
+def compare_case(name, files, reference, candidate):
+    with tempfile.TemporaryDirectory(prefix="node-mbt-case-") as tmp:
+        work = Path(tmp) / "case"
+        write_sources(work, files)
+        left = execute(reference, work, files)
+        shutil.rmtree(work)
+        write_sources(work, files)
+        right = execute(candidate, work, files)
+    fields = ["exit", "stdout", "stderr", "effects"]
+    mismatches = [key for key in fields if left[key] != right[key]]
+    if left["state"] != "EXIT" or left["exit"] != files.get("__code__", 0):
+        status = "REFERENCE_FAILED"
+    elif right["state"] != "EXIT":
+        status = right["state"]
+    elif mismatches:
+        status = "DIFF"
+    else:
+        status = "PASS"
+    print(status, name, *mismatches)
+    if status != "PASS":
+        print("reference:", left["stdout"][:300], left["stderr"][:500])
+        print("candidate:", right["stdout"][:300], right["stderr"][:500])
+    return {"name": name, "status": status, "differing": mismatches, "files": files,
+            "reference": left, "candidate": right}
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--node", default=shutil.which("node"), type=Path)
+    parser.add_argument("--runtime", default=ROOT / "dist/node-mbt", type=Path)
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("groups", nargs="*")
+    opts = parser.parse_args()
+    node = opts.node.resolve()
+    binary = opts.runtime.resolve()
+    version = subprocess.check_output([node, "--version"], text=True, env={}).strip()
+    if version != "v26.15.0":
+        parser.error("set --node to the Node v26.15.0 binary (got " + version + ")")
+    runs = [compare_case(group + "/" + name, files, node, binary)
+            for group in opts.groups or CASES for name, files in CASES[group].items()]
+    summary = Counter(case["status"] for case in runs)
+    print(summary)
+    if opts.out:
+        opts.out.parent.mkdir(parents=True, exist_ok=True)
+        opts.out.write_text(json.dumps({"reference": version, "runtime_sha256": digest(binary),
+                                       "summary": summary, "tests": runs}, ensure_ascii=False, indent=2) + "\n")
+    return int(summary["PASS"] != len(runs))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

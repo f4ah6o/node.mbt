@@ -1,0 +1,16 @@
+{
+  "url": "https://nodejs.org/dist/v26.15.0/node-v26.15.0.tar.xz",
+  "sha256": "b41e7fba2d7ecb25d3a6155bb6a4308023ac1df783e05ae078d3e24340235f4b",
+  "commit": "d818f1a89471e73fe9d139b743784b7a9d24224c",
+  "files": {
+    "common/index.js": "86ed9ed1eb8bf4f40c49c59f0b7afd79545c7b931ae3793631a6fe9f0c071196",
+    "common/tmpdir.js": "b59ceadb44175081bc39f264a2190e07240136483e126337aed5782a4e044ef8",
+    "parallel/test-v8-deserialize-buffer.js": "2a670b9a140d114675ef4225acce11367cd59524657968d1ab63c9145bf3743a",
+    "parallel/test-v8-serdes.js": "ffa9142ad07f2a3a967a749190866cb58fa956f3263229311adafe21bfafea22"
+  },
+  "flags": {
+    "parallel/test-v8-serdes.js": [
+      "--expose-internals"
+    ]
+  }
+}
