@@ -66,7 +66,7 @@ extern "js" fn as_list(a : JSValue) -> FixedArray[JSValue] =
   #| a => a
 
 ///|
-extern "js" fn has_index(a : JSValue, i : Int) -> Bool =
+extern "js" fn has_index(a : JSValue, i : Int32) -> Bool =
   #| (a, i) => Object.prototype.hasOwnProperty.call(a, i)
 
 ///|
@@ -97,7 +97,7 @@ fn deep_equal(
   partial : Bool,
   prototypes : Bool,
 ) -> Bool {
-  let comparison : Comparison = { strict, partial, prototypes, active: [] }
+  let comparison : Comparison = { strict, partial, prototypes, active: [], }
   comparison.compare(actual, expected)
 }
 
@@ -111,7 +111,10 @@ fn Comparison::compare(
     return true
   }
   if !is_object(actual) || !is_object(expected) {
-    return !self.strict && !is_object(actual) && !is_object(expected) && loose(actual, expected)
+    return !self.strict &&
+      !is_object(actual) &&
+      !is_object(expected) &&
+      loose(actual, expected)
   }
   if self.prototypes && !same_prototype(actual, expected) {
     return false
@@ -132,13 +135,16 @@ fn Comparison::compare(
   let mut skip_indices = false
   match kind {
     "Promise" | "WeakMap" | "WeakSet" => return false
-    "Date" | "Number" | "String" | "Boolean" | "BigInt" | "Symbol" => {
+    "Date" | "Number" | "String" | "Boolean" | "BigInt" | "Symbol" =>
       if !same(unbox(actual), unbox(expected)) {
         return false
       }
-    }
     "RegExp" => if !regex_equal(actual, expected) { return false }
-    "Error" => {
+    "URL" =>
+      if !same(field(actual, "href"), field(expected, "href")) {
+        return false
+      }
+    "Error" =>
       for name in ["name", "message", "cause", "errors"] {
         if (name == "cause" || name == "errors") &&
           has_field(actual, name) != has_field(expected, name) &&
@@ -150,20 +156,24 @@ fn Comparison::compare(
           return false
         }
       }
-    }
-    "Map" | "Set" => {
+    "Map" | "Set" =>
       if !self.compare_collection(actual, expected, kind == "Map") {
         return false
       }
-    }
     "Array" => {
       if !self.compare_array(actual, expected) {
         return false
       }
       skip_indices = true
     }
-    _ if kind == "ArrayBuffer" || kind == "SharedArrayBuffer" || is_buffer_view(actual) => {
-      if !compare_bytes(buffer_bytes(actual), buffer_bytes(expected), self.partial) {
+    _ if kind == "ArrayBuffer" ||
+      kind == "SharedArrayBuffer" ||
+      is_buffer_view(actual) => {
+      if !compare_bytes(
+          buffer_bytes(actual),
+          buffer_bytes(expected),
+          self.partial,
+        ) {
         return false
       }
       skip_indices = true
@@ -171,11 +181,13 @@ fn Comparison::compare(
     _ => ()
   }
   let right_keys = own_keys(expected, self.strict, skip_indices)
-  if !self.partial && own_keys(actual, self.strict, skip_indices).length() != right_keys.length() {
+  if !self.partial &&
+    own_keys(actual, self.strict, skip_indices).length() != right_keys.length() {
     return false
   }
   for key in right_keys {
-    if !enumerable(actual, key) || !self.compare(value_for(actual, key), value_for(expected, key)) {
+    if !enumerable(actual, key) ||
+      !self.compare(value_for(actual, key), value_for(expected, key)) {
       return false
     }
   }
@@ -190,14 +202,16 @@ fn Comparison::compare_array(
 ) -> Bool {
   let left = as_list(actual)
   let right = as_list(expected)
-  if left.length() < right.length() || (!self.partial && left.length() != right.length()) {
+  if left.length() < right.length() ||
+    (!self.partial && left.length() != right.length()) {
     return false
   }
   let mut index = 0
   for i = 0; i < right.length(); i = i + 1 {
     let exists = has_index(expected, i)
     while index < left.length() {
-      if has_index(actual, index) == exists && (!exists || self.compare(left[index], right[i])) {
+      if has_index(actual, index) == exists &&
+        (!exists || self.compare(left[index], right[i])) {
         break
       }
       if !self.partial {
@@ -222,14 +236,16 @@ fn Comparison::compare_collection(
 ) -> Bool {
   let left = map_entries(actual)
   let right = map_entries(expected)
-  if left.length() < right.length() || (!self.partial && left.length() != right.length()) {
+  if left.length() < right.length() ||
+    (!self.partial && left.length() != right.length()) {
     return false
   }
   let used = FixedArray::make(left.length(), false)
   for pair in right {
     let mut found = false
     for i = 0; i < left.length(); i = i + 1 {
-      if !used[i] && self.compare(left[i][0], pair[0]) &&
+      if !used[i] &&
+        self.compare(left[i][0], pair[0]) &&
         (!keyed || self.compare(left[i][1], pair[1])) {
         used[i] = true
         found = true
@@ -249,7 +265,8 @@ fn compare_bytes(
   expected : FixedArray[Byte],
   partial : Bool,
 ) -> Bool {
-  if actual.length() < expected.length() || (!partial && actual.length() != expected.length()) {
+  if actual.length() < expected.length() ||
+    (!partial && actual.length() != expected.length()) {
     return false
   }
   let mut index = 0

@@ -1,6 +1,6 @@
 /* libuv owns the handles until their close callbacks. No application JS runs
  * inside uv_run: accepted sockets, bytes and completions go on the host queue. */
-#include "host.h"
+#include "net.h"
 #include <limits.h>
 #include <netdb.h>
 #include <stdint.h>
@@ -117,7 +117,7 @@ static JSValue tcp_close(JSContext *ctx, JSValueConst self, int argc, JSValueCon
     return JS_UNDEFINED;
 }
 
-static int parse_address(JSContext *ctx, JSValueConst host, JSValueConst port,
+int nm_net_parse_address(JSContext *ctx, JSValueConst host, JSValueConst port,
                          struct sockaddr_storage *addr, int listener) {
     int32_t n;
     if (JS_ToInt32(ctx, &n, port) < 0) return -1;
@@ -135,7 +135,7 @@ static int parse_address(JSContext *ctx, JSValueConst host, JSValueConst port,
     return rc;
 }
 
-static JSValue address_value(JSContext *ctx, const struct sockaddr *sa, int endpoint) {
+JSValue nm_net_address(JSContext *ctx, const struct sockaddr *sa, int endpoint) {
     char ip[INET6_ADDRSTRLEN];
     if (uv_ip_name(sa, ip, sizeof(ip)) < 0) return JS_UNDEFINED;
     int v4 = sa->sa_family == AF_INET;
@@ -155,8 +155,8 @@ static JSValue address_value(JSContext *ctx, const struct sockaddr *sa, int endp
 static JSValue ip_info(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     if (argc < 1) return JS_ThrowTypeError(ctx, "IP address required");
     struct sockaddr_storage addr;
-    if (parse_address(ctx, argv[0], JS_NewInt32(ctx, 0), &addr, 0) < 0) return JS_EXCEPTION;
-    JSValue out = address_value(ctx, (const struct sockaddr *)&addr, 0);
+    if (nm_net_parse_address(ctx, argv[0], JS_NewInt32(ctx, 0), &addr, 0) < 0) return JS_EXCEPTION;
+    JSValue out = nm_net_address(ctx, (const struct sockaddr *)&addr, 0);
     int v4 = addr.ss_family == AF_INET;
     const uint8_t *raw = v4 ? (const uint8_t *)&((struct sockaddr_in *)&addr)->sin_addr
                             : (const uint8_t *)&((struct sockaddr_in6 *)&addr)->sin6_addr;
@@ -170,7 +170,7 @@ static JSValue socket_address(Tcp *s, int remote) {
     int size = sizeof(addr);
     int rc = remote ? uv_tcp_getpeername(&s->tcp, sa, &size) : uv_tcp_getsockname(&s->tcp, sa, &size);
     if (rc < 0) return JS_UNDEFINED;
-    return address_value(s->ctx, sa, 1);
+    return nm_net_address(s->ctx, sa, 1);
 }
 
 static void on_connection(uv_stream_t *listener, int status) {
@@ -200,7 +200,7 @@ static JSValue tcp_listen(JSContext *ctx, JSValueConst self, int argc, JSValueCo
     Tcp *s = get_socket(ctx, argv[0]);
     struct sockaddr_storage addr;
     int32_t backlog;
-    if (!s || parse_address(ctx, argv[1], argv[2], &addr, 1) < 0 ||
+    if (!s || nm_net_parse_address(ctx, argv[1], argv[2], &addr, 1) < 0 ||
         JS_ToInt32(ctx, &backlog, argv[3]) < 0) return JS_EXCEPTION;
     unsigned flags = JS_ToBool(ctx, argv[4]) && addr.ss_family == AF_INET6 ? UV_TCP_IPV6ONLY : 0;
     int rc = uv_tcp_bind(&s->tcp, (struct sockaddr *)&addr, flags);
@@ -221,10 +221,10 @@ static JSValue tcp_connect(JSContext *ctx, JSValueConst self, int argc, JSValueC
     if (argc < 3) return JS_ThrowTypeError(ctx, "Incomplete connect arguments");
     Tcp *s = get_socket(ctx, argv[0]);
     struct sockaddr_storage addr;
-    if (!s || parse_address(ctx, argv[1], argv[2], &addr, 0) < 0) return JS_EXCEPTION;
+    if (!s || nm_net_parse_address(ctx, argv[1], argv[2], &addr, 0) < 0) return JS_EXCEPTION;
     if (argc >= 5 && !JS_IsUndefined(argv[3])) {
         struct sockaddr_storage local;
-        if (parse_address(ctx, argv[3], argv[4], &local, 0) < 0) return JS_EXCEPTION;
+        if (nm_net_parse_address(ctx, argv[3], argv[4], &local, 0) < 0) return JS_EXCEPTION;
         int rc = uv_tcp_bind(&s->tcp, (struct sockaddr *)&local, 0);
         if (rc < 0) return fail_uv(ctx, rc, "bind");
     }
@@ -403,7 +403,7 @@ static void on_address(uv_getaddrinfo_t *req, int status, struct addrinfo *resul
         if (status == 0) {
             for (struct addrinfo *it = result; it; it = it->ai_next) {
                 if (it->ai_family != AF_INET && it->ai_family != AF_INET6) continue;
-                JS_SetPropertyUint32(ctx, list, count++, address_value(ctx, it->ai_addr, 0));
+                JS_SetPropertyUint32(ctx, list, count++, nm_net_address(ctx, it->ai_addr, 0));
             }
             if (!count) status = UV_EAI_NONAME;
         }
@@ -465,7 +465,7 @@ static void on_name(uv_getnameinfo_t *req, int status, const char *host, const c
 static JSValue lookup_service(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     if (argc < 3 || !JS_IsFunction(ctx, argv[2])) return JS_ThrowTypeError(ctx, "Lookup callback required");
     struct sockaddr_storage addr;
-    if (parse_address(ctx, argv[0], argv[1], &addr, 0) < 0) return JS_EXCEPTION;
+    if (nm_net_parse_address(ctx, argv[0], argv[1], &addr, 0) < 0) return JS_EXCEPTION;
     Lookup *q = new_lookup(ctx, argv[2]);
     if (!q) return JS_ThrowOutOfMemory(ctx);
     q->req.name.data = q;

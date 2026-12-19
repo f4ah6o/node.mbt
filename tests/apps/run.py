@@ -241,14 +241,24 @@ def execute(case, runtime, opts):
 
 def reference_failure(case, r):
     if r["status"] != "EXIT" or r["exit"] != case.exit_code:
+        if case.server and re.search(r"listen (?:EPERM|EACCES)", r["stderr"]):
+            return "reference cannot bind a dynamic loopback port"
         return "reference process did not reach its expected exit"
     if case.emitted and (r.get("generated", {}).get("exit") != 0):
         return "compiler did not emit runnable JavaScript"
     if case.group == "tsc" and case.name == "type-error":
         if r["emit"] or "TS2322" not in r["stdout"]:
             return "reference did not reject the assignment without emitting"
-    if case.name in ("memory", "wire", "fetch") and len(r["stdout"].splitlines()) != 3:
-        return "incomplete in-memory exchange"
+    if case.name in ("memory", "wire", "fetch"):
+        messages = r["stdout"].splitlines()
+        if len(messages) != 3:
+            return "incomplete in-memory exchange"
+        if case.group in ("hono", "express"):
+            rows = [json.loads(item) for item in messages]
+            if [row[0] for row in rows] != [200, 201, 404]:
+                return "unexpected route status"
+            if json.loads(rows[0][-1]) != {"result": 42} or json.loads(rows[1][-1]) != {"text": "分割", "length": 3}:
+                return "unexpected in-memory body"
     if case.server and not r["stdout"].endswith("\nclosed\n"):
         return "server did not close"
     if case.server in ("express", "hono"):
@@ -293,8 +303,12 @@ def compare(case, reference, candidate):
             view["stdout"] = re.sub(r"^LISTEN [0-9]+\n", "LISTEN <port>\n", view["stdout"])
     changed = sorted(k for k in expected.keys() | actual.keys() if expected.get(k) != actual.get(k))
     if changed:
-        status = "UNSUPPORTED" if "ERR_NOT_IMPLEMENTED" in candidate["stderr"] else "DIFF"
-        return status, ", ".join(changed)
+        unsupported = ("ERR_NOT_IMPLEMENTED", "not implemented in node.mbt", "No such built-in module:")
+        if any(marker in candidate["stderr"] for marker in unsupported):
+            return "UNSUPPORTED", ", ".join(changed)
+        if reference["exit"] == 0 and candidate["exit"] != 0:
+            return "FAIL", ", ".join(changed)
+        return "DIFF", ", ".join(changed)
     return "PASS", ""
 
 
@@ -307,7 +321,7 @@ def main():
     parser.add_argument("--modules", type=Path, default=HERE / "node_modules")
     parser.add_argument("--reference-only", action="store_true")
     parser.add_argument("--timeout", type=float, default=12)
-    parser.add_argument("--out", type=Path, help="write complete JSON evidence")
+    parser.add_argument("--out", "--output", type=Path, help="write complete JSON evidence")
     opts = parser.parse_args()
     groups = opts.groups or GROUPS
     if set(groups) - set(GROUPS):
@@ -315,7 +329,7 @@ def main():
     if not opts.node:
         parser.error("specify --node /path/to/v26.15.0/bin/node")
     opts.node, opts.runtime, opts.modules = opts.node.resolve(), opts.runtime.resolve(), opts.modules.resolve()
-    if opts.runtime == opts.node and not opts.reference_only:
+    if opts.runtime.exists() and opts.runtime.samefile(opts.node) and not opts.reference_only:
         parser.error("reference and candidate must be separate executables")
     actual = subprocess.check_output([opts.node, "--version"], env=ENV, text=True).strip()
     if actual != NODE:
@@ -339,7 +353,8 @@ def main():
         packages[name] = installed
     if "semver" in groups:
         packages["semver"] = "7.8.6"
-    report = {"reference": {"version": NODE, "commit": COMMIT, "sha256": sha256(opts.node)},
+    report = {"mode": "reference-only" if opts.reference_only else "native",
+              "reference": {"version": NODE, "commit": COMMIT, "sha256": sha256(opts.node)},
               "runtime_sha256": sha256(opts.runtime) if opts.runtime.is_file() else None,
               "packages": packages, "package_lock_sha256": sha256(HERE / "package-lock.json"),
               "semver_tree_sha256": SEMVER_TREE, "env": {**ENV, "TMPDIR": "<cwd>"},
@@ -352,6 +367,7 @@ def main():
         candidate = None if opts.reference_only else execute(case, opts.runtime, opts)
         status, reason = compare(case, reference, candidate)
         entry = {"name": f"{case.group}/{case.name}", "status": status, "reason": reason,
+                 "reference_status": reference_failure(case, reference) or "PASS",
                  "input": {"stdin": case.stdin, "files": {n: fixture(n).read_text() for n in case.files}},
                  "reference": reference, "candidate": candidate}
         report["tests"].append(entry)

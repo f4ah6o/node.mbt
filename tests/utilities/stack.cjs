@@ -1,0 +1,46 @@
+'use strict';
+const print = (...args) => console.log(JSON.stringify(args));
+function capture(skip) {
+  const target = { name: 'CustomError', message: 'old message' };
+  Error.captureStackTrace(target, skip);
+  return target;
+}
+function inside() {
+  const originalLimit = Error.stackTraceLimit;
+  const originalHook = Error.prepareStackTrace;
+  try {
+    Error.stackTraceLimit = 2;
+    const obj = capture();
+    const skipped = capture(capture);
+    const unused = capture(function missing() {});
+    const desc = Object.getOwnPropertyDescriptor(obj, 'stack');
+    print(desc.configurable, desc.enumerable, typeof desc.get, typeof desc.set);
+    let calls = 0;
+    Error.prepareStackTrace = (error, sites) => {
+      calls++;
+      return { error, sites };
+    };
+    const { error, sites } = obj.stack;
+    const first = sites[0];
+    print(error === obj, sites === obj.stack.sites, calls, sites.length);
+    print(first.getFunctionName(), first.getFileName().endsWith('stack.cjs'),
+      first.getScriptNameOrSourceURL() === first.getFileName(),
+      first.getLineNumber() > 0, first.getColumnNumber() > 0,
+      first.isEval(), first.isNative(), first.getThis() === undefined,
+      first.toString().includes('capture'), skipped.stack.sites[0].getFunctionName(),
+      unused.stack.sites.length);
+    obj.stack = 123;
+    print(obj.stack, calls);
+  } finally {
+    Error.stackTraceLimit = originalLimit;
+    Error.prepareStackTrace = originalHook;
+  }
+}
+inside();
+const changed = capture();
+changed.message = 'new message';
+print(changed.stack.split('\n')[0], changed.stack.includes('at capture'));
+for (const invalid of [null, undefined, 'not an object', 1, Object.freeze({})]) {
+  try { Error.captureStackTrace(invalid); }
+  catch (e) { print(e.name); }
+}

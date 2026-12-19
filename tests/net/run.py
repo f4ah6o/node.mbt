@@ -28,6 +28,9 @@ CASES = {
     "refused": ["refused.cjs"],
     "timeout": ["timeout.cjs"],
     "external": ["external.cjs"],
+    "datagram-api": ["datagram-api.cjs"],
+    "datagram-v4": ["datagram.cjs", "127.0.0.1"],
+    "datagram-v6": ["datagram.cjs", "::1"],
 }
 
 

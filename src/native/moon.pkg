@@ -10,7 +10,7 @@ options(
   "link": {
     "native": {
       "cc": "cc",
-      "cc-link-flags": "build/host.a -l:libuv.so.1 -lm -lpthread -ldl -Wl,-Map=build/node-mbt.map"
+      "cc-link-flags": "build/host.a -l:libuv.so.1 -lssl -lcrypto -lnghttp2 -lz -lbrotlienc -lbrotlidec -lbrotlicommon -lzstd -lm -lpthread -ldl -Wl,-Map=build/node-mbt.map"
     }
   }
 )

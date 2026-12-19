@@ -1,0 +1,95 @@
+///|
+/// RFC 9113 settings are six-byte pairs. The JS API also accepts maxHeaderSize
+/// as an alias for maxHeaderListSize.
+fn valid_setting(id : Int32, value : Double) -> Bool {
+  guard id >= 0 &&
+    id <= 65535 &&
+    value >= 0.0 &&
+    value <= 4294967295.0 &&
+    value == value.trunc() else {
+    return false
+  }
+  match id {
+    2 | 8 => value <= 1.0
+    4 => value <= 2147483647.0
+    5 => value >= 16384.0 && value <= 16777215.0
+    _ => true
+  }
+}
+
+///|
+fn pack(
+  target : FixedArray[Byte],
+  start : Int32,
+  id : Int32,
+  number : Double,
+) -> Unit {
+  let value = number.to_uint()
+  target[start] = (id >> 8).to_byte()
+  target[start + 1] = id.to_byte()
+  for i in 0..<4 {
+    target[start + 2 + i] = (value >> (24 - 8 * i)).to_byte()
+  }
+}
+
+///|
+fn unpack(input : Bytes, record : (Int32, Double) -> Unit) -> Unit {
+  for i = 0; i + 6 <= input.length(); i = i + 6 {
+    let id = (input[i].to_int() << 8) | input[i + 1].to_int()
+    let mut value = 0U
+    for n in (i + 2)..<(i + 6) {
+      value = (value << 8) | input[n].to_uint()
+    }
+    record(id, value.to_double())
+  }
+}
+
+///|
+fn field_error(
+  kind : String,
+  name : String,
+  value : String,
+  repeated : Bool,
+) -> String {
+  let pseudo = name.has_prefix(":")
+  if pseudo {
+    let valid = match (kind, name) {
+      ("response", ":status") => true
+      ("request", ":method" | ":path" | ":authority" | ":scheme" | ":protocol") =>
+        true
+      _ => false
+    }
+    if !valid {
+      return "ERR_HTTP2_INVALID_PSEUDOHEADER"
+    }
+  }
+  match name {
+    "connection"
+    | "upgrade"
+    | "http2-settings"
+    | "keep-alive"
+    | "proxy-connection"
+    | "transfer-encoding" => return "ERR_HTTP2_INVALID_CONNECTION_HEADERS"
+    "te" if value.to_lower() != "trailers" =>
+      return "ERR_HTTP2_INVALID_CONNECTION_HEADERS"
+    _ => ()
+  }
+  if repeated &&
+    (
+      pseudo ||
+      name is ("content-length" | "host" | "authorization" | "content-type")
+    ) {
+    return "ERR_HTTP2_HEADER_SINGLE_VALUE"
+  }
+  ""
+}
+
+///|
+fn default_end_stream(verb : String) -> Bool {
+  verb == "GET" || verb == "HEAD" || verb == "DELETE"
+}
+
+///|
+fn payload_allowed(verb : String, status : Int32) -> Bool {
+  verb != "HEAD" && status != 204 && status != 205 && status != 304
+}

@@ -7,9 +7,9 @@ QJS := .deps/quickjs/src/native
 CPPFLAGS += -isystem $(QJS) -isystem .deps/libuv-v1.48.0/include -isystem $(MOON_HOME)/include -D_GNU_SOURCE
 CFLAGS ?= -O2 -g -fno-strict-aliasing -fwrapv
 QJS_OBJ := $(addprefix build/qjs-,quickjs.o cutils.o dtoa.o libregexp.o libunicode.o)
-HOST_OBJ := build/host.o build/modules.o build/fs.o build/net.o build/buffer.o build/embedded.o
-JS_LIB := lib/buffer.js lib/events.js lib/path.js lib/process.js lib/utilities.js lib/stream.js lib/fs.js lib/net.js lib/http.js lib/web.js lib/loader.js
-JS_SRC := $(shell find src/runtime src/stream src/path src/buffer src/fs src/utilities src/net src/http src/web -name '*.mbt' -o -name moon.pkg)
+HOST_OBJ := build/host.o build/async_hooks.o build/http2.o build/dgram.o build/zlib.o build/modules.o build/platform.o build/fs.o build/net.o build/buffer.o build/worker.o build/tls.o build/embedded.o
+JS_LIB := lib/buffer.js lib/events.js lib/path.js lib/process.js lib/async_hooks.js lib/utilities.js lib/stream.js lib/zlib.js lib/fs.js lib/platform.js lib/net.js lib/dgram.js lib/tls.js lib/http.js lib/http2.js lib/web.js lib/worker.js lib/loader.js
+JS_SRC := $(shell find src/runtime src/stream src/path src/buffer src/fs src/utilities src/net src/http src/web src/tls src/worker src/http2 src/async_hooks src/zlib -name '*.mbt' -o -name moon.pkg)
 
 .PHONY: all test deps
 all: dist/node-mbt
@@ -22,7 +22,7 @@ deps: .deps/ready
 build dist:
 	mkdir -p $@
 
-build/quickjs.c: .deps/ready scripts/quickjs.py | build
+build/quickjs.c: .deps/ready scripts/quickjs.py scripts/quickjs_async.py | build
 	python3 scripts/quickjs.py $(QJS)/quickjs.c $@
 
 build/qjs-quickjs.o: build/quickjs.c
@@ -30,6 +30,8 @@ build/qjs-quickjs.o: build/quickjs.c
 
 build/qjs-%.o: .deps/ready | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $(QJS)/$*.c -o $@
+
+build/net.o build/dgram.o: native/net.h
 
 build/%.o: native/%.c native/host.h .deps/ready | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Wall -Wextra -Wno-unused-parameter -Werror=implicit-function-declaration -c $< -o $@

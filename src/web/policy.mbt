@@ -66,18 +66,18 @@ extern "js" fn bind(
   reason : (String) -> Bool,
   valid_option : (String, String) -> Bool,
   request_error : (String, String, String, Bool, Bool, Bool, Bool) -> String,
-  data_mime : (String) -> String,
+  mime : (String, Bool) -> String,
   allowed_port : (Int32) -> Bool,
 ) -> Unit =
-  #| (method, redirect, drop, body, reason, validOption, requestError, dataMime, allowedPort) => {
-  #|   globalThis.__nodeMbt.webCore = { method, redirect, drop, body, reason, validOption, requestError, dataMime, allowedPort };
+  #| (method, redirect, drop, body, reason, validOption, requestError, mime, allowedPort) => {
+  #|   globalThis.__nodeMbt.webCore = { method, redirect, drop, body, reason, validOption, requestError, mime, allowedPort };
   #| }
 
 ///|
 pub fn install() -> Unit {
   bind(
     request_method, redirect_method, redirect_drop, allow_body, valid_reason, valid_option,
-    request_error, data_mime, allowed_port,
+    request_error, mime, allowed_port,
   )
   install_headers()
   install_forms()
@@ -143,25 +143,47 @@ fn request_error(
 }
 
 ///|
-fn data_mime(raw : String) -> String {
+fn mime(raw : String, data_url : Bool) -> String {
   let value = raw.trim().to_owned()
-  let fallback = "text/plain;charset=US-ASCII"
+  let fallback = if data_url { "text/plain;charset=US-ASCII" } else { "" }
   if value.is_empty() {
     return fallback
   }
-  if value.has_prefix(";") {
-    return "text/plain" + value
-  }
-  let (essence, parameters) = match value.split_once(";") {
-    None => (value, "")
-    Some((name, params)) => (name.trim().to_owned(), ";" + params.to_owned())
+  let essence = match value.split_once(";") {
+    None => value
+    Some((name, _)) =>
+      if name.is_empty() && data_url {
+        "text/plain"
+      } else {
+        name.trim().to_owned()
+      }
   }
   guard essence.split_once("/") is Some((prefix, suffix)) &&
     http_token(prefix.to_owned()) &&
     http_token(suffix.to_owned()) else {
     return fallback
   }
-  essence.to_lower() + parameters
+  let result = StringBuilder()
+  result.write_string(essence.to_lower())
+  for name, data in parameters(value) {
+    if data.any(c => c != '\t' && (c < ' ' || c == '\u007f' || c > '\u00ff')) {
+      continue
+    }
+    result.write_string(";\{name}=")
+    if http_token(data) {
+      result.write_string(data)
+    } else {
+      result.write_char('"')
+      for c in data {
+        if c == '"' || c == '\\' {
+          result.write_char('\\')
+        }
+        result.write_char(c)
+      }
+      result.write_char('"')
+    }
+  }
+  result.to_string()
 }
 
 ///|

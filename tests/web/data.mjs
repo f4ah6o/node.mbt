@@ -4,6 +4,8 @@ for (const [url, method] of [
   ['data:text/plain;base64,5pel5pys', 'GET'],
   ['data:application/octet-stream,%ff%00', 'GET'],
   ['data:;charset=utf-8,hi', 'HEAD'],
+  ['data:Text/PLAIN; Charset=UTF-8; charset=duplicate,ok', 'GET'],
+  ['data:unknown,ok', 'GET'],
 ]) {
   const res = await fetch(url, { method });
   let mutable = true;

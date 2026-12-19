@@ -52,7 +52,7 @@ def run(binary, script, timeout, upstream=False):
                 'files': snapshot(Path(directory))}
 
 
-def main():
+def main(here=HERE):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--node', default=os.environ.get('NODE_ORACLE', 'node'))
     parser.add_argument('--runtime', type=Path, default=ROOT/'dist/node-mbt')
@@ -68,7 +68,7 @@ def main():
     report = {'node': version, 'node_sha256': digest(oracle), 'runtime_sha256': digest(runtime),
               'environment': {'LANG': 'C.UTF-8', 'TZ': 'UTC', 'TMPDIR': 'per-case cwd'},
               'cases': []}
-    scripts = sorted([*HERE.glob('*.cjs'), *HERE.glob('*.mjs')])
+    scripts = sorted([*here.glob('*.cjs'), *here.glob('*.mjs')])
     unknown = set(args.cases) - {path.stem for path in scripts}
     if unknown:
         parser.error('unknown cases: ' + ','.join(sorted(unknown)))

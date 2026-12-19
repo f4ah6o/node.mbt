@@ -1,6 +1,6 @@
 ///|
 /// Adapted from f4ah6o/nodecute (MIT), see NOTICE.
-fn is_no_escape(b : Int) -> Bool {
+fn is_no_escape(b : Int32) -> Bool {
   // Matches Node.js querystring.escape noEscape table:
   // A-Z, a-z, 0-9, ! ' ( ) * - . _ ~
   (b >= 0x41 && b <= 0x5A) ||
@@ -18,16 +18,16 @@ fn is_no_escape(b : Int) -> Bool {
 }
 
 ///|
-fn hex_char(n : Int) -> Char {
+fn hex_char(n : Int32) -> Char {
   if n < 10 {
-    Int::unsafe_to_char(0x30 + n)
+    Int32::unsafe_to_char(0x30 + n)
   } else {
-    Int::unsafe_to_char(0x41 + (n - 10))
+    Int32::unsafe_to_char(0x41 + (n - 10))
   }
 }
 
 ///|
-fn hex_val(b : Int) -> Int {
+fn hex_val(b : Int32) -> Int32 {
   if b >= 0x30 && b <= 0x39 {
     b - 0x30
   } else if b >= 0x41 && b <= 0x46 {
@@ -46,7 +46,7 @@ extern "js" fn encode_utf8(input : String) -> Bytes =
   #| input => new TextEncoder().encode(input)
 
 ///|
-fn keep_byte(b : Int, mode : String) -> Bool {
+fn keep_byte(b : Int32, mode : String) -> Bool {
   if mode == "component" {
     return is_no_escape(b)
   }
@@ -82,13 +82,16 @@ fn percent_encode(str : String, mode : String) -> String {
       let unit = str[offset]
       offset += 1
       if unit.is_surrogate() {
-        if offset == str.length() { return "" }
-        let cp = 0x10000 + ((unit.to_int() & 1023) << 10) +
+        if offset == str.length() {
+          return ""
+        }
+        let cp = 0x10000 +
+          ((unit.to_int() & 1023) << 10) +
           (str[offset].to_int() & 1023)
-        repaired.write_char(Int::unsafe_to_char(cp))
+        repaired.write_char(Int32::unsafe_to_char(cp))
         offset += 1
       } else {
-        repaired.write_char(Int::unsafe_to_char(unit.to_int()))
+        repaired.write_char(Int32::unsafe_to_char(unit.to_int()))
       }
     }
     repaired.to_string()
@@ -151,7 +154,7 @@ fn split_pairs(
   input : String,
   sep : String,
   eq : String,
-  limit : Int,
+  limit : Int32,
   add : (String, String) -> Unit,
 ) -> Unit {
   let mut count = 0
@@ -176,9 +179,10 @@ fn map_domain(domain : String, unicode : Bool) -> String {
     Some((localpart, rest)) => (localpart.to_owned() + "@", rest.to_owned())
     None => ("", domain)
   }
-  let host = host.replace_all(old="\u3002", new=".").replace_all(
-    old="\uff0e", new=".",
-  ).replace_all(old="\uff61", new=".")
+  let host = host
+    .replace_all(old="\u3002", new=".")
+    .replace_all(old="\uff0e", new=".")
+    .replace_all(old="\uff61", new=".")
   let labels : Array[String] = []
   for label in host.split(".") {
     if unicode && label.has_prefix("xn--") {
@@ -196,7 +200,7 @@ fn map_domain(domain : String, unicode : Bool) -> String {
 extern "js" fn bind_codec(
   encode : (String, String) -> String,
   unescape : (String, Bool, Bool) -> Bytes,
-  split : (String, String, String, Int, (String, String) -> Unit) -> Unit,
+  split : (String, String, String, Int32, (String, String) -> Unit) -> Unit,
   puny_encode : (String) -> String,
   puny_decode : (String) -> String,
   domain : (String, Bool) -> String,
@@ -208,5 +212,7 @@ extern "js" fn bind_codec(
 
 ///|
 fn install_codec() -> Unit {
-  bind_codec(percent_encode, unescape_bytes, split_pairs, puny_encode, puny_decode, map_domain)
+  bind_codec(
+    percent_encode, unescape_bytes, split_pairs, puny_encode, puny_decode, map_domain,
+  )
 }

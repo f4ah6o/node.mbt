@@ -16,6 +16,15 @@ console.log(JSON.stringify([req.bodyUsed, req.body.locked, moved.bodyUsed, moved
 console.log(await moved.text());
 ctrl.abort('cancelled');
 console.log(JSON.stringify([req.signal.aborted, clone.signal.reason, moved.signal.reason]));
+for (const options of [{}, { method: 'POST' }, { body: 'override' }]) {
+  const original = new Request(url, {
+    method: 'POST', body: 'input', referrer: 'http://127.0.0.1/origin', referrerPolicy: 'origin',
+  });
+  const stream = original.body;
+  const copy = new Request(original, options);
+  console.log(JSON.stringify([original.body === stream, original.bodyUsed, stream.locked,
+    copy.referrer, copy.referrerPolicy, await copy.text()]));
+}
 for (const f of [
   () => new Request('/relative'),
   () => new Request('http://dummy:dummy@127.0.0.1/'),
@@ -23,6 +32,7 @@ for (const f of [
   () => new Request(url, { method: 'GET', body: 'no' }),
   () => new Request(url, { cache: 'only-if-cached' }),
   () => new Request(url, { mode: 'navigate' }),
+  () => new Request(url, { window: {} }),
   () => new Request(url, { method: 'POST', body: new ReadableStream() }),
   () => moved.clone(), () => moved.text(),
 ]) {

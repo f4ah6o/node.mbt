@@ -6,8 +6,13 @@ import {
   "f4ah6o/node/utilities",
   "f4ah6o/node/fs",
   "f4ah6o/node/net",
+  "f4ah6o/node/tls",
   "f4ah6o/node/http",
+  "f4ah6o/node/async_hooks",
+  "f4ah6o/node/http2",
+  "f4ah6o/node/zlib",
   "f4ah6o/node/web",
+  "f4ah6o/node/worker",
   "f4ah6o/node/stream",
   "f4ah6o/node/path",
 }

@@ -24,7 +24,7 @@ OFFICIAL = (
 )
 
 
-def run(cmd, cwd, *, official=False):
+def run(cmd, cwd, *, official=False, stdin=""):
     env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "TZ": "UTC"}
     if official:
         env["NODE_TEST_DIR"] = str(cwd)
@@ -32,7 +32,7 @@ def run(cmd, cwd, *, official=False):
         result = subprocess.run(
             [str(p) for p in cmd], cwd=cwd, timeout=10, check=False,
             env=env,
-            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            input=stdin, capture_output=True, text=True,
         )
     except subprocess.TimeoutExpired as exc:
         return {
@@ -61,6 +61,8 @@ def main():
     parser.add_argument("--node", default=os.environ.get("NODE26", "node"))
     parser.add_argument("--runtime", type=Path, default=ROOT / "dist/node-mbt")
     parser.add_argument("--output", "--out", type=Path)
+    parser.add_argument("--suite", action="append", choices=("stream", "readline", "async_hooks"),
+                        help="Repeat to run multiple suites. Default: stream.")
     parser.add_argument("--node-source", type=Path,
                         help="Also run unmodified tests from a v26.15.0 source tree")
     args = parser.parse_args()
@@ -76,17 +78,21 @@ def main():
         "runtime_sha256": hashlib.sha256(runtime.read_bytes()).hexdigest(),
         "tests": [],
     }
-    scripts = sorted([*HERE.glob("*.cjs"), *HERE.glob("*.mjs")])
+    suites = args.suite or ["stream"]
+    scripts = sorted(path for suite in suites for suffix in ("*.cjs", "*.mjs")
+                     for path in (HERE.parent / suite).glob(suffix))
     if args.node_source:
         source = args.node_source.resolve() / "test" / "parallel"
         scripts.extend(source / name for name in OFFICIAL)
     for fixture in scripts:
-        official = fixture.parent != HERE
+        official = fixture.name in OFFICIAL
         if not fixture.is_file():
             parser.error(f"Missing test {fixture}")
+        data = fixture.with_suffix(".stdin")
+        stdin = data.read_text() if data.is_file() else ""
         with tempfile.TemporaryDirectory(prefix="node-mbt-stream-") as work:
-            expected = run([node, fixture], work, official=official)
-            actual = run([runtime, fixture], work, official=official)
+            expected = run([node, fixture], work, official=official, stdin=stdin)
+            actual = run([runtime, fixture], work, official=official, stdin=stdin)
         if expected["status"] != "PASS":
             status = "REFERENCE_FAIL"
         elif official and actual["status"] == "FAIL" and helper_failed(actual["stderr"]):
@@ -98,7 +104,8 @@ def main():
         else:
             status = "PASS"
         report["tests"].append({"name": fixture.name, "status": status,
-                                "suite": "node-v26.15.0" if official else "differential",
+                                "suite": "node-v26.15.0" if official else fixture.parent.name,
+                                "stdin": stdin,
                                 "sha256": hashlib.sha256(fixture.read_bytes()).hexdigest(),
                                 "reference": expected, "runtime": actual})
         print(f"{status:14} {fixture.name}")

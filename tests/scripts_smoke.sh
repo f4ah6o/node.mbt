@@ -21,7 +21,15 @@ python3 tests/compare.py --node "$node26" --out "$results/compare.json" || statu
 python3 tests/fs/run.py --node "$node26" --runtime dist/node-mbt --out "$results/fs.json" || status=1
 python3 tests/apps/run.py --node "$node26" --runtime dist/node-mbt --out "$results/semver.json" semver || status=1
 python3 tests/net/run.py --node "$node26" --runtime dist/node-mbt --out "$results/net.json" || status=1
+python3 tests/tls/run.py --node "$node26" --runtime dist/node-mbt --out "$results/tls.json" || status=1
 python3 tests/http/run.py --node "$node26" --runtime dist/node-mbt --out "$results/http.json" || status=1
+python3 tests/web/run.py --node "$node26" --runtime dist/node-mbt --out "$results/web.json" || status=1
+python3 tests/stream/run.py --node "$node26" --suite stream --suite async_hooks --out "$results/stream.json" || status=1
+python3 tests/worker/run.py --node "$node26" --runtime dist/node-mbt --out "$results/worker.json" || status=1
+python3 tests/http2/run.py --node "$node26" --runtime dist/node-mbt --out "$results/http2.json" || status=1
+if test -d tests/apps/node_modules; then
+  python3 tests/apps/run.py --node "$node26" --runtime dist/node-mbt --out "$results/apps.json" || status=1
+fi
 RUST_LOG=warn python3 scripts/audit.py --out "$results/audit" || status=1
 semver="$(dirname "$node26")/../lib/node_modules/npm/node_modules/semver/bin/semver.js"
 if test -f "$semver"; then

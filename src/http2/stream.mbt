@@ -1,0 +1,105 @@
+///|
+/// Application-side lifecycle complements the transport's stream state. A
+/// peer's END_STREAM does not close the local write side, and vice versa.
+priv struct Flow {
+  mut local_end : Bool
+  mut remote_end : Bool
+  mut headers : Bool
+  mut received : Bool
+  mut closed : Bool
+  mut credit : Int32
+}
+
+///|
+fn Flow::new() -> Flow {
+  {
+    local_end: false,
+    remote_end: false,
+    headers: false,
+    received: false,
+    closed: false,
+    credit: 0,
+  }
+}
+
+///|
+fn Flow::step(self : Flow, event : String) -> Bool {
+  match event {
+    "closed" => self.closed
+    "sent" => self.headers
+    "localEnd" => self.local_end
+    "remoteEnd" => self.remote_end
+    "received" => self.received
+    "close" if !self.closed => {
+      self.closed = true
+      true
+    }
+    _ if self.closed => false
+    "respond" if !self.headers => {
+      self.headers = true
+      true
+    }
+    "receive" if !self.received => {
+      self.received = true
+      true
+    }
+    "finish" if !self.local_end => {
+      self.local_end = true
+      true
+    }
+    "end" if !self.remote_end => {
+      self.remote_end = true
+      true
+    }
+    _ => false
+  }
+}
+
+///|
+/// Release connection credit independently. Delay the stream's own WINDOW_UPDATE
+/// while its Readable is full, so other streams can continue to make progress.
+fn Flow::consume(self : Flow, count : Int32, ready : Bool) -> Int32 {
+  if self.closed || self.remote_end {
+    return 0
+  }
+  self.credit += count
+  if !ready {
+    return 0
+  }
+  let size = self.credit
+  self.credit = 0
+  size
+}
+
+///|
+extern "js" fn register(
+  valid : (Int32, Double) -> Bool,
+  pack : (FixedArray[Byte], Int32, Int32, Double) -> Unit,
+  unpack : (Bytes, (Int32, Double) -> Unit) -> Unit,
+  field_error : (String, String, String, Bool) -> String,
+  default_end : (String) -> Bool,
+  body_allowed : (String, Int32) -> Bool,
+  flow : () -> Flow,
+  step : (Flow, String) -> Bool,
+  consume : (Flow, Int32, Bool) -> Int32,
+) -> Unit =
+  #| (valid, pack, unpack, fieldError, defaultEnd, bodyAllowed, flow, step, consume) => {
+  #|   globalThis.__nodeMbt.http2Codec = {
+  #|     valid, pack, unpack, fieldError, defaultEnd, bodyAllowed, flow, step, consume
+  #|   };
+  #| }
+
+///|
+pub fn install() -> Unit {
+  register(
+    valid_setting,
+    pack,
+    unpack,
+    field_error,
+    default_end_stream,
+    payload_allowed,
+    Flow::new,
+    Flow::step,
+    Flow::consume,
+  )
+}

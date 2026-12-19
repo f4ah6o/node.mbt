@@ -96,3 +96,19 @@ test "BlockList maps IPv4 peers and checks arbitrary prefix lengths" {
     change_rule(rules, true, "Range", "bad", loopback, b"\x00\x00\x00\x00", 0),
   )
 }
+
+///|
+test "UDP reconnect and cancellation preserve one-shot close" {
+  let s = datagram()
+  assert_false(udp_step(s, "connect"))
+  assert_true(udp_step(s, "bind"))
+  assert_true(udp_step(s, "bound"))
+  assert_true(udp_step(s, "connect"))
+  assert_false(udp_step(s, "connect"))
+  assert_true(udp_step(s, "disconnect"))
+  assert_true(udp_step(s, "connect"))
+  assert_true(udp_step(s, "close"))
+  assert_false(udp_step(s, "connected"))
+  assert_true(udp_step(s, "closed"))
+  assert_false(udp_step(s, "closed"))
+}

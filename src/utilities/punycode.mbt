@@ -1,32 +1,32 @@
 ///|
 /// Adapted from f4ah6o/nodecute (MIT), see NOTICE.
-let base : Int = 36
+let base : Int32 = 36
 
 ///|
-let tmin : Int = 1
+let tmin : Int32 = 1
 
 ///|
-let tmax : Int = 26
+let tmax : Int32 = 26
 
 ///|
-let skew : Int = 38
+let skew : Int32 = 38
 
 ///|
-let damp : Int = 700
+let damp : Int32 = 700
 
 ///|
-let initial_bias : Int = 72
+let initial_bias : Int32 = 72
 
 ///|
-let initial_n : Int = 128
+let initial_n : Int32 = 128
 
 ///|
-let max_int : Int = 2147483647
+let max_int : Int32 = 2147483647
 
 ///|
 /// Convert a MoonBit UTF-16 string into an array of Unicode scalar code points.
-fn ucs2_decode(input : String) -> Array[Int] {
-  let out : Array[Int] = []
+fn ucs2_decode(input : String) -> Array[Int32] {
+  let out : Array[Int32] = []
   for c in input {
     out.push(c.to_int())
   }
@@ -35,18 +35,18 @@ fn ucs2_decode(input : String) -> Array[Int] {
 
 ///|
 /// Convert an array of Unicode scalar code points into a MoonBit string.
-fn ucs2_encode(codepoints : Array[Int]) -> String {
+fn ucs2_encode(codepoints : Array[Int32]) -> String {
   let buf = StringBuilder()
   for cp in codepoints {
     if cp >= 0 && cp <= 0x10FFFF {
-      buf.write_char(Int::unsafe_to_char(cp))
+      buf.write_char(Int32::unsafe_to_char(cp))
     }
   }
   buf.to_string()
 }
 
 ///|
-fn basic_to_digit(code_point : Int) -> Int {
+fn basic_to_digit(code_point : Int32) -> Int32 {
   if code_point >= 0x30 && code_point < 0x3A {
     26 + (code_point - 0x30)
   } else if code_point >= 0x41 && code_point < 0x5B {
@@ -59,13 +59,13 @@ fn basic_to_digit(code_point : Int) -> Int {
 }
 
 ///|
-fn digit_to_basic(digit : Int) -> Char {
+fn digit_to_basic(digit : Int32) -> Char {
   let cp = digit + 22 + (if digit < 26 { 75 } else { 0 })
-  Int::unsafe_to_char(cp)
+  Int32::unsafe_to_char(cp)
 }
 
 ///|
-fn adapt(delta_in : Int, num_points : Int, first_time : Bool) -> Int {
+fn adapt(delta_in : Int32, num_points : Int32, first_time : Bool) -> Int32 {
   let mut delta = if first_time { delta_in / damp } else { delta_in >> 1 }
   delta += delta / num_points
   let mut k = 0
@@ -90,7 +90,7 @@ fn puny_encode(input : String) -> String {
 
   for cp in codepoints {
     if cp < 0x80 {
-      out.write_char(Int::unsafe_to_char(cp))
+      out.write_char(Int32::unsafe_to_char(cp))
     }
   }
 
@@ -116,7 +116,9 @@ fn puny_encode(input : String) -> String {
 
     for cp in codepoints {
       if cp < n {
-        if delta == max_int { return "" }
+        if delta == max_int {
+          return ""
+        }
         delta += 1
       } else if cp == n {
         let mut q = delta
@@ -158,7 +160,7 @@ fn puny_encode(input : String) -> String {
 fn puny_decode(input : String) -> String {
   let codes = ucs2_decode(input)
   let input_length = codes.length()
-  let output : Array[Int] = []
+  let output : Array[Int32] = []
 
   let mut basic = -1
   for i = 0; i < input_length; i = i + 1 {
@@ -221,7 +223,9 @@ fn puny_decode(input : String) -> String {
       return ""
     }
     n += i / out_len
-    if n > 0x10FFFF || (n >= 0xD800 && n <= 0xDFFF) { return "" }
+    if n > 0x10FFFF || (n >= 0xD800 && n <= 0xDFFF) {
+      return ""
+    }
     i = i % out_len
 
     output.insert(i, n)

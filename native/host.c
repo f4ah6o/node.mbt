@@ -180,7 +180,7 @@ static void exception(Engine *e) {
         JS_FreeValue(ctx, handled);
     }
     if (!e->stopped) {
-        report(ctx, error);
+        if (!nm_worker_error(ctx, error)) report(ctx, error);
         e->stopped = 1;
         e->status = 1;
     }
@@ -347,7 +347,14 @@ static JSValue environment(JSContext *ctx) {
 }
 
 static int bindings(JSContext *ctx, JSValueConst host) {
+    if (nm_install_async_hooks(ctx, host) < 0) return -1;
+    if (nm_install_dgram(ctx, host) < 0) return -1;
+    if (nm_install_http2(ctx, host) < 0) return -1;
+    if (nm_install_zlib(ctx, host) < 0) return -1;
     if (nm_install_buffer(ctx, host) < 0) return -1;
+    if (nm_install_platform(ctx, host) < 0) return -1;
+    if (nm_install_worker(ctx, host) < 0) return -1;
+    if (nm_install_tls(ctx, host) < 0) return -1;
     Engine *e = JS_GetContextOpaque(ctx);
     e->modules = nm_install_modules(ctx, host);
     if (!e->modules) return -1;
@@ -371,6 +378,9 @@ static void dispose(void *opaque) {
     Engine *e = opaque;
     if (e->closing) return;
     e->closing = 1;
+    if (e->ctx) nm_shutdown_dgram(e->ctx);
+    if (e->ctx) nm_shutdown_zlib(e->ctx);
+    if (e->ctx) nm_shutdown_worker(e->ctx);
     if (e->ctx) nm_shutdown_fs(e->ctx);
     if (e->ctx) nm_shutdown_net(e->ctx);
     if (e->initialized) {
@@ -434,7 +444,7 @@ void *nm_open_raw(const char *args, size_t length) {
     return e;
 }
 
-int32_t nm_stopped(Engine *e) { return !e || e->stopped; }
+int32_t nm_stopped(Engine *e) { return !e || e->stopped || nm_worker_cancelled(); }
 int32_t nm_alive(Engine *e) { return e->first || uv_loop_alive(&e->loop); }
 
 int32_t nm_invoke(Engine *e, moonbit_bytes_t stage) {

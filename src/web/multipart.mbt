@@ -1,6 +1,11 @@
 ///|
-/// Parameters may contain semicolons inside a quoted filename.
-fn parameters(value : String) -> Map[String, String] {
+/// Quoted MIME values may contain semicolons. In a multipart disposition,
+/// the HTML serializer escapes quotes and newlines with percent sequences.
+/// The rest of the field is literal text, including spaces and backslashes.
+fn parameters(
+  value : String,
+  disposition~ : Bool = false,
+) -> Map[String, String] {
   let result : Map[String, String] = Map([])
   let mut quoted = false
   let mut escaped = false
@@ -9,8 +14,25 @@ fn parameters(value : String) -> Map[String, String] {
     let text = part.to_string()
     if text.split_once("=") is Some((key, data)) {
       let key = key.trim().to_lower().to_owned()
-      if !result.contains(key) {
-        result[key] = data.trim().to_owned()
+      let raw = data.trim()
+      if http_token(key) && !result.contains(key) && !raw.is_empty() {
+        let data = if raw.length() >= 2 &&
+          raw.has_prefix("\"") &&
+          raw.has_suffix("\"") {
+          raw[1:raw.length() - 1].to_owned()
+        } else {
+          raw.to_owned()
+        }
+        if disposition && key is ("name" | "filename") {
+          result[key] = data
+            .replace_all(old="%22", new="\"")
+            .replace_all(old="%0A", new="\n")
+            .replace_all(old="%0a", new="\n")
+            .replace_all(old="%0D", new="\r")
+            .replace_all(old="%0d", new="\r")
+        } else {
+          result[key] = data
+        }
       }
     }
     part = StringBuilder()
@@ -19,9 +41,10 @@ fn parameters(value : String) -> Map[String, String] {
     if escaped {
       part.write_char(c)
       escaped = false
-    } else if c == '\\' && quoted {
+    } else if c == '\\' && quoted && !disposition {
       escaped = true
     } else if c == '"' {
+      part.write_char(c)
       quoted = !quoted
     } else if c == ';' && !quoted {
       flush()
@@ -44,6 +67,10 @@ extern "js" fn decode_part(data : Bytes, start : Int32, end : Int32) -> String =
 ///|
 extern "js" fn encode_part(input : String) -> Bytes =
   #| input => new TextEncoder().encode(input)
+
+///|
+extern "js" fn decode_filename(encoded : String) -> String =
+  #| encoded => decodeURIComponent(encoded)
 
 ///|
 fn parse_parts(
@@ -84,8 +111,19 @@ fn parse_parts(
       kind.trim().to_lower() == "form-data" else {
       return false
     }
-    let fields = parameters(disposition)
+    let fields = parameters(disposition, disposition=true)
     guard fields.get("name") is Some(name) else { return false }
+    let file = match fields.get("filename*") {
+      Some(encoded) => {
+        guard encoded.split_once("'") is Some((charset, rest)) &&
+          charset.to_lower() == "utf-8" &&
+          rest.split_once("'") is Some((_, path)) else {
+          return false
+        }
+        Some(decode_filename(path.to_owned()))
+      }
+      None => fields.get("filename")
+    }
     let start = offset + width + 4
     offset = start
     // Keep the binary payload untouched, including bytes that resemble a
@@ -95,7 +133,6 @@ fn parse_parts(
       let end = offset + delta
       offset = end + marker.length()
       if data[offset:].has_prefix(b"\r\n") || data[offset:].has_prefix(b"--") {
-        let file = fields.get("filename")
         emit(
           name,
           file is Some(_),

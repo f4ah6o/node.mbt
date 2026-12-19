@@ -4,7 +4,7 @@
 /build/
 /dist/
 /target/
-/node_modules/
+node_modules/
 __pycache__/
 pkg.generated.mbti
 *.pyc

@@ -21,4 +21,5 @@ pub fn install() -> Unit {
     server_step, count_clients,
   )
   install_block_list()
+  install_udp()
 }

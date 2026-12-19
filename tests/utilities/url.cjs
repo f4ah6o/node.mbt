@@ -2,6 +2,7 @@
 const mod = require('node:url');
 const print = (...args) => console.log(JSON.stringify(args));
 print(mod.URL === URL, mod.URLSearchParams === URLSearchParams);
+print(require('node:util').isDeepStrictEqual(new URL('https://x'), new URL('https://y')));
 for (const [input, base] of [
   ['HTTP://User:pass%20word@EXAMPLE.ORG:80/a/b/../c d?x=1#h'],
   ['https://tést.test:443/a,b/💙?foo=%&x=1#s'],
@@ -16,7 +17,8 @@ for (const [input, base] of [
   ['mailto:user@example.org'], ['blob:https://example.org/id'], ['data:text/plain,value'],
   ['ssh://User@EXAMPLE.test:22'], ['foo:/path/../child'], ['http://x?#'],
   ['not absolute'], ['http://x:90000'], ['http://bad host'], ['http://[:::]'],
-  ['http://256.0.0.1'], ['https://x', 'no-base']
+  ['http://256.0.0.1'], ['http://0xffffffff1'], ['http://g\u2060oogle.test'],
+  ['file://%C2%AD/p'], ['http://%ef%b7%90zyx.com'],  ['https://x', 'no-base']
 ]) {
   try {
     const u = new URL(input, base);

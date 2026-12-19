@@ -27,15 +27,25 @@ fn legacy_parts(input : String, host_slashes : Bool) -> FixedArray[String] {
     Some((s, suffix)) => (s.to_owned(), "?" + suffix.to_owned())
     None => (before_hash, "")
   }
-  let (scheme, body) = extract_scheme(before_query.replace_all(old="\\", new="/"))
-  if scheme == "javascript:" || (!host_slashes && scheme == "" &&
-    body.has_prefix("/") && hash == "" && !value.contains_char('@') &&
-    !value.any(c => c.is_whitespace())) {
+  let (scheme, body) = extract_scheme(
+    before_query.replace_all(old="\\", new="/"),
+  )
+  if scheme == "javascript:" ||
+    (
+      !host_slashes &&
+      scheme == "" &&
+      body.has_prefix("/") &&
+      hash == "" &&
+      !value.contains_char('@') &&
+      !value.any(c => c.is_whitespace())
+    ) {
     return [scheme, "", "", "", "", body, query, hash]
   }
-  let slash_auth = body.has_prefix("//") && body[2:].split("/").head()
-    is Some(part) && part.contains_char('@')
-  let slashes = body.has_prefix("//") && (scheme != "" || host_slashes || slash_auth)
+  let slash_auth = body.has_prefix("//") &&
+    body[2:].split("/").head() is Some(part) &&
+    part.contains_char('@')
+  let slashes = body.has_prefix("//") &&
+    (scheme != "" || host_slashes || slash_auth)
   let mut rest = if slashes { body[2:].to_owned() } else { body }
   let mut auth = ""
   let mut host = ""
@@ -50,23 +60,45 @@ fn legacy_parts(input : String, host_slashes : Bool) -> FixedArray[String] {
       }
       None => address.to_owned()
     }
-    let end_host = after_auth.find_by(c => " %;'\"<>\\^|{}\u0060".contains_char(c))
+    let end_host = after_auth
+      .find_by(c => " %;'\"<>\\^|{}\u0060".contains_char(c))
       .unwrap_or(after_auth.length())
-    host = after_auth[:end_host].to_owned().replace_all(old="\t", new="")
-      .replace_all(old="\n", new="").replace_all(old="\r", new="")
+    host = after_auth[:end_host]
+      .to_owned()
+      .replace_all(old="\t", new="")
+      .replace_all(old="\n", new="")
+      .replace_all(old="\r", new="")
     rest = after_auth[end_host:].to_owned() + rest[end:].to_owned()
     if rest.is_empty() && !host.is_empty() && is_special(scheme) {
       rest = "/"
     }
   }
   [
-    scheme, if slashes { "//" } else { "" }, if authority { "host" } else { "" },
-    auth, host, legacy_escape(rest), legacy_escape(query), legacy_escape(hash),
+    scheme,
+    if slashes {
+      "//"
+    } else {
+      ""
+    },
+    if authority {
+      "host"
+    } else {
+      ""
+    },
+    auth,
+    host,
+    legacy_escape(rest),
+    legacy_escape(query),
+    legacy_escape(hash),
   ]
 }
 
 ///|
-fn legacy_join_path(parent : String, relative : String, rooted : Bool) -> String {
+fn legacy_join_path(
+  parent : String,
+  relative : String,
+  rooted : Bool,
+) -> String {
   let path = if relative.has_prefix("/") {
     relative
   } else {

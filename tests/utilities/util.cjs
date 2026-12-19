@@ -15,6 +15,8 @@ for (const args of [
   ['no formatting', 'plain', { x: 1 }], ['%cfoo %x %s', 'color', 5, null],
   ['%%'], ['%i %% %s %%', 2], ['x', -0], ['%s', -0], ['', 42], [obj]
 ]) print(util.format(...args));
+print(util.formatWithOptions({ numericSeparator: true }, '%d %s %f %i', 12345n, 1234567, 1234.56789, '98765'));
+print(util.format('%s', { [Symbol.toPrimitive]: hint => 'hint:' + hint }));
 print(util.inspect({ c: 3, a: 2, b: 1 }, { sorted: true }));
 print(util.inspect({ [util.inspect.custom]: () => 'custom' }));
 print(util.inspect(new Map([[1, new Set([2, 3])]])));

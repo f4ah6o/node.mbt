@@ -32,8 +32,11 @@ fn is_special(scheme : String) -> Bool {
 ///|
 fn extract_scheme(input : String) -> (String, String) {
   guard input.split_once(":") is Some((prefix, tail)) &&
-    prefix.get_char(0) is Some(first) && first.is_ascii_alphabetic() &&
-    prefix.all(c => c.is_ascii_alphabetic() || c.is_ascii_digit() || "+-.".contains_char(c)) else {
+    prefix.get_char(0) is Some(first) &&
+    first.is_ascii_alphabetic() &&
+    prefix.all(c => {
+      c.is_ascii_alphabetic() || c.is_ascii_digit() || "+-.".contains_char(c)
+    }) else {
     return ("", input)
   }
   (prefix.to_owned().to_lower() + ":", tail.to_owned())
@@ -41,13 +44,17 @@ fn extract_scheme(input : String) -> (String, String) {
 
 ///|
 fn is_drive(part : StringView) -> Bool {
-  part.length() == 2 && part.get_char(0) is Some(first) &&
-    first.is_ascii_alphabetic() && (part[1] == ':' || part[1] == '|')
+  part.length() == 2 &&
+  part.get_char(0) is Some(first) &&
+  first.is_ascii_alphabetic() &&
+  (part[1] == ':' || part[1] == '|')
 }
 
 ///|
 fn starts_drive(path : String) -> Bool {
-  path.length() >= 2 && is_drive(path[:2]) && (path.length() == 2 || path[2] == '/')
+  path.length() >= 2 &&
+  is_drive(path[:2]) &&
+  (path.length() == 2 || path[2] == '/')
 }
 
 ///|
@@ -99,10 +106,7 @@ fn url_path(input : String, scheme : String) -> String {
 }
 
 ///|
-fn parse_host_port(
-  text : String,
-  scheme : String,
-) -> (String, String)? {
+fn parse_host_port(text : String, scheme : String) -> (String, String)? {
   let (host, port) = if text.has_prefix("[") {
     guard text.find("]") is Some(end) else { return None }
     let rest = text[end + 1:]
@@ -128,9 +132,15 @@ fn parse_host_port(
   let host = if scheme == "file:" && host == "localhost" { "" } else { host }
   let port = match port {
     Some(raw) if !raw.is_empty() => {
-      guard parse_int_part(raw, 10) is Some(n) && n <= 65535U else { return None }
+      guard parse_int_part(raw, 10) is Some(n) && n <= 65535U else {
+        return None
+      }
       let digits = n.to_string()
-      if digits == scheme_port(scheme) { "" } else { digits }
+      if digits == scheme_port(scheme) {
+        ""
+      } else {
+        digits
+      }
     }
     _ => ""
   }
@@ -149,8 +159,16 @@ fn web_authority(
   let path = text[slash:].to_owned()
   if scheme == "file:" && is_drive(authority[:]) {
     return Some({
-      scheme, authority: true, opaque_path: false, username: "", password: "",
-      hostname: "", port: "", pathname: url_path(text, scheme), query, fragment,
+      scheme,
+      authority: true,
+      opaque_path: false,
+      username: "",
+      password: "",
+      hostname: "",
+      port: "",
+      pathname: url_path(text, scheme),
+      query,
+      fragment,
     })
   }
   let (username, password, address) = match authority.rev_split_once("@") {
@@ -162,14 +180,28 @@ fn web_authority(
         Some((name, pass)) => (name.to_owned(), pass.to_owned())
         None => (user.to_owned(), "")
       }
-      (percent_encode(name, "user"), percent_encode(pass, "user"), address.to_owned())
+      (
+        percent_encode(name, "user"),
+        percent_encode(pass, "user"),
+        address.to_owned(),
+      )
     }
     None => ("", "", authority)
   }
-  guard parse_host_port(address, scheme) is Some((hostname, port)) else { return None }
+  guard parse_host_port(address, scheme) is Some((hostname, port)) else {
+    return None
+  }
   Some({
-    scheme, authority: true, opaque_path: false, username, password, hostname, port,
-    pathname: url_path(path, scheme), query, fragment,
+    scheme,
+    authority: true,
+    opaque_path: false,
+    username,
+    password,
+    hostname,
+    port,
+    pathname: url_path(path, scheme),
+    query,
+    fragment,
   })
 }
 
@@ -180,18 +212,21 @@ fn relative_url(
   query : String,
   fragment : String,
 ) -> WebUrl? {
-  if base_url.opaque_path && !(path.is_empty() && query.is_empty() && !fragment.is_empty()) {
+  if base_url.opaque_path &&
+    !(path.is_empty() && query.is_empty() && !fragment.is_empty()) {
     return None
   }
   if path.is_empty() {
     let query = if query == "" { base_url.query } else { query }
-    return Some({ ..base_url, query, fragment })
+    return Some({ ..base_url, query, fragment, })
   }
   let file = base_url.scheme == "file:"
   let previous = base_url.pathname
   let merged = if path.has_prefix("/") {
     // Relative slash paths on a file URL inherit its drive.
-    if file && !starts_drive(path[1:].to_owned()) && previous.length() >= 3 &&
+    if file &&
+      !starts_drive(path[1:].to_owned()) &&
+      previous.length() >= 3 &&
       is_drive(previous[1:3]) {
       previous[:3].to_owned() + path
     } else {
@@ -206,7 +241,12 @@ fn relative_url(
     }
     prefix + "/" + path
   }
-  Some({ ..base_url, pathname: url_path(merged, base_url.scheme), query, fragment })
+  Some({
+    ..base_url,
+    pathname: url_path(merged, base_url.scheme),
+    query,
+    fragment,
+  })
 }
 
 ///|
@@ -219,10 +259,14 @@ fn parse_web_url(input : String, parent : WebUrl?) -> WebUrl? {
   while end > start && input[end - 1].to_int() <= 32 {
     end -= 1
   }
-  let text = input[start:end].to_owned().replace_all(old="\t", new="")
-    .replace_all(old="\n", new="").replace_all(old="\r", new="")
+  let text = input[start:end]
+    .to_owned()
+    .replace_all(old="\t", new="")
+    .replace_all(old="\n", new="")
+    .replace_all(old="\r", new="")
   let (text, fragment) = match text.split_once("#") {
-    Some((path, tail)) => (path.to_owned(), "#" + percent_encode(tail.to_owned(), "fragment"))
+    Some((path, tail)) =>
+      (path.to_owned(), "#" + percent_encode(tail.to_owned(), "fragment"))
     None => (text, "")
   }
   let (text, search) = match text.split_once("?") {
@@ -238,7 +282,8 @@ fn parse_web_url(input : String, parent : WebUrl?) -> WebUrl? {
   }
   let special = is_special(scheme)
   let query = match search {
-    Some(value) => "?" + percent_encode(value, if special { "special" } else { "query" })
+    Some(value) =>
+      "?" + percent_encode(value, if special { "special" } else { "query" })
     None => ""
   }
   let path = path_slashes(path, scheme)
@@ -255,7 +300,12 @@ fn parse_web_url(input : String, parent : WebUrl?) -> WebUrl? {
     return relative_url(base_url, path, query, fragment)
   }
   if special && scheme != "file:" {
-    return web_authority(scheme, path.trim_start(chars="/").to_owned(), query, fragment)
+    return web_authority(
+      scheme,
+      path.trim_start(chars="/").to_owned(),
+      query,
+      fragment,
+    )
   }
   let opaque_path = !special && !path.has_prefix("/")
   let pathname = if opaque_path {
@@ -269,8 +319,16 @@ fn parse_web_url(input : String, parent : WebUrl?) -> WebUrl? {
     url_path(path, scheme)
   }
   Some({
-    scheme, authority: scheme == "file:", opaque_path, username: "", password: "",
-    hostname: "", port: "", pathname, query, fragment,
+    scheme,
+    authority: scheme == "file:",
+    opaque_path,
+    username: "",
+    password: "",
+    hostname: "",
+    port: "",
+    pathname,
+    query,
+    fragment,
   })
 }
 
@@ -288,8 +346,24 @@ fn parse_url_fields(
   }
   guard parse_web_url(input, base_url) is Some(u) else { return [] }
   [
-    u.scheme, u.username, u.password, u.hostname, u.port, u.pathname, u.query,
-    u.fragment, if u.authority { "//" } else { "" }, if u.opaque_path { "opaque" } else { "" },
+    u.scheme,
+    u.username,
+    u.password,
+    u.hostname,
+    u.port,
+    u.pathname,
+    u.query,
+    u.fragment,
+    if u.authority {
+      "//"
+    } else {
+      ""
+    },
+    if u.opaque_path {
+      "opaque"
+    } else {
+      ""
+    },
   ]
 }
 
@@ -317,5 +391,7 @@ extern "js" fn bind_urls(
 
 ///|
 fn install_urls() -> Unit {
-  bind_urls(parse_url_fields, host_fields, url_path, url_domain, scheme_port, is_special)
+  bind_urls(
+    parse_url_fields, host_fields, url_path, url_domain, scheme_port, is_special,
+  )
 }

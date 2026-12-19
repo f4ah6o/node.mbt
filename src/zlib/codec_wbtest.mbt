@@ -1,0 +1,35 @@
+///|
+test "header formats and raw deflate window promotion" {
+  assert_eq(window_bits(codec("DeflateRaw"), 8), -9)
+  assert_eq(window_bits(codec("InflateRaw"), 8), -8)
+  assert_eq(window_bits(codec("Gzip"), 15), 31)
+  assert_eq(window_bits(codec("Unzip"), 15), 47)
+  assert_eq(valid_window(codec("Gzip"), 8), false)
+  assert_eq(valid_window(codec("Inflate"), 0), true)
+  assert_eq(valid_window(codec("InflateRaw"), 0), false)
+}
+
+///|
+test "limit is cumulative across chunks" {
+  let p = Pump::new(1, 4, 15, false)
+  assert_eq(p.advance(8, 1, false, true, false), "again")
+  assert_eq(p.advance(8, 0, true, false, false), "limit")
+}
+
+///|
+test "truncated and concatenated inputs" {
+  let p = Pump::new(4, 4, 200, false)
+  assert_eq(p.advance(3, 4, true, false, true), "again")
+  assert_eq(p.advance(3, 0, false, false, false), "incomplete")
+  let partial = Pump::new(6, 2, 200, false)
+  assert_eq(partial.advance(7, 0, false, false, false), "done")
+  let strict = Pump::new(4, 4, 200, true)
+  assert_eq(strict.advance(4, 1, true, false, true), "junk")
+}
+
+///|
+test "Castagnoli supports incremental input" {
+  let c = crc32c(b"12345", 0U)
+  assert_eq(crc32c(b"6789", c), 0xe3069283U)
+  assert_eq(crc32c(b"123456789", 0U), 0xe3069283U)
+}

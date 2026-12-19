@@ -8,14 +8,14 @@ import subprocess
 
 from run import HERE, ROOT, digest, run
 
-def main():
+def main(here=HERE):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=Path, required=True, help='Unpacked Node.js v26.15.0 source tree')
     parser.add_argument('--node', default=os.environ.get('NODE_ORACLE', 'node'))
     parser.add_argument('--runtime', type=Path, default=ROOT/'dist/node-mbt')
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
-    pin = json.loads((HERE/'upstream.json').read_text())
+    pin = json.loads((here/'upstream.json').read_text())
     tests = (args.source/'test').resolve(strict=True)
     oracle = Path(shutil.which(args.node) or args.node).resolve(strict=True)
     runtime = args.runtime.resolve(strict=True)

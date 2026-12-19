@@ -22,4 +22,16 @@ void nm_free_modules(JSContext *ctx, ModuleStore *store);
 JSValue nm_call(JSContext *ctx, const char *name, int argc, JSValueConst *argv);
 void nm_mark_handled(JSContext *ctx, JSValueConst promise);
 void *nm_open_raw(const char *args, size_t length);
+int nm_install_tls(JSContext *ctx, JSValueConst host);
+int nm_install_worker(JSContext *ctx, JSValueConst host);
+void nm_shutdown_worker(JSContext *ctx);
+int nm_worker_error(JSContext *ctx, JSValueConst error);
+int nm_worker_cancelled(void);
+int nm_install_platform(JSContext *ctx, JSValueConst host);
+int nm_install_async_hooks(JSContext *ctx, JSValueConst host);
+int nm_install_dgram(JSContext *ctx, JSValueConst host);
+int nm_install_http2(JSContext *ctx, JSValueConst host);
+int nm_install_zlib(JSContext *ctx, JSValueConst host);
+void nm_shutdown_zlib(JSContext *ctx);
+void nm_shutdown_dgram(JSContext *ctx);
 #endif

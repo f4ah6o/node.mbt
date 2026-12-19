@@ -1,6 +1,6 @@
 ///|
 /// Host canonicalization is shared by URL, legacy url.parse, and file URLs.
-fn parse_int_part(part : StringView, radix : Int) -> UInt? {
+fn parse_int_part(part : StringView, radix : Int32) -> UInt32? {
   let mut n = 0U
   let base = radix.reinterpret_as_uint()
   for c in part {
@@ -14,7 +14,7 @@ fn parse_int_part(part : StringView, radix : Int) -> UInt? {
 }
 
 ///|
-fn ipv4_number(part : StringView) -> UInt? {
+fn ipv4_number(part : StringView) -> UInt32? {
   if part.is_empty() {
     return None
   }
@@ -47,7 +47,7 @@ fn maybe_ipv4(host : String) -> String? {
   for i, part in parts {
     guard ipv4_number(part) is Some(value) else { return None }
     if i == parts.length() - 1 {
-      if i > 0 && value >= (1U << (32 - 8 * i)) {
+      if i > 0 && value >= 1U << (32 - 8 * i) {
         return None
       }
       address += value
@@ -66,8 +66,8 @@ fn maybe_ipv4(host : String) -> String? {
 }
 
 ///|
-fn ipv6_parts(input : StringView, tail : Bool) -> Array[Int]? {
-  let words : Array[Int] = []
+fn ipv6_parts(input : StringView, tail : Bool) -> Array[Int32]? {
+  let words : Array[Int32] = []
   if input.is_empty() {
     return Some(words)
   }
@@ -139,7 +139,9 @@ fn ipv6(input : StringView) -> String? {
   }
   let parts = words.map(word => word.to_string(radix=16))
   if width > 1 {
-    Some("[" + parts[:best].join(":") + "::" + parts[best + width:].join(":") + "]")
+    Some(
+      "[" + parts[:best].join(":") + "::" + parts[best + width:].join(":") + "]",
+    )
   } else {
     Some("[" + parts.join(":") + "]")
   }
@@ -173,9 +175,15 @@ fn canonical_host(host : String, special : Bool) -> String? {
   if !special {
     return Some(percent_encode(value, "opaque"))
   }
-  if value.any(c => c.is_ascii_control() || c == '%' || c == '\ufffd' ||
-    c == '\u200c' || c == '\u200d' || (c.to_int() >= 0xfdd0 && c.to_int() <= 0xfdef) ||
-    (c.to_int() & 0xffff) >= 0xfffe) {
+  if value.any(c => {
+      c.is_ascii_control() ||
+      c == '%' ||
+      c == '\ufffd' ||
+      c == '\u200c' ||
+      c == '\u200d' ||
+      (c.to_int() >= 0xfdd0 && c.to_int() <= 0xfdef) ||
+      (c.to_int() & 0xffff) >= 0xfffe
+    }) {
     return None
   }
   maybe_ipv4(map_domain(value, false))
@@ -183,8 +191,12 @@ fn canonical_host(host : String, special : Bool) -> String? {
 
 ///|
 fn url_domain(input : String, unicode : Bool) -> String {
-  let end = input.find_by(c => "/\\?#".contains_char(c)).unwrap_or(input.length())
-  guard canonical_host(input[:end].to_owned(), true) is Some(host) else { return "" }
+  let end = input
+    .find_by(c => "/\\?#".contains_char(c))
+    .unwrap_or(input.length())
+  guard canonical_host(input[:end].to_owned(), true) is Some(host) else {
+    return ""
+  }
   if !unicode {
     return host
   }
@@ -192,7 +204,9 @@ fn url_domain(input : String, unicode : Bool) -> String {
   for part in host.split(".") {
     if part.has_prefix("xn--") {
       let decoded = puny_decode(part[4:].to_owned())
-      if !decoded.is_empty() && !decoded.any(c => c.is_control()) && decoded.any(c => !c.is_ascii()) {
+      if !decoded.is_empty() &&
+        !decoded.any(c => c.is_control()) &&
+        decoded.any(c => !c.is_ascii()) {
         parts.push(decoded)
         continue
       }

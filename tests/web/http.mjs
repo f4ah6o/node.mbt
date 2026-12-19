@@ -19,6 +19,12 @@ try {
   const url = 'http://127.0.0.1:' + server.address().port;
   for (const [path, init] of [
     ['/echo', { method: 'POST', body: 'sample' }],
+    ['/stream', { method: 'POST', duplex: 'half', body: new ReadableStream({
+      start(controller) {
+        for (const chunk of ['one', 'two', '三']) controller.enqueue(new TextEncoder().encode(chunk));
+        controller.close();
+      },
+    }) }],
     ['/redirect', { method: 'POST', body: 'discarded' }],
     ['/redirect', { redirect: 'manual' }],
   ]) {

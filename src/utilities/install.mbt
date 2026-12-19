@@ -1,24 +1,29 @@
 ///|
 extern "js" fn bind(
-  format : (String, Int, (Int, String) -> String) -> String,
+  format : (String, Int32, (Int32, String) -> String) -> String,
   quote : (String) -> String,
+  style : (String, FixedArray[String], FixedArray[String]) -> String,
+  hex_color : (String) -> String,
   compare : (JSValue, JSValue, Bool, Bool, Bool) -> Bool,
   scan_args : (
     FixedArray[String],
     (String) -> String,
     (String) -> String,
     Bool,
-    (String, Int, String, String, String, Int, Bool) -> Unit
+    (String, Int32, String, String, String, Int32, Bool) -> Unit,
   ) -> Unit,
 ) -> Unit =
-  #| (format, quote, compare, scanArgs) => {
-  #|   globalThis.__nodeMbt.utilsCore = { format, quote, compare, scanArgs };
+  #| (format, quote, style, hexColor, compare, scanArgs) => {
+  #|   globalThis.__nodeMbt.utilsCore = { format, quote, style, hexColor, compare, scanArgs };
   #| }
 
 ///|
 pub fn install() -> Unit {
-  bind(format_args, inspect_string, deep_equal, scan_args)
+  bind(
+    format_args, inspect_string, style_text, hex_color, deep_equal, scan_args,
+  )
   install_codec()
   install_urls()
   bind_legacy(legacy_parts, legacy_join_path)
+  bind_metadata(parse_env, parse_mime_params, invalid_mime_char, mime_value)
 }

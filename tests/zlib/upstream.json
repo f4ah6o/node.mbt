@@ -1,0 +1,22 @@
+{
+  "url": "https://nodejs.org/dist/v26.15.0/node-v26.15.0.tar.xz",
+  "sha256": "b41e7fba2d7ecb25d3a6155bb6a4308023ac1df783e05ae078d3e24340235f4b",
+  "commit": "d818f1a89471e73fe9d139b743784b7a9d24224c",
+  "files": {
+    "common/index.js": "86ed9ed1eb8bf4f40c49c59f0b7afd79545c7b931ae3793631a6fe9f0c071196",
+    "common/tmpdir.js": "b59ceadb44175081bc39f264a2190e07240136483e126337aed5782a4e044ef8",
+    "parallel/test-zlib-crc32.js": "4843610cef33bf352e2e9c8fc9b6368bafd6178d7891214000fa0035c451ee0a",
+    "parallel/test-zlib-crc32c.js": "83cab08c02f4e267b07a087f66a6b4373857f91706bf6f66d4ef2accc9254251",
+    "parallel/test-zlib-create-raw.js": "854b01d874275f14aeb079fdcda96e128f418d89701421d28e5cfab3070e96b8",
+    "parallel/test-zlib-dictionary.js": "a2a78fbf308b490778b1732e7b40b158183a2ba21454f4cbb5587bc67eb3a102",
+    "parallel/test-zlib-dictionary-fail.js": "4d00ffedff48c1f38a53184499a49cb211f7fdbcc5367777ba1bd6a0af740377",
+    "parallel/test-zlib-empty-buffer.js": "d76d22af54cbdc112e1d99eea3d47e362967de7372662c74d84512407d6ab7dd",
+    "parallel/test-zlib-flush-flags.js": "be0b2f83a1fa0c5cc8710f08651e39dc3fe508f43f47f51ad6950206eee5fa17",
+    "parallel/test-zlib-from-string.js": "710df25a808bf39929b964730aee798cc453b4f0c1d618bd0b547e1b675b2a08",
+    "parallel/test-zlib-brotli-from-string.js": "289678f374d6ccc2ad136016e16b94fb4b95820f3d67fff01e67da203cae6f54",
+    "parallel/test-zlib-zstd-from-string.js": "accd98f8dec351752c6a5c9b89b6f53d7772e5663e7677954bd1b447d30f3948",
+    "parallel/test-zlib-brotli-dictionary.js": "4ed378c2cf2f416665e129f5024b03415b0d1244b9352a49ddf7833d78973dc4",
+    "parallel/test-zlib-zstd-dictionary.js": "ca7424613e812af07eb25585556ec60b12616d744b549f33c0b0f50102ffa68c",
+    "parallel/test-zlib-zstd-pledged-src-size.js": "581551c9e5f24b9da7754fd1655a6ea6df1014b64f3208b8e28d83d2399d2dba"
+  }
+}

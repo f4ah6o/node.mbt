@@ -1,0 +1,173 @@
+///|
+/// Node's modes are distinct from the compression format's native API. Keep
+/// framing and end-of-input policy independent from the host library calls.
+fn codec(name : String) -> Int32 {
+  match name {
+    "Deflate" => 1
+    "Inflate" => 2
+    "Gzip" => 3
+    "Gunzip" => 4
+    "DeflateRaw" => 5
+    "InflateRaw" => 6
+    "Unzip" => 7
+    "BrotliDecompress" => 8
+    "BrotliCompress" => 9
+    "ZstdCompress" => 10
+    "ZstdDecompress" => 11
+    _ => 0
+  }
+}
+
+///|
+fn window_bits(mode : Int32, bits : Int32) -> Int32 {
+  match mode {
+    3 | 4 => bits + 16
+    5 => -bits.max(9)
+    6 => -bits
+    7 => bits + 32
+    _ => bits
+  }
+}
+
+///|
+fn finish_flag(mode : Int32) -> Int32 {
+  if mode < 8 {
+    4
+  } else {
+    2
+  }
+}
+
+///|
+fn maximum_flush(mode : Int32) -> Int32 {
+  match mode {
+    8 | 9 => 3
+    10 | 11 => 2
+    _ => 5
+  }
+}
+
+///|
+fn full_flush(mode : Int32) -> Int32 {
+  if mode < 8 {
+    3
+  } else {
+    1
+  }
+}
+
+///|
+/// Decoders that parse their own header accept windowBits=0.
+fn valid_window(mode : Int32, bits : Int32) -> Bool {
+  if bits == 0 {
+    return mode == 2 || mode == 4 || mode == 7
+  }
+  bits >= (if mode == 3 { 9 } else { 8 }) && bits <= 15
+}
+
+///|
+priv struct Pump {
+  mode : Int32
+  flush : Int32
+  limit : Double
+  reject_trailing : Bool
+  mut written : Double
+}
+
+///|
+fn Pump::new(
+  mode : Int32,
+  flush : Int32,
+  limit : Double,
+  reject : Bool,
+) -> Pump {
+  { mode, flush, limit, reject_trailing: reject, written: 0.0, }
+}
+
+///|
+/// A single input may produce many output chunks. Stop only when the codec
+/// consumes the chunk, finishes, or reports an error. Concatenated gzip and
+/// zstd frames remain readable; the same is not true of a raw deflate tail.
+fn Pump::advance(
+  self : Pump,
+  produced : Int32,
+  remaining : Int32,
+  ended : Bool,
+  more : Bool,
+  chain : Bool,
+) -> String {
+  self.written += produced.to_double()
+  if self.written > self.limit {
+    return "limit"
+  }
+  if ended {
+    if remaining > 0 {
+      if self.reject_trailing && self.mode != 11 {
+        return "junk"
+      }
+      return if chain { "again" } else { "trailing" }
+    }
+    return "done"
+  }
+  if more {
+    return "again"
+  }
+  if self.flush == finish_flag(self.mode) {
+    return "incomplete"
+  }
+  "done"
+}
+
+///|
+/// CRC-32C (Castagnoli) is a non-cryptographic data checksum. zlib's crc32()
+/// implements the IEEE polynomial instead, so the two APIs are not aliases.
+let castagnoli : FixedArray[UInt32] = FixedArray::makei(256, fn(i) {
+  let mut word = i.reinterpret_as_uint()
+  for _ in 0..<8 {
+    word = if (word & 1U) == 0U { word >> 1 } else { (word >> 1) ^ 0x82f63b78U }
+  }
+  word
+})
+
+///|
+fn crc32c(bytes : Bytes, initial : UInt32) -> UInt32 {
+  let mut crc = initial ^ 0xffffffffU
+  for byte in bytes {
+    let index = ((crc ^ byte.to_uint()) & 0xffU).reinterpret_as_int()
+    crc = (crc >> 8) ^ castagnoli[index]
+  }
+  crc ^ 0xffffffffU
+}
+
+///|
+extern "js" fn bind(
+  codec : (String) -> Int32,
+  window : (Int32, Int32) -> Int32,
+  valid_window : (Int32, Int32) -> Bool,
+  finish : (Int32) -> Int32,
+  full : (Int32) -> Int32,
+  max_flush : (Int32) -> Int32,
+  pump : (Int32, Int32, Double, Bool) -> Pump,
+  advance : (Pump, Int32, Int32, Bool, Bool, Bool) -> String,
+  castagnoli : (Bytes, UInt32) -> UInt32,
+) -> Unit =
+  #| (codec, window, validWindow, finish, full, maxFlush, pump, advance, crc32c) => {
+  #|   globalThis.__nodeMbt.zlibCore = {
+  #|     codec, window, validWindow, finish, full, maxFlush, pump, advance, crc32c
+  #|   };
+  #| }
+
+///|
+pub fn install() -> Unit {
+  bind(
+    codec,
+    window_bits,
+    valid_window,
+    finish_flag,
+    full_flush,
+    maximum_flush,
+    Pump::new,
+    Pump::advance,
+    crc32c,
+  )
+}

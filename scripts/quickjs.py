@@ -1,6 +1,7 @@
 """Prepare the pinned engine in build/. Never edit the downloaded archive."""
 from pathlib import Path
 import sys
+from quickjs_async import adapt_async
 
 source = Path(sys.argv[1]).read_text()
 
@@ -58,4 +59,4 @@ int nm_qjs_async_graph(JSModuleDef *m) {
     return nm_visit_async(m, ++before);
 }
 """
-Path(sys.argv[2]).write_text(source)
+Path(sys.argv[2]).write_text(adapt_async(source))

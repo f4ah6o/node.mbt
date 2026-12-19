@@ -32,6 +32,39 @@ function created() {
 }
 
 const cases = {
+  async drain() {
+    for (const [asyncWrite, highWaterMark] of [[false, 65536], [true, 65536], [true, 131072]]) {
+      const sent = [];
+      const socket = new Duplex({
+        highWaterMark,
+        read() {},
+        write(data, enc, cb) {
+          sent.push(Buffer.from(data));
+          if (asyncWrite) setImmediate(cb); else cb();
+        },
+      });
+      socket.setTimeout = socket.setKeepAlive = socket.setNoDelay = () => socket;
+      await new Promise((resolve, reject) => {
+        const req = http.request({ createConnection: () => socket, method: 'POST' });
+        req.on('socket', () => record('socket', req.writableNeedDrain));
+        req.on('drain', () => {
+          record('drain', req.writableNeedDrain);
+          req.end('tail');
+        });
+        req.on('error', reject);
+        req.on('finish', () => {
+          record('bytes', Buffer.concat(sent).length);
+          socket.push(Buffer.from('HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'));
+        });
+        req.on('response', res => {
+          res.once('end', () => socket.destroy());
+          res.resume();
+        });
+        req.on('close', resolve);
+        record('write', req.write(Buffer.alloc(32768, 1)), req.write(Buffer.alloc(32768, 2)));
+      });
+    }
+  },
   metadata() {
     const agent = new http.Agent();
     for (const options of [{}, { port: 8000, family: 4 }, { family: 'other' }, { socketPath: '/example' }]) {

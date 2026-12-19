@@ -101,7 +101,15 @@ fn Engine::run(self : Engine) -> Int {
 }
 
 ///|
+/// Worker threads own their JS contexts. This function pointer has no closed
+/// over state; only borrowed engine handles cross this boundary.
+extern "C" fn register_worker_runner(
+  run : FuncRef[(Engine) -> Int],
+) -> Unit = "nm_register_worker_runner"
+
+///|
 fn main {
+  register_worker_runner(engine => engine.run())
   let args = @json.to_json(@env.args()).stringify()
   let engine = open_engine(@utf8.encode(args))
   let status = engine.run()
