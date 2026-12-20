@@ -1,0 +1,121 @@
+name: Verify Node.mbt DSH Host Runtime
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: verify-dsh-host-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-dsh-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout node.mbt
+        uses: actions/checkout@v4
+
+      - name: Install Ubuntu 24.04 build and verification dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential binutils python3 curl ca-certificates xz-utils \
+            libuv1-dev libssl-dev libnghttp2-dev libbrotli-dev libzstd-dev libicu-dev \
+            openssl strace
+
+      - name: Install MoonBit CLI
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          echo "MOON_HOME=$HOME/.moon" >> "$GITHUB_ENV"
+
+      - name: Verify MoonBit toolchain
+        run: |
+          moon version --all
+
+      - name: Install pinned Node.js v26.15.0 (oracle)
+        run: |
+          mkdir -p "$RUNNER_TEMP/node26"
+          curl -fsSL "https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-x64.tar.xz" -o "$RUNNER_TEMP/node26.tar.xz"
+          tar -xJf "$RUNNER_TEMP/node26.tar.xz" -C "$RUNNER_TEMP/node26" --strip-components=1
+          NODE26="$RUNNER_TEMP/node26/bin/node"
+          test "$("$NODE26" --version)" = "v26.15.0"
+          echo "NODE26=$NODE26" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/node26/bin" >> "$GITHUB_PATH"
+
+      - name: Cache .deps archives
+        uses: actions/cache@v4
+        with:
+          path: .deps
+          key: node-mbt-deps-v1-${{ hashFiles('scripts/dependencies.py') }}
+
+      - name: Build dist/node-mbt and browser bundle
+        run: |
+          make -j"$(nproc)" all browser
+          mkdir -p verify-out
+          sha256sum dist/node-mbt | tee verify-out/node-mbt.sha256
+          stat -c%s dist/node-mbt | tee verify-out/node-mbt.bytes
+          readelf -d dist/node-mbt | tee verify-out/node-mbt.readelf.txt
+          ldd dist/node-mbt | tee verify-out/node-mbt.ldd.txt
+
+      - name: Minimal environment smoke test
+        run: |
+          OUT="$(env -i PATH=/nonexistent LANG=C.UTF-8 TZ=UTC dist/node-mbt -p '2 ** 10')"
+          echo "minimal_env_output=$OUT" | tee verify-out/minimal-env.txt
+          test "$OUT" = "1024"
+
+      - name: Run MoonBit JS unit tests and core smoke suite
+        run: |
+          make test-js | tee verify-out/test-js.log
+          make test-core | tee verify-out/test-core.log
+
+      - name: Run DSH compat loader checks (Stages 2/3/4/6)
+        run: |
+          python3 tests/loader/dsh_compat.py --exe dist/node-mbt --node "$NODE26" | tee verify-out/dsh-compat.log
+
+      - name: Fetch and build pinned DeepSeek Harness upstream
+        run: |
+          mkdir -p "$RUNNER_TEMP/dsh-work" "$RUNNER_TEMP/dsh-archives"
+          python3 tests/integration/fetch.py --dir "$RUNNER_TEMP/dsh-archives"
+          python3 tests/integration/dsh.py \
+            --work "$RUNNER_TEMP/dsh-work" \
+            --archives "$RUNNER_TEMP/dsh-archives" \
+            --output "$PWD/verify-out/dsh" \
+            --node "$NODE26" \
+            --build \
+            --standalone "$PWD/dist/node-mbt" \
+            --standalone-arg=--node-mbt-compat=dsh \
+            --lifecycle
+
+      - name: Run DSH Desktop Host loopback checks (default and --node-mbt-compat=dsh)
+        run: |
+          python3 tests/integration/loopback.py \
+            --work "$RUNNER_TEMP/dsh-work" \
+            --out "$PWD/verify-out/loopback-default" \
+            --node "$NODE26" \
+            --standalone-only "$PWD/dist/node-mbt" \
+            --dsh-ready
+          python3 tests/integration/loopback.py \
+            --work "$RUNNER_TEMP/dsh-work" \
+            --out "$PWD/verify-out/loopback-compat" \
+            --node "$NODE26" \
+            --standalone-only "$PWD/dist/node-mbt" \
+            --standalone-arg=--node-mbt-compat=dsh \
+            --dsh-ready
+
+      - name: Run full Desktop Host profile round-trip (oracle vs node-mbt --node-mbt-compat=dsh)
+        run: |
+          "$NODE26" tests/integration/dsh_host_roundtrip.mjs "$NODE26" "$RUNNER_TEMP/dsh-work/dsh" | tee verify-out/host-roundtrip-oracle.json
+          "$NODE26" tests/integration/dsh_host_roundtrip.mjs "$PWD/dist/node-mbt" "$RUNNER_TEMP/dsh-work/dsh" --node-mbt-compat=dsh | tee verify-out/host-roundtrip-node-mbt.json
+
+      - name: Upload dist/node-mbt and verification reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: node-mbt-dsh-host-verification
+          path: |
+            dist/node-mbt
+            verify-out/
+          retention-days: 14
