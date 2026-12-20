@@ -21,11 +21,6 @@ def adapt(before, after):
 adapt('        suff = "() {\\n    [native code]\\n}";',
       '        suff = "() { [native code] }";')
 
-# Avoid SIGABRT during process shutdown if a native handle or module holds a
-# reference across an immediate process.exit() teardown.
-adapt('    assert(list_empty(&rt->gc_obj_list));\n    assert(list_empty(&rt->weakref_list));',
-      '    (void)list_empty(&rt->gc_obj_list);\n    (void)list_empty(&rt->weakref_list);')
-
 # Keep the syntax diagnostic attached to the real parser failure, including
 # the original line and column when a worker compiles its input as a module.
 adapt('"missing initializer for const variable"', '"Missing initializer in const declaration"')

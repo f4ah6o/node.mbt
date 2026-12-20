@@ -1,8 +1,8 @@
 // Start the unmodified DSH Desktop Host with the full Desktop profile,
 // official desktop-auth IPC handshake, dsh-desktop-session cookie auth probes,
 // real workspace + session + unique-prompt conversation against a local loopback
-// mock SSE provider, persistence verification, clean shutdown, and restart with
-// the same DSH_HOME verifying session reload with 0 replays.
+// mock SSE provider, Zstd persistence verification, clean shutdown, and restart
+// with the same DSH_HOME verifying session reload with 0 replays.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -18,10 +18,12 @@ import {
 import { createServer, request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { zstdDecompressSync } from 'node:zlib';
 import {
   DESKTOP_AUTH_COOKIE,
   classifyMockRequest,
   redactSecrets,
+  summarizeChildOutput,
   validateDesktopHostEvent,
   validateRoundtripSummary,
 } from './dsh_host_roundtrip_lib.mjs';
@@ -236,10 +238,15 @@ async function runAuthProbes(baseUrl, secret) {
   };
 }
 
-function inspectPersistedFiles(dshHome) {
+function inspectPersistedFiles(dshHome, { promptNonce, partialToken, finalToken }) {
   let dshHomeFiles = 0;
   let sessionFilesCount = 0;
   let zstdFilesCount = 0;
+  let zstdDecompressedCount = 0;
+  let zstdContainsPrompt = false;
+  let zstdContainsPartial = false;
+  let zstdContainsFinal = false;
+
   const walk = cur => {
     for (const ent of readdirSync(cur, { withFileTypes: true })) {
       const full = join(cur, ent.name);
@@ -258,6 +265,17 @@ function inspectPersistedFiles(dshHome) {
             buf[3] === 0xfd;
           if (ent.name.endsWith('.zst') || hasZstdMagic) {
             zstdFilesCount += 1;
+            if (hasZstdMagic) {
+              try {
+                const decoded = zstdDecompressSync(buf).toString('utf8');
+                zstdDecompressedCount += 1;
+                if (decoded.includes(promptNonce)) zstdContainsPrompt = true;
+                if (decoded.includes(partialToken)) zstdContainsPartial = true;
+                if (decoded.includes(finalToken)) zstdContainsFinal = true;
+              } catch {
+                // leave zstdDecompressedCount unincremented on corrupt frame
+              }
+            }
           }
         } catch {
           // ignore unreadable files
@@ -270,12 +288,19 @@ function inspectPersistedFiles(dshHome) {
   } catch {
     // ignore missing dir
   }
-  return { dshHomeFiles, sessionFilesCount, zstdFilesCount };
+  return {
+    dshHomeFiles,
+    sessionFilesCount,
+    zstdFilesCount,
+    zstdDecompressedCount,
+    zstdContainsPrompt,
+    zstdContainsPartial,
+    zstdContainsFinal,
+  };
 }
 
 function extractEventTexts(eventsPage) {
-  const serialized = JSON.stringify(eventsPage ?? {});
-  return serialized;
+  return JSON.stringify(eventsPage ?? {});
 }
 
 async function sendIpc(child, message) {
@@ -336,7 +361,7 @@ async function runHostSession({
     if (validated.ok && validated.type === 'starting' && !authDelivered) {
       authDelivered = true;
       sendIpc(child, { type: 'desktop-auth', secret }).catch(err => {
-        workError = `desktop-auth send failed: ${String(err?.message || err)}`;
+        workError = redactSecrets(`desktop-auth send failed: ${String(err?.message || err)}`, [secret]);
       });
     }
     if (validated.ok && validated.type === 'ready' && !workStarted) {
@@ -364,7 +389,8 @@ async function runHostSession({
   });
 
   const [code, signal] = await once(child, 'close');
-  const clean = parts => redactSecrets(Buffer.concat(parts).toString('utf8'), [secret]);
+  const stdoutText = Buffer.concat(stdout).toString('utf8');
+  const stderrText = Buffer.concat(stderr).toString('utf8');
   return {
     secret,
     result: {
@@ -377,8 +403,7 @@ async function runHostSession({
       signal,
       workError,
       ...(workResult || {}),
-      stdout: clean(stdout).slice(-4096),
-      stderr: clean(stderr).slice(-4096),
+      diagnostics: summarizeChildOutput(stdoutText, stderrText),
     },
   };
 }
@@ -470,7 +495,11 @@ try {
     },
   });
   secrets.push(run1Out.secret);
-  const persistence = inspectPersistedFiles(join(root, 'dsh-home'));
+  const persistence = inspectPersistedFiles(join(root, 'dsh-home'), {
+    promptNonce,
+    partialToken,
+    finalToken,
+  });
   run1Out.result.persistence = persistence;
 
   const mockConvBeforeRestart = mock.conversationCount();

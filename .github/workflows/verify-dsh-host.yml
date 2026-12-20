@@ -11,6 +11,7 @@ concurrency:
 
 jobs:
   verify-dsh-host:
+    name: DSH Desktop Host Round-Trip
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -67,37 +68,20 @@ jobs:
           readelf -d dist/node-mbt | tee verify-out/node-mbt.readelf.txt
           ldd dist/node-mbt | tee verify-out/node-mbt.ldd.txt
 
-      - name: Minimal environment smoke test
+      - name: Minimal environment smoke test and QuickJS exit teardown tests
         run: |
           set -o pipefail
           OUT="$(env -i PATH=/nonexistent LANG=C.UTF-8 TZ=UTC dist/node-mbt -p '2 ** 10')"
           echo "minimal_env_output=$OUT" | tee verify-out/minimal-env.txt
           test "$OUT" = "1024"
+          "$NODE26" tests/integration/exit_teardown.mjs "$PWD/dist/node-mbt" | tee verify-out/exit-teardown-default.json
+          "$NODE26" tests/integration/exit_teardown.mjs "$PWD/dist/node-mbt" --node-mbt-compat=dsh | tee verify-out/exit-teardown-dsh-compat.json
 
       - name: Run MoonBit JS unit tests and core smoke suite
         run: |
           set -o pipefail
           make test-js | tee verify-out/test-js.log
           make test-core | tee verify-out/test-core.log
-
-      - name: Record tests/upstream/selection.json status
-        run: |
-          python3 - <<'PY' | tee verify-out/upstream-selection-status.json
-          import hashlib, json
-          from pathlib import Path
-          p = Path('tests/upstream/selection.json')
-          raw = p.read_bytes()
-          data = json.loads(raw)
-          out = {
-            'path': str(p),
-            'exists': True,
-            'bytes': len(raw),
-            'sha256': hashlib.sha256(raw).hexdigest(),
-            'topLevelKeys': sorted(data.keys()) if isinstance(data, dict) else None,
-            'count': len(data) if isinstance(data, list) else {k: len(v) for k, v in data.items() if isinstance(v, (list, dict))},
-          }
-          print(json.dumps(out, indent=2))
-          PY
 
       - name: Fetch and build pinned DeepSeek Harness upstream
         run: |
@@ -142,7 +126,6 @@ jobs:
             echo "ERROR: default mode unexpectedly passed dsh_ready without --node-mbt-compat=dsh" >&2
             exit 1
           fi
-          cat verify-out/default-dsh-ready-isolation.log
           grep -Eqi "(ERR_MODULE_NOT_FOUND|Cannot find|compat|internal|AssertionError|ready|fatal|exit)" verify-out/default-dsh-ready-isolation.log
           echo "PASS: default mode stays isolated (rc=$DEFAULT_RC, dsh_ready requires --node-mbt-compat=dsh)"
           python3 tests/integration/loopback.py \
@@ -195,23 +178,11 @@ jobs:
             cat verify-out/host-roundtrip-node-mbt.stderr
           fi
 
-      - name: Run make verify and record status
-        id: make_verify
-        run: |
-          set +e
-          timeout 1200 make verify > verify-out/make-verify.log 2>&1
-          RC=$?
-          set -e
-          echo "make_verify_rc=$RC" | tee verify-out/make-verify.rc
-          echo "rc=$RC" >> "$GITHUB_OUTPUT"
-          tail -n 60 verify-out/make-verify.log || true
-
       - name: Enforce round-trip acceptance gate (oracle and node-mbt must both pass)
         run: |
           ORACLE_RC="${{ steps.rt_oracle.outputs.rc }}"
           NODE_MBT_RC="${{ steps.rt_node_mbt.outputs.rc }}"
-          MAKE_VERIFY_RC="${{ steps.make_verify.outputs.rc }}"
-          echo "Summary: oracle_rc=$ORACLE_RC node_mbt_rc=$NODE_MBT_RC make_verify_rc=$MAKE_VERIFY_RC"
+          echo "Summary: oracle_rc=$ORACLE_RC node_mbt_rc=$NODE_MBT_RC"
           if [ "$ORACLE_RC" -ne 0 ] || [ "$NODE_MBT_RC" -ne 0 ]; then
             echo "ERROR: Full Desktop Host round-trip failed (oracle_rc=$ORACLE_RC, node_mbt_rc=$NODE_MBT_RC)" >&2
             exit 1
@@ -231,4 +202,75 @@ jobs:
         with:
           name: node-mbt-binary
           path: dist/node-mbt
+          retention-days: 14
+
+  verify-full-suite:
+    name: Full Make Verify Suite
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout node.mbt
+        uses: actions/checkout@v4
+
+      - name: Install Ubuntu 24.04 build and verification dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential binutils python3 curl ca-certificates xz-utils \
+            libuv1-dev libssl-dev libnghttp2-dev libbrotli-dev libzstd-dev libicu-dev \
+            openssl strace
+
+      - name: Install MoonBit CLI
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          echo "MOON_HOME=$HOME/.moon" >> "$GITHUB_ENV"
+
+      - name: Install pinned Node.js v26.15.0 (oracle)
+        run: |
+          mkdir -p "$RUNNER_TEMP/node26"
+          curl -fsSL "https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-x64.tar.xz" -o "$RUNNER_TEMP/node26.tar.xz"
+          tar -xJf "$RUNNER_TEMP/node26.tar.xz" -C "$RUNNER_TEMP/node26" --strip-components=1
+          NODE26="$RUNNER_TEMP/node26/bin/node"
+          test "$("$NODE26" --version)" = "v26.15.0"
+          echo "NODE26=$NODE26" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/node26/bin" >> "$GITHUB_PATH"
+
+      - name: Cache .deps archives
+        uses: actions/cache@v4
+        with:
+          path: .deps
+          key: node-mbt-deps-v1-${{ hashFiles('scripts/dependencies.py') }}
+
+      - name: Prepare npm fixtures for apps and native-npm-packages suites
+        run: |
+          set -o pipefail
+          (cd tests/apps && npm install --no-audit --no-fund)
+          (cd tests/addon/packages && npm install --no-audit --no-fund)
+
+      - name: Run make verify and preserve per-suite evidence
+        run: |
+          set +e
+          mkdir -p verify-suite-out
+          timeout 2400 make verify > verify-suite-out/make-verify.log 2>&1
+          RC=$?
+          set -e
+          echo "make_verify_rc=$RC" | tee verify-suite-out/make-verify.rc
+          EVIDENCE_DIR="$(grep -oE '/tmp/node-mbt-verify-[^[:space:]]+' verify-suite-out/make-verify.log | head -n 1 || true)"
+          if [ -n "$EVIDENCE_DIR" ] && [ -d "$EVIDENCE_DIR" ]; then
+            cp -a "$EVIDENCE_DIR" verify-suite-out/evidence
+          fi
+          TEST_DIR="$(grep -oE '/tmp/node-mbt-tests\.[^[:space:]]+' verify-suite-out/make-verify.log | head -n 1 || true)"
+          if [ -n "$TEST_DIR" ] && [ -d "$TEST_DIR" ]; then
+            cp -a "$TEST_DIR" verify-suite-out/test-receipts
+          fi
+          tail -n 120 verify-suite-out/make-verify.log || true
+          exit "$RC"
+
+      - name: Upload make verify evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: node-mbt-make-verify-reports
+          path: verify-suite-out/
           retention-days: 14

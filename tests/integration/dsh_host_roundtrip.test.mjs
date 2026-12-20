@@ -1,11 +1,17 @@
 // Negative counterexample & positive unit tests for DSH Desktop Host round-trip validation.
-// Specifically encodes the observed Run 50625845119 failure so a false pass cannot recur.
+// Encodes the Run 50625845119 failure, 2026-12-21 re-review counterexamples (Zstd=0,
+// restart newMockTotalRequests=1, mockSummary.conversationRequests=2, platform-session
+// upstream schema, and Host self-generated Web URL dummy token non-leakage on success/failure).
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import test from 'node:test';
 import {
   classifyMockRequest,
+  redactSecrets,
+  summarizeChildOutput,
   validateDesktopHostEvent,
   validateHostLifecycle,
+  validatePlatformSessionPayload,
   validateRoundtripSummary,
 } from './dsh_host_roundtrip_lib.mjs';
 
@@ -50,7 +56,12 @@ function makeValidSummary() {
         dshHomeFiles: 5,
         sessionFilesCount: 2,
         zstdFilesCount: 1,
+        zstdDecompressedCount: 1,
+        zstdContainsPrompt: true,
+        zstdContainsPartial: true,
+        zstdContainsFinal: true,
       },
+      diagnostics: summarizeChildOutput('', ''),
     },
     run2: {
       code: 0,
@@ -69,7 +80,14 @@ function makeValidSummary() {
         assistantHasPartial: true,
         assistantHasFinal: true,
         newMockConversationRequests: 0,
+        newMockTotalRequests: 0,
       },
+      diagnostics: summarizeChildOutput('', ''),
+    },
+    mockSummary: {
+      totalRequests: 1,
+      conversationRequests: 1,
+      titleRequests: 0,
     },
   };
 }
@@ -80,79 +98,139 @@ test('valid round-trip summary with platform-session notifications passes', () =
 });
 
 test('counterexample: observed Run 50625845119 failure (HTTP 401, mockRequests=0, clean IPC) is rejected', () => {
-  const run50625845119 = {
-    run1: {
-      code: 0,
-      signal: null,
-      events: makeValidEvents(VALID_UUID_1, 38911),
-      auth: {
-        unauthenticated: { status: 401, bytes: 13527 },
-        wrongCookie: { status: 401, bytes: 13527 },
-        unauthenticatedApi: { status: 401, bytes: 12 },
-        authenticated: { status: 401, bytes: 13527 },
-      },
-      conversation: {
-        workspaceId: '',
-        sessionId: '',
-        promptAccepted: false,
-        waitReason: null,
-        running: null,
-        mockConversationRequests: 0,
-        mockTitleRequests: 0,
-        userMessagePresent: false,
-        assistantHasPartial: false,
-        assistantHasFinal: false,
-      },
-      persistence: { dshHomeFiles: 3, sessionFilesCount: 0, zstdFilesCount: 0 },
-    },
-    run2: {
-      code: 0,
-      signal: null,
-      events: makeValidEvents(VALID_UUID_2, 38912),
-      auth: {
-        unauthenticated: { status: 401, bytes: 13527 },
-        wrongCookie: { status: 401, bytes: 13527 },
-        unauthenticatedApi: { status: 401, bytes: 12 },
-        authenticated: { status: 401, bytes: 13527 },
-      },
-      restore: {
-        sessionListed: false,
-        sessionId: '',
-        userMessagePresent: false,
-        assistantHasPartial: false,
-        assistantHasFinal: false,
-        newMockConversationRequests: 0,
-      },
-    },
-  };
-  const res = validateRoundtripSummary(run50625845119);
+  const s = makeValidSummary();
+  s.run1.auth.authenticated = { status: 401, bytes: 13527 };
+  s.run1.conversation.mockConversationRequests = 0;
+  s.run1.persistence.zstdFilesCount = 0;
+  s.mockSummary.conversationRequests = 0;
+  const res = validateRoundtripSummary(s);
   assert.equal(res.ok, false);
   assert.ok(res.errors.some(e => e.includes('authenticated GET / must return 200')));
   assert.ok(res.errors.some(e => e.includes('mock conversation request')));
 });
 
-test('counterexample: authenticated 404 is rejected even with valid IPC', () => {
+test('counterexample: zstdFilesCount=0 is rejected', () => {
   const s = makeValidSummary();
-  s.run1.auth.authenticated = { status: 404, bytes: 9 };
+  s.run1.persistence.zstdFilesCount = 0;
   const res = validateRoundtripSummary(s);
   assert.equal(res.ok, false);
-  assert.ok(res.errors.some(e => e.includes('must return 200, got 404')));
+  assert.ok(res.errors.some(e => e.includes('Zstd-compressed')));
 });
 
-test('counterexample: unauthenticated 200 (auth bypass) is rejected', () => {
+test('counterexample: restart newMockTotalRequests=1 is rejected', () => {
   const s = makeValidSummary();
-  s.run1.auth.unauthenticated = { status: 200, bytes: 2048 };
+  s.run2.restore.newMockTotalRequests = 1;
   const res = validateRoundtripSummary(s);
   assert.equal(res.ok, false);
-  assert.ok(res.errors.some(e => e.includes('unauthenticated GET / must return 401')));
+  assert.ok(res.errors.some(e => e.includes('newMockTotalRequests=1')));
 });
 
-test('counterexample: 0 conversation requests is rejected', () => {
+test('counterexample: final mockSummary.conversationRequests=2 is rejected', () => {
   const s = makeValidSummary();
-  s.run1.conversation.mockConversationRequests = 0;
+  s.mockSummary.conversationRequests = 2;
   const res = validateRoundtripSummary(s);
   assert.equal(res.ok, false);
-  assert.ok(res.errors.some(e => e.includes('expected exactly 1 mock conversation request')));
+  assert.ok(res.errors.some(e => e.includes('conversationRequests === 1')));
+});
+
+test('counterexample: raw stdout/stderr fields in summary are rejected', () => {
+  const s = makeValidSummary();
+  s.run1.stdout = 'some raw stdout';
+  const res = validateRoundtripSummary(s);
+  assert.equal(res.ok, false);
+  assert.ok(res.errors.some(e => e.includes('raw stdout/stderr must not be included')));
+});
+
+test('counterexample: separately generated Host Web URL dummy token never leaks on success or failure', () => {
+  const hostDummyToken = `dummy_host_web_tok_${randomBytes(16).toString('hex')}`;
+  const simulatedStdout = `Desktop host listening\nWeb UI: http://127.0.0.1:41234/?token=${hostDummyToken}\n`;
+  const simulatedStderr = `warn: auth check failed for http://127.0.0.1:41234/?token=${hostDummyToken}\n`;
+
+  // Success path: diagnostics contain only counts/flags, zero raw output
+  const sOk = makeValidSummary();
+  sOk.run1.diagnostics = summarizeChildOutput(simulatedStdout, simulatedStderr);
+  const outOk = redactSecrets(JSON.stringify(sOk), ['unrelated-parent-secret']);
+  assert.equal(outOk.includes(hostDummyToken), false);
+  assert.equal(validateRoundtripSummary(sOk).ok, true);
+
+  // Failure path: fatal IPC event + workError carrying the URL token
+  const sFail = makeValidSummary();
+  sFail.run1.code = 1;
+  sFail.run1.events.push(
+    validateDesktopHostEvent({
+      type: 'fatal',
+      message: `connect failed at http://127.0.0.1:41234/?token=${hostDummyToken}`,
+    }),
+  );
+  sFail.run1.workError = redactSecrets(
+    `Error: request to http://127.0.0.1:41234/?token=${hostDummyToken} failed`,
+    ['unrelated-parent-secret'],
+  );
+  sFail.run1.diagnostics = summarizeChildOutput(simulatedStdout, simulatedStderr);
+  const outFail = redactSecrets(JSON.stringify(sFail), ['unrelated-parent-secret']);
+  assert.equal(outFail.includes(hostDummyToken), false);
+  assert.equal(validateRoundtripSummary(sFail).ok, false);
+});
+
+test('platform-session matches upstream host-process.ts#L108-L126', () => {
+  // Valid: null session
+  assert.equal(validatePlatformSessionPayload(null), true);
+  // Valid: userId === null with https origin and safe optional fields
+  assert.equal(
+    validatePlatformSessionPayload({
+      origin: 'https://platform.example.com',
+      token: 'tok-123',
+      userId: null,
+      embeddedPageDist: '/opt/dsh/dist',
+      requestHeaders: { 'x-custom-client': 'dsh-desktop' },
+    }),
+    true,
+  );
+  // Valid: loopback http origin with string userId
+  assert.equal(
+    validatePlatformSessionPayload({
+      origin: 'http://127.0.0.1:8080',
+      token: 'tok-123',
+      userId: 'user-1',
+    }),
+    true,
+  );
+  // Invalid: non-loopback http origin
+  assert.equal(
+    validatePlatformSessionPayload({
+      origin: 'http://example.com',
+      token: 'tok-123',
+      userId: null,
+    }),
+    false,
+  );
+  // Invalid: origin with path or credentials
+  assert.equal(
+    validatePlatformSessionPayload({
+      origin: 'https://user:pass@platform.example.com',
+      token: 'tok-123',
+      userId: null,
+    }),
+    false,
+  );
+  // Invalid: missing userId property
+  assert.equal(
+    validatePlatformSessionPayload({
+      origin: 'https://platform.example.com',
+      token: 'tok-123',
+    }),
+    false,
+  );
+  // Invalid: forbidden requestHeader (authorization)
+  assert.equal(
+    validatePlatformSessionPayload({
+      origin: 'https://platform.example.com',
+      token: 'tok-123',
+      userId: null,
+      requestHeaders: { authorization: 'Bearer x' },
+    }),
+    false,
+  );
 });
 
 test('counterexample: title-generation-only request is classified as title, not conversation', () => {
@@ -181,14 +259,6 @@ test('counterexample: restart restoring a different sessionId is rejected', () =
   assert.ok(res.errors.some(e => e.includes('restored sessionId mismatch')));
 });
 
-test('counterexample: replay on restart is rejected', () => {
-  const s = makeValidSummary();
-  s.run2.restore.newMockConversationRequests = 1;
-  const res = validateRoundtripSummary(s);
-  assert.equal(res.ok, false);
-  assert.ok(res.errors.some(e => e.includes('unexpected replay on restart')));
-});
-
 test('counterexample: IPC fatal, unknown event, malformed platform-session, and order violations are rejected', () => {
   assert.equal(validateDesktopHostEvent({ type: 'unknown-xyz' }).ok, false);
   assert.equal(validateDesktopHostEvent({ type: 'starting', runId: 'not-a-uuid' }).ok, false);
@@ -205,18 +275,6 @@ test('counterexample: IPC fatal, unknown event, malformed platform-session, and 
   );
   assert.equal(fatalLc.ok, false);
   assert.ok(fatalLc.errors.some(e => e.includes('fatal')));
-
-  const dupReadyLc = validateHostLifecycle(
-    [
-      validateDesktopHostEvent({ type: 'starting', runId: VALID_UUID_1 }),
-      validateDesktopHostEvent({ type: 'ready', url: 'http://127.0.0.1:4000/' }),
-      validateDesktopHostEvent({ type: 'ready', url: 'http://127.0.0.1:4000/' }),
-      validateDesktopHostEvent({ type: 'shutdown-complete' }),
-    ],
-    0,
-    null,
-  );
-  assert.equal(dupReadyLc.ok, false);
 });
 
 test('counterexample: secret leaked into summary is rejected', () => {

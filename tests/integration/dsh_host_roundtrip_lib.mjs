@@ -1,11 +1,21 @@
-// Pure validation and redaction helpers for DSH Desktop Host round-trip tests.
+// Pure validation, redaction, and safe output-summarization helpers for DSH Desktop Host round-trip tests.
 // Matches pinned DeepSeek Harness 5cbf6b8d:
-// - apps/desktop/src/host-process.ts#L98-L126 (DesktopHostEvent)
+// - apps/desktop/src/host-process.ts#L88-L140 (isOwnedHostUrl, isDesktopHostEvent)
 // - apps/desktop/src/parent-authentication.ts#L15-L38 (dsh-desktop-session cookie)
 
 export const DESKTOP_AUTH_COOKIE = 'dsh-desktop-session';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const FORBIDDEN_REQUEST_HEADERS = new Set([
+  'authorization',
+  'x-dsh-auth-token',
+  'host',
+  'content-length',
+  'transfer-encoding',
+  'connection',
+  'content-type',
+]);
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 export function isUuid(value) {
   return typeof value === 'string' && UUID_RE.test(value);
@@ -16,8 +26,13 @@ export function isLoopbackHttpUrl(value) {
   try {
     const parsed = new URL(value);
     return (
-      parsed.protocol === 'http:' &&
-      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') &&
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      parsed.hostname === '127.0.0.1' &&
+      parsed.username === '' &&
+      parsed.password === '' &&
+      parsed.pathname === '/' &&
+      parsed.search === '' &&
+      parsed.hash === '' &&
       Number(parsed.port) > 0
     );
   } catch {
@@ -29,22 +44,62 @@ function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+/**
+ * Matches apps/desktop/src/host-process.ts#L108-L126 (5cbf6b8d):
+ * - session === null is valid
+ * - origin: non-empty string, valid URL with url.origin === origin, no user/pass,
+ *   https: or loopback http: (localhost, 127.0.0.1, [::1])
+ * - token: non-empty string
+ * - userId: must be present, either null or non-empty string
+ * - embeddedPageDist (optional): string
+ * - requestHeaders (optional): plain object of lowercase header names -> CRLF-free strings,
+ *   excluding forbidden transport/auth headers
+ */
 export function validatePlatformSessionPayload(session) {
   if (session === null) return true;
   if (!isPlainObject(session)) return false;
-  return (
-    typeof session.origin === 'string' &&
-    session.origin.length > 0 &&
-    typeof session.token === 'string' &&
-    session.token.length > 0 &&
-    typeof session.userId === 'string' &&
-    session.userId.length > 0
-  );
+  if (!('origin' in session) || !('token' in session)) return false;
+  if (typeof session.origin !== 'string' || typeof session.token !== 'string' || session.token.length === 0) {
+    return false;
+  }
+  if (
+    !('userId' in session) ||
+    (session.userId !== null && (typeof session.userId !== 'string' || session.userId.length === 0))
+  ) {
+    return false;
+  }
+  if ('embeddedPageDist' in session && typeof session.embeddedPageDist !== 'string') {
+    return false;
+  }
+  if ('requestHeaders' in session) {
+    if (!isPlainObject(session.requestHeaders)) return false;
+    for (const [name, value] of Object.entries(session.requestHeaders)) {
+      if (
+        typeof value !== 'string' ||
+        name !== name.toLowerCase() ||
+        /[\r\n]/.test(value) ||
+        FORBIDDEN_REQUEST_HEADERS.has(name)
+      ) {
+        return false;
+      }
+    }
+  }
+  try {
+    const url = new URL(session.origin);
+    return (
+      url.origin === session.origin &&
+      !url.username &&
+      !url.password &&
+      (url.protocol === 'https:' || (url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname)))
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**
  * Validate a single IPC message from the DSH Desktop Host against
- * apps/desktop/src/host-process.ts#L98-L126 (isDesktopHostEvent).
+ * apps/desktop/src/host-process.ts#L98-L140 (isDesktopHostEvent).
  * Returns a sanitized summary object (never carrying raw tokens or secrets).
  */
 export function validateDesktopHostEvent(msg) {
@@ -59,7 +114,7 @@ export function validateDesktopHostEvent(msg) {
       return { ok: true, type: 'starting', lifecycle: true, runId: msg.runId };
     case 'ready':
       if (!isLoopbackHttpUrl(msg.url)) {
-        return { ok: false, type: 'ready', reason: 'ready.url must be a loopback http:// URL' };
+        return { ok: false, type: 'ready', reason: 'ready.url must be a loopback http://127.0.0.1:<port>/ URL' };
       }
       return { ok: true, type: 'ready', lifecycle: true, url: msg.url };
     case 'shutdown-complete':
@@ -78,7 +133,7 @@ export function validateDesktopHostEvent(msg) {
       if (typeof msg.message !== 'string' || msg.message.length === 0) {
         return { ok: false, type: 'fatal', reason: 'fatal.message must be a non-empty string' };
       }
-      return { ok: true, type: 'fatal', lifecycle: true, message: msg.message };
+      return { ok: true, type: 'fatal', lifecycle: true, message: redactSecrets(msg.message, []) };
     case 'update-tasks':
     case 'file-drag-resource':
     case 'quit-inspection':
@@ -86,6 +141,25 @@ export function validateDesktopHostEvent(msg) {
     default:
       return { ok: false, type: msg.type, reason: `unknown DesktopHostEvent type: ${msg.type}` };
   }
+}
+
+/**
+ * Summarize child stdout/stderr into safe numeric diagnostic fields only.
+ * Never embeds raw child stdout/stderr text so self-generated Host tokens
+ * (such as ephemeral Web URL query tokens) cannot leak into CI logs or artifacts.
+ */
+export function summarizeChildOutput(stdoutText, stderrText) {
+  const out = typeof stdoutText === 'string' ? stdoutText : '';
+  const err = typeof stderrText === 'string' ? stderrText : '';
+  const countLines = text => (text.length === 0 ? 0 : text.split(/\r?\n/).filter(Boolean).length);
+  return {
+    stdoutBytes: Buffer.byteLength(out, 'utf8'),
+    stdoutLines: countLines(out),
+    stderrBytes: Buffer.byteLength(err, 'utf8'),
+    stderrLines: countLines(err),
+    stderrHasAssertionFailure: /Assertion\s+`.*'\s+failed|SIGABRT|Aborted/i.test(err),
+    stderrHasUnhandledError: /Uncaught|Unhandled|ERR_/i.test(err),
+  };
 }
 
 /**
@@ -192,8 +266,9 @@ export function validateAuthProbes(auth, label) {
 
 /**
  * Full Section 3 acceptance validation for a DSH Desktop Host round-trip summary.
- * Rejects Run 50625845119-style false passes (401/404, 0 conversations, title-only,
- * mismatched session restore, replay on restart, IPC errors, or secret leakage).
+ * Rejects Run 50625845119-style false passes, missing/unverified Zstd persistence,
+ * post-restart replay (conversation or total requests), final mockSummary mismatch,
+ * IPC errors, raw stdout/stderr dumps, or secret leakage.
  */
 export function validateRoundtripSummary(summary, secrets = []) {
   const errors = [];
@@ -206,6 +281,9 @@ export function validateRoundtripSummary(summary, secrets = []) {
     if (!isPlainObject(run)) {
       errors.push(`missing ${key}`);
       continue;
+    }
+    if ('stdout' in run || 'stderr' in run) {
+      errors.push(`${key}: raw stdout/stderr must not be included in summary`);
     }
     const lc = validateHostLifecycle(run.events, run.code, run.signal);
     for (const err of lc.errors) errors.push(`${key}: ${err}`);
@@ -247,6 +325,18 @@ export function validateRoundtripSummary(summary, secrets = []) {
   const persist = summary.run1?.persistence;
   if (!isPlainObject(persist) || !(persist.sessionFilesCount > 0)) {
     errors.push('run1: no persisted session files found in DSH_HOME');
+  } else {
+    if (!(persist.zstdFilesCount > 0)) {
+      errors.push(`run1: expected at least 1 Zstd-compressed persisted file, got ${persist.zstdFilesCount}`);
+    }
+    if (!(persist.zstdDecompressedCount > 0)) {
+      errors.push(
+        `run1: expected at least 1 Zstd file to decompress cleanly, got ${persist.zstdDecompressedCount}`,
+      );
+    }
+    if (persist.zstdContainsPrompt !== true || persist.zstdContainsFinal !== true) {
+      errors.push('run1: decompressed Zstd session files missing expected prompt or final response token');
+    }
   }
 
   const restore = summary.run2?.restore;
@@ -270,26 +360,46 @@ export function validateRoundtripSummary(summary, secrets = []) {
         `run2: unexpected replay on restart (newMockConversationRequests=${restore.newMockConversationRequests})`,
       );
     }
+    if (restore.newMockTotalRequests !== 0) {
+      errors.push(
+        `run2: unexpected mock requests on restart (newMockTotalRequests=${restore.newMockTotalRequests})`,
+      );
+    }
   }
 
+  const mockSummary = summary.mockSummary;
+  if (!isPlainObject(mockSummary)) {
+    errors.push('missing final mockSummary');
+  } else if (mockSummary.conversationRequests !== 1) {
+    errors.push(
+      `mockSummary: expected final conversationRequests === 1, got ${mockSummary.conversationRequests}`,
+    );
+  }
+
+  const serialized = JSON.stringify(summary);
   if (Array.isArray(secrets) && secrets.length > 0) {
-    const serialized = JSON.stringify(summary);
     for (const secret of secrets) {
       if (typeof secret === 'string' && secret.length > 0 && serialized.includes(secret)) {
         errors.push('secret leaked into serialized summary');
       }
     }
   }
+  if (/[?&](?:token|secret|auth|key)=[^&"'\s<>]+/i.test(serialized)) {
+    errors.push('URL token parameter leaked into serialized summary');
+  }
 
   return { ok: errors.length === 0, errors };
 }
 
-export function redactSecrets(text, secrets) {
+export function redactSecrets(text, secrets = []) {
   let out = String(text ?? '');
   for (const s of secrets) {
     if (typeof s === 'string' && s.length > 0) {
       out = out.replaceAll(s, '<redacted>');
     }
   }
+  out = out.replace(/([?&](?:token|secret|auth|key|password|session)=)[^&\s"'<>]+/gi, '$1<redacted>');
+  out = out.replace(/(dsh-desktop-session=)[^;\s"'<>]+/gi, '$1<redacted>');
+  out = out.replace(/(Bearer\s+)[^\s"'<>]+/gi, '$1<redacted>');
   return out;
 }
