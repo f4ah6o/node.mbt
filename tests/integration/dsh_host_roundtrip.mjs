@@ -1,9 +1,11 @@
 // Start the unmodified DSH Desktop Host with the full Desktop profile,
-// desktop-auth IPC handshake, local loopback mock provider, authenticated HTTP
-// check, clean shutdown, and restart with the same DSH_HOME.
+// official desktop-auth IPC handshake, dsh-desktop-session cookie auth probes,
+// real workspace + session + unique-prompt conversation against a local loopback
+// mock SSE provider, persistence verification, clean shutdown, and restart with
+// the same DSH_HOME verifying session reload with 0 replays.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import {
   mkdirSync,
@@ -13,11 +15,18 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { createServer, get } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import {
+  DESKTOP_AUTH_COOKIE,
+  classifyMockRequest,
+  redactSecrets,
+  validateDesktopHostEvent,
+  validateRoundtripSummary,
+} from './dsh_host_roundtrip_lib.mjs';
 
-function startMockProvider() {
+function startMockProvider(promptNonce, partialToken, finalToken) {
   const requests = [];
   const server = createServer(async (req, res) => {
     let body = '';
@@ -29,26 +38,55 @@ function startMockProvider() {
         return;
       }
     }
-    requests.push({ method: req.method, url: req.url, bytes: body.length });
+    const kind = classifyMockRequest(body, promptNonce);
+    requests.push({
+      kind,
+      method: req.method,
+      url: req.url,
+      bytes: body.length,
+    });
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-store',
     });
     const ev = data => `data: ${JSON.stringify(data)}\n\n`;
+    if (kind === 'title') {
+      res.write(ev({
+        type: 'message_start',
+        message: { id: 'host-rt-title', model: 'mock-model', usage: { input_tokens: 1, output_tokens: 0 } },
+      }));
+      res.write(ev({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }));
+      res.write(ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Roundtrip Title' } }));
+      res.write(ev({ type: 'content_block_stop', index: 0 }));
+      res.write(ev({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 2 } }));
+      res.end(ev({ type: 'message_stop' }));
+      return;
+    }
     res.write(ev({
       type: 'message_start',
-      message: { id: 'host-rt', model: 'mock-model', usage: { input_tokens: 1, output_tokens: 0 } },
+      message: { id: 'host-rt-conv', model: 'mock-model', usage: { input_tokens: 4, output_tokens: 0 } },
     }));
-    res.write(ev({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: 'host-ok' } }));
-    res.write(ev({ type: 'content_block_stop', index: 0 }));
-    res.write(ev({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } }));
-    res.end(ev({ type: 'message_stop' }));
+    res.write(ev({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }));
+    res.write(ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: `${partialToken} ` } }));
+    setTimeout(() => {
+      if (res.destroyed) return;
+      res.write(ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: finalToken } }));
+      res.write(ev({ type: 'content_block_stop', index: 0 }));
+      res.write(ev({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 4 } }));
+      res.end(ev({ type: 'message_stop' }));
+    }, 30);
   });
   return new Promise((resolvePromise, reject) => {
     server.once('error', reject).listen(0, '127.0.0.1', () => {
       resolvePromise({
         url: `http://127.0.0.1:${server.address().port}`,
         requests,
+        conversationCount() {
+          return requests.filter(r => r.kind === 'conversation').length;
+        },
+        titleCount() {
+          return requests.filter(r => r.kind === 'title').length;
+        },
         close() {
           server.close();
           server.closeAllConnections();
@@ -97,34 +135,165 @@ function prepareProject(tree, root) {
   return projectDir;
 }
 
-async function probeLoopback(url, secret) {
-  const origin = new URL(url);
+function httpCall(baseUrl, { method = 'GET', path = '/', cookie = null, body = null, timeoutMs = 15000 }) {
+  const origin = new URL(baseUrl);
   assert.equal(origin.protocol, 'http:');
-  assert.equal(origin.hostname, '127.0.0.1');
+  assert.ok(origin.hostname === '127.0.0.1' || origin.hostname === 'localhost');
   assert.ok(Number(origin.port) > 0);
-  const req = get({
-    host: '127.0.0.1',
-    port: origin.port,
-    path: '/',
-    headers: {
-      Cookie: `dsh_desktop_auth=${secret}`,
-      Authorization: `Bearer ${secret}`,
-    },
-    agent: false,
-    timeout: 5000,
+  const headers = {
+    Host: origin.host,
+  };
+  if (cookie !== null) {
+    headers.Cookie = `${DESKTOP_AUTH_COOKIE}=${cookie}`;
+  }
+  let payloadBuf = null;
+  if (body !== null) {
+    payloadBuf = Buffer.from(JSON.stringify(body), 'utf8');
+    headers['Content-Type'] = 'application/json';
+    headers['Content-Length'] = String(payloadBuf.length);
+  }
+  return new Promise((resolvePromise, reject) => {
+    const req = httpRequest(
+      {
+        host: origin.hostname,
+        port: Number(origin.port),
+        method,
+        path,
+        headers,
+        agent: false,
+        timeout: timeoutMs,
+      },
+      res => {
+        const chunks = [];
+        res.on('data', c => chunks.push(c));
+        res.on('end', () => {
+          const buf = Buffer.concat(chunks);
+          resolvePromise({
+            status: res.statusCode,
+            contentType: res.headers['content-type'] || '',
+            bytes: buf.length,
+            text: buf.toString('utf8'),
+          });
+        });
+        res.on('error', reject);
+      },
+    );
+    req.once('timeout', () => req.destroy(new Error(`HTTP timeout on ${method} ${path}`)));
+    req.once('error', reject);
+    if (payloadBuf !== null) req.write(payloadBuf);
+    req.end();
   });
-  req.once('timeout', () => req.destroy(new Error('loopback timeout')));
-  const [response] = await once(req, 'response');
-  let bytes = 0;
-  for await (const chunk of response) bytes += chunk.length;
+}
+
+async function rpcCall(baseUrl, secret, endpoint, args, timeoutMs = 35000) {
+  const rpcId = randomUUID();
+  const res = await httpCall(baseUrl, {
+    method: 'POST',
+    path: `/api/${endpoint}`,
+    cookie: secret,
+    body: {
+      type: 'client-request',
+      rpcId,
+      method: endpoint,
+      payload: { args },
+    },
+    timeoutMs,
+  });
+  if (res.status !== 200) {
+    throw new Error(`RPC ${endpoint} failed with HTTP ${res.status}: ${res.text.slice(0, 300)}`);
+  }
+  const parsed = JSON.parse(res.text);
+  if (parsed?.type !== 'server-response' || parsed?.rpcId !== rpcId) {
+    throw new Error(`RPC ${endpoint} invalid response envelope`);
+  }
+  if (!parsed.result?.ok) {
+    throw new Error(`RPC ${endpoint} error: ${JSON.stringify(parsed.result?.error)}`);
+  }
+  return parsed.result.value;
+}
+
+async function runAuthProbes(baseUrl, secret) {
+  const unauth = await httpCall(baseUrl, { method: 'GET', path: '/', cookie: null });
+  const wrongSecret = randomBytes(32).toString('base64url');
+  const wrong = await httpCall(baseUrl, { method: 'GET', path: '/', cookie: wrongSecret });
+  const unauthApi = await httpCall(baseUrl, {
+    method: 'POST',
+    path: '/api/session/list',
+    cookie: null,
+    body: {
+      type: 'client-request',
+      rpcId: randomUUID(),
+      method: 'session/list',
+      payload: { args: { _request: {} } },
+    },
+  });
+  const authed = await httpCall(baseUrl, { method: 'GET', path: '/', cookie: secret });
   return {
-    status: response.statusCode,
-    contentType: response.headers['content-type'] || '',
-    bytes,
+    unauthenticated: { status: unauth.status, bytes: unauth.bytes },
+    wrongCookie: { status: wrong.status, bytes: wrong.bytes },
+    unauthenticatedApi: { status: unauthApi.status, bytes: unauthApi.bytes },
+    authenticated: { status: authed.status, bytes: authed.bytes, contentType: authed.contentType },
   };
 }
 
-async function runHostOnce(executable, extraArgs, runtime, project, root, mockUrl, label) {
+function inspectPersistedFiles(dshHome) {
+  let dshHomeFiles = 0;
+  let sessionFilesCount = 0;
+  let zstdFilesCount = 0;
+  const walk = cur => {
+    for (const ent of readdirSync(cur, { withFileTypes: true })) {
+      const full = join(cur, ent.name);
+      if (ent.isDirectory()) {
+        walk(full);
+      } else {
+        dshHomeFiles += 1;
+        if (full.includes('session')) sessionFilesCount += 1;
+        try {
+          const buf = readFileSync(full);
+          const hasZstdMagic =
+            buf.length >= 4 &&
+            buf[0] === 0x28 &&
+            buf[1] === 0xb5 &&
+            buf[2] === 0x2f &&
+            buf[3] === 0xfd;
+          if (ent.name.endsWith('.zst') || hasZstdMagic) {
+            zstdFilesCount += 1;
+          }
+        } catch {
+          // ignore unreadable files
+        }
+      }
+    }
+  };
+  try {
+    walk(dshHome);
+  } catch {
+    // ignore missing dir
+  }
+  return { dshHomeFiles, sessionFilesCount, zstdFilesCount };
+}
+
+function extractEventTexts(eventsPage) {
+  const serialized = JSON.stringify(eventsPage ?? {});
+  return serialized;
+}
+
+async function sendIpc(child, message) {
+  await new Promise((resolvePromise, reject) => {
+    child.send(message, err => (err ? reject(err) : resolvePromise()));
+  });
+}
+
+async function runHostSession({
+  executable,
+  extraArgs,
+  runtime,
+  project,
+  root,
+  mockUrl,
+  label,
+  onReady,
+}) {
   const secret = randomBytes(32).toString('base64url');
   const argv = [...extraArgs, '--expose-internals', join(runtime, 'lib/index.js'), runtime, project, ''];
   const startedAt = Date.now();
@@ -146,58 +315,72 @@ async function runHostOnce(executable, extraArgs, runtime, project, root, mockUr
       XDG_STATE_HOME: join(root, 'state'),
     },
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-    timeout: 60000,
+    timeout: 90000,
   });
-  const messages = [];
+
+  const events = [];
   const stdout = [];
   const stderr = [];
-  let http = null;
   let readyMs = null;
+  let authDelivered = false;
+  let workResult = null;
+  let workError = null;
+  let workStarted = false;
+
   child.stdout.on('data', chunk => stdout.push(chunk));
   child.stderr.on('data', chunk => stderr.push(chunk));
+
   child.on('message', msg => {
-    messages.push(msg.type);
-    if (msg.type === 'starting' && messages.length === 1) {
-      child.send({ type: 'desktop-auth', secret });
+    const validated = validateDesktopHostEvent(msg);
+    events.push(validated);
+    if (validated.ok && validated.type === 'starting' && !authDelivered) {
+      authDelivered = true;
+      sendIpc(child, { type: 'desktop-auth', secret }).catch(err => {
+        workError = `desktop-auth send failed: ${String(err?.message || err)}`;
+      });
     }
-    if (msg.type === 'ready') {
+    if (validated.ok && validated.type === 'ready' && !workStarted) {
+      workStarted = true;
       readyMs = Date.now() - startedAt;
-      probeLoopback(msg.url, secret)
-        .then(result => { http = result; }, err => { http = { error: String(err?.message || err) }; })
+      Promise.resolve()
+        .then(() => onReady(validated.url, secret))
+        .then(
+          res => {
+            workResult = res;
+          },
+          err => {
+            workError = redactSecrets(String(err?.stack || err?.message || err), [secret]);
+          },
+        )
         .finally(() => {
-          if (child.connected) child.send({ type: 'shutdown' });
+          if (child.connected) {
+            sendIpc(child, { type: 'shutdown' }).catch(() => {});
+          }
         });
     }
-    if (msg.type === 'fatal') {
-      stderr.push(Buffer.from(String(msg.message)));
+    if (validated.ok && validated.type === 'fatal') {
+      stderr.push(Buffer.from(String(validated.message)));
     }
   });
-  const [code, signal] = await once(child, 'close');
-  const clean = parts => Buffer.concat(parts).toString('utf8').replaceAll(secret, '<redacted>');
-  return {
-    label,
-    argv,
-    messages,
-    readyMs,
-    totalMs: Date.now() - startedAt,
-    http,
-    code,
-    signal,
-    stdout: clean(stdout).slice(-4096),
-    stderr: clean(stderr).slice(-4096),
-  };
-}
 
-function listTreeCount(dir) {
-  let count = 0;
-  const walk = cur => {
-    for (const ent of readdirSync(cur, { withFileTypes: true })) {
-      if (ent.isDirectory()) walk(join(cur, ent.name));
-      else count += 1;
-    }
+  const [code, signal] = await once(child, 'close');
+  const clean = parts => redactSecrets(Buffer.concat(parts).toString('utf8'), [secret]);
+  return {
+    secret,
+    result: {
+      label,
+      argv,
+      events,
+      readyMs,
+      totalMs: Date.now() - startedAt,
+      code,
+      signal,
+      workError,
+      ...(workResult || {}),
+      stdout: clean(stdout).slice(-4096),
+      stderr: clean(stderr).slice(-4096),
+    },
   };
-  try { walk(dir); } catch { /* ignore */ }
-  return count;
 }
 
 const executable = resolve(process.argv[2]);
@@ -206,34 +389,164 @@ const extraArgs = process.argv.slice(4);
 const executable_sha256 = createHash('sha256').update(readFileSync(executable)).digest('hex');
 const runtime = join(tree, 'apps/desktop-host');
 const root = mkdtempSync(join(tmpdir(), 'node-mbt-dsh-host-rt-'));
-for (const sub of ['tmp', 'dsh-home', 'agents', 'config', 'cache', 'data', 'state']) {
+const workspaceDir = join(root, 'workspace');
+for (const sub of ['tmp', 'dsh-home', 'agents', 'config', 'cache', 'data', 'state', 'workspace']) {
   mkdirSync(join(root, sub), { recursive: true });
 }
 
-const mock = await startMockProvider();
+const runNonce = randomBytes(6).toString('hex');
+const promptNonce = `DSH_HOST_RT_PROMPT_${runNonce}`;
+const partialToken = `DSH_HOST_RT_PARTIAL_${runNonce}`;
+const finalToken = `DSH_HOST_RT_FINAL_${runNonce}`;
+const uniquePrompt = `Please reply with token ${promptNonce}`;
+
+const mock = await startMockProvider(promptNonce, partialToken, finalToken);
+const secrets = [];
 try {
   const project = prepareProject(tree, root);
-  const run1 = await runHostOnce(executable, extraArgs, runtime, project, root, mock.url, 'initial');
-  const dshHomeFilesAfterRun1 = listTreeCount(join(root, 'dsh-home'));
-  const run2 = await runHostOnce(executable, extraArgs, runtime, project, root, mock.url, 'restart');
-  const dshHomeFilesAfterRun2 = listTreeCount(join(root, 'dsh-home'));
+
+  let createdSessionId = '';
+  const run1Out = await runHostSession({
+    executable,
+    extraArgs,
+    runtime,
+    project,
+    root,
+    mockUrl: mock.url,
+    label: 'initial',
+    async onReady(baseUrl, secret) {
+      const auth = await runAuthProbes(baseUrl, secret);
+      const wsRes = await rpcCall(baseUrl, secret, 'workspace/create', {
+        request: { path: workspaceDir },
+      });
+      const workspaceId = wsRes?.workspace?.workspaceId || '';
+      const sessRes = await rpcCall(baseUrl, secret, 'session/create', {
+        request: { workspaceId },
+      });
+      const sessionId = sessRes?.sessionId || '';
+      createdSessionId = sessionId;
+
+      const promptRes = await rpcCall(baseUrl, secret, 'session/prompt', {
+        request: {
+          requestId: randomUUID(),
+          sessionId,
+          mode: 'queue',
+          content: [{ type: 'text', text: uniquePrompt }],
+        },
+      });
+
+      let waitRes = null;
+      const deadline = Date.now() + 45000;
+      while (Date.now() < deadline) {
+        waitRes = await rpcCall(baseUrl, secret, 'session/wait', {
+          request: { sessionId, timeoutMs: 15000 },
+        });
+        if (waitRes?.reason === 'idle' && waitRes?.state?.running === false) break;
+      }
+
+      const eventsPage = await rpcCall(baseUrl, secret, 'session/events', {
+        request: {
+          address: { kind: 'session', sessionId },
+          maxMessages: 50,
+        },
+      });
+      const serialized = extractEventTexts(eventsPage);
+
+      return {
+        auth,
+        conversation: {
+          workspaceId,
+          sessionId,
+          promptAccepted: promptRes?.accepted === true,
+          waitReason: waitRes?.reason ?? null,
+          running: waitRes?.state?.running ?? null,
+          mockConversationRequests: mock.conversationCount(),
+          mockTitleRequests: mock.titleCount(),
+          userMessagePresent: serialized.includes(promptNonce),
+          assistantHasPartial: serialized.includes(partialToken),
+          assistantHasFinal: serialized.includes(finalToken),
+        },
+      };
+    },
+  });
+  secrets.push(run1Out.secret);
+  const persistence = inspectPersistedFiles(join(root, 'dsh-home'));
+  run1Out.result.persistence = persistence;
+
+  const mockConvBeforeRestart = mock.conversationCount();
+  const mockTotalBeforeRestart = mock.requests.length;
+
+  const run2Out = await runHostSession({
+    executable,
+    extraArgs,
+    runtime,
+    project,
+    root,
+    mockUrl: mock.url,
+    label: 'restart',
+    async onReady(baseUrl, secret) {
+      const auth = await runAuthProbes(baseUrl, secret);
+      const listRes = await rpcCall(baseUrl, secret, 'session/list', {
+        _request: {},
+      });
+      const items = Array.isArray(listRes?.items) ? listRes.items : [];
+      const found = items.find(item => item?.sessionId === createdSessionId);
+      const restoredSessionId = found?.sessionId || '';
+      const eventsPage = restoredSessionId
+        ? await rpcCall(baseUrl, secret, 'session/events', {
+            request: {
+              address: { kind: 'session', sessionId: restoredSessionId },
+              maxMessages: 50,
+            },
+          })
+        : null;
+      const serialized = extractEventTexts(eventsPage);
+      return {
+        auth,
+        restore: {
+          sessionListed: Boolean(found),
+          sessionId: restoredSessionId,
+          userMessagePresent: serialized.includes(promptNonce),
+          assistantHasPartial: serialized.includes(partialToken),
+          assistantHasFinal: serialized.includes(finalToken),
+          newMockConversationRequests: mock.conversationCount() - mockConvBeforeRestart,
+          newMockTotalRequests: mock.requests.length - mockTotalBeforeRestart,
+        },
+      };
+    },
+  });
+  secrets.push(run2Out.secret);
+
   const summary = {
     executable,
     executable_sha256,
     extraArgs,
-    run1,
-    run2,
-    dshHomeFilesAfterRun1,
-    dshHomeFilesAfterRun2,
-    mockRequests: mock.requests.length,
+    run1: run1Out.result,
+    run2: run2Out.result,
+    mockSummary: {
+      totalRequests: mock.requests.length,
+      conversationRequests: mock.conversationCount(),
+      titleRequests: mock.titleCount(),
+    },
   };
-  console.log(JSON.stringify(summary, null, 2));
-  for (const r of [run1, run2]) {
-    assert.equal(r.signal, null, `${r.label}: unexpected signal ${r.signal}`);
-    assert.equal(r.code, 0, `${r.label}: non-zero exit ${r.code}: ${r.stderr}`);
-    assert.deepEqual(r.messages, ['starting', 'ready', 'shutdown-complete'], `${r.label}: unexpected IPC sequence`);
-    assert.ok(r.http && typeof r.http.status === 'number' && r.http.status < 500, `${r.label}: loopback HTTP failed: ${JSON.stringify(r.http)}`);
+
+  const validation = validateRoundtripSummary(summary, secrets);
+  summary.validation = validation;
+
+  const output = redactSecrets(JSON.stringify(summary, null, 2), secrets);
+  console.log(output);
+
+  if (run1Out.result.workError) {
+    assert.fail(`run1 workError: ${run1Out.result.workError}`);
   }
+  if (run2Out.result.workError) {
+    assert.fail(`run2 workError: ${run2Out.result.workError}`);
+  }
+  assert.equal(
+    validation.ok,
+    true,
+    `round-trip validation failed:\n- ${validation.errors.join('\n- ')}`,
+  );
 } finally {
   mock.close();
   rmSync(root, { force: true, recursive: true });

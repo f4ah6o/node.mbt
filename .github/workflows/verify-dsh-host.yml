@@ -12,7 +12,7 @@ concurrency:
 jobs:
   verify-dsh-host:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Checkout node.mbt
         uses: actions/checkout@v4
@@ -45,6 +45,12 @@ jobs:
           echo "NODE26=$NODE26" >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/node26/bin" >> "$GITHUB_PATH"
 
+      - name: Run DSH Host round-trip validator negative and unit tests
+        run: |
+          set -o pipefail
+          mkdir -p verify-out
+          "$NODE26" --test tests/integration/dsh_host_roundtrip.test.mjs | tee verify-out/host-roundtrip-unit.log
+
       - name: Cache .deps archives
         uses: actions/cache@v4
         with:
@@ -74,6 +80,25 @@ jobs:
           make test-js | tee verify-out/test-js.log
           make test-core | tee verify-out/test-core.log
 
+      - name: Record tests/upstream/selection.json status
+        run: |
+          python3 - <<'PY' | tee verify-out/upstream-selection-status.json
+          import hashlib, json
+          from pathlib import Path
+          p = Path('tests/upstream/selection.json')
+          raw = p.read_bytes()
+          data = json.loads(raw)
+          out = {
+            'path': str(p),
+            'exists': True,
+            'bytes': len(raw),
+            'sha256': hashlib.sha256(raw).hexdigest(),
+            'topLevelKeys': sorted(data.keys()) if isinstance(data, dict) else None,
+            'count': len(data) if isinstance(data, list) else {k: len(v) for k, v in data.items() if isinstance(v, (list, dict))},
+          }
+          print(json.dumps(out, indent=2))
+          PY
+
       - name: Fetch and build pinned DeepSeek Harness upstream
         run: |
           set -o pipefail
@@ -99,7 +124,7 @@ jobs:
             --dsh "$RUNNER_TEMP/dsh-work/dsh" \
             --out verify-out/dsh-compat.json | tee verify-out/dsh-compat.log
 
-      - name: Run DSH Desktop Host loopback checks (default mode + --node-mbt-compat=dsh)
+      - name: Run DSH Desktop Host loopback checks (default mode isolation + --node-mbt-compat=dsh)
         run: |
           set -o pipefail
           python3 tests/integration/loopback.py \
@@ -107,13 +132,19 @@ jobs:
             --out "$PWD/verify-out/loopback-default" \
             --node "$NODE26" \
             --standalone-only "$PWD/dist/node-mbt"
-          if "$NODE26" tests/integration/dsh_ready.mjs "$PWD/dist/node-mbt" "$RUNNER_TEMP/dsh-work/dsh" \
-              > verify-out/default-dsh-ready-isolation.log 2>&1; then
+          set +e
+          "$NODE26" tests/integration/dsh_ready.mjs "$PWD/dist/node-mbt" "$RUNNER_TEMP/dsh-work/dsh" \
+            > verify-out/default-dsh-ready-isolation.log 2>&1
+          DEFAULT_RC=$?
+          set -e
+          echo "default_dsh_ready_rc=$DEFAULT_RC" | tee verify-out/default-dsh-ready-isolation.rc
+          if [ "$DEFAULT_RC" -eq 0 ]; then
             echo "ERROR: default mode unexpectedly passed dsh_ready without --node-mbt-compat=dsh" >&2
             exit 1
-          else
-            echo "PASS: default mode stays isolated (dsh_ready requires --node-mbt-compat=dsh)"
           fi
+          cat verify-out/default-dsh-ready-isolation.log
+          grep -Eqi "(ERR_MODULE_NOT_FOUND|Cannot find|compat|internal|AssertionError|ready|fatal|exit)" verify-out/default-dsh-ready-isolation.log
+          echo "PASS: default mode stays isolated (rc=$DEFAULT_RC, dsh_ready requires --node-mbt-compat=dsh)"
           python3 tests/integration/loopback.py \
             --work "$RUNNER_TEMP/dsh-work" \
             --out "$PWD/verify-out/loopback-compat" \
@@ -132,11 +163,59 @@ jobs:
           (cd "$RUNNER_TEMP/dsh-work/dsh" && \
             "$NODE26" "$RUNNER_TEMP/dsh-work/pnpm/bin/pnpm.cjs" run build:artifacts)
 
-      - name: Run full Desktop Host profile round-trip (oracle vs node-mbt --node-mbt-compat=dsh)
+      - name: Run full Desktop Host profile round-trip (Node v26.15.0 oracle)
+        id: rt_oracle
         run: |
-          set -o pipefail
-          "$NODE26" tests/integration/dsh_host_roundtrip.mjs "$NODE26" "$RUNNER_TEMP/dsh-work/dsh" | tee verify-out/host-roundtrip-oracle.json
-          "$NODE26" tests/integration/dsh_host_roundtrip.mjs "$PWD/dist/node-mbt" "$RUNNER_TEMP/dsh-work/dsh" --node-mbt-compat=dsh | tee verify-out/host-roundtrip-node-mbt.json
+          set +e
+          "$NODE26" tests/integration/dsh_host_roundtrip.mjs "$NODE26" "$RUNNER_TEMP/dsh-work/dsh" \
+            > verify-out/host-roundtrip-oracle.json 2> verify-out/host-roundtrip-oracle.stderr
+          RC=$?
+          set -e
+          echo "oracle_rc=$RC" | tee verify-out/host-roundtrip-oracle.rc
+          echo "rc=$RC" >> "$GITHUB_OUTPUT"
+          cat verify-out/host-roundtrip-oracle.json
+          if [ -s verify-out/host-roundtrip-oracle.stderr ]; then
+            echo "--- oracle stderr ---"
+            cat verify-out/host-roundtrip-oracle.stderr
+          fi
+
+      - name: Run full Desktop Host profile round-trip (dist/node-mbt --node-mbt-compat=dsh)
+        id: rt_node_mbt
+        run: |
+          set +e
+          "$NODE26" tests/integration/dsh_host_roundtrip.mjs "$PWD/dist/node-mbt" "$RUNNER_TEMP/dsh-work/dsh" --node-mbt-compat=dsh \
+            > verify-out/host-roundtrip-node-mbt.json 2> verify-out/host-roundtrip-node-mbt.stderr
+          RC=$?
+          set -e
+          echo "node_mbt_rc=$RC" | tee verify-out/host-roundtrip-node-mbt.rc
+          echo "rc=$RC" >> "$GITHUB_OUTPUT"
+          cat verify-out/host-roundtrip-node-mbt.json
+          if [ -s verify-out/host-roundtrip-node-mbt.stderr ]; then
+            echo "--- node-mbt stderr ---"
+            cat verify-out/host-roundtrip-node-mbt.stderr
+          fi
+
+      - name: Run make verify and record status
+        id: make_verify
+        run: |
+          set +e
+          timeout 1200 make verify > verify-out/make-verify.log 2>&1
+          RC=$?
+          set -e
+          echo "make_verify_rc=$RC" | tee verify-out/make-verify.rc
+          echo "rc=$RC" >> "$GITHUB_OUTPUT"
+          tail -n 60 verify-out/make-verify.log || true
+
+      - name: Enforce round-trip acceptance gate (oracle and node-mbt must both pass)
+        run: |
+          ORACLE_RC="${{ steps.rt_oracle.outputs.rc }}"
+          NODE_MBT_RC="${{ steps.rt_node_mbt.outputs.rc }}"
+          MAKE_VERIFY_RC="${{ steps.make_verify.outputs.rc }}"
+          echo "Summary: oracle_rc=$ORACLE_RC node_mbt_rc=$NODE_MBT_RC make_verify_rc=$MAKE_VERIFY_RC"
+          if [ "$ORACLE_RC" -ne 0 ] || [ "$NODE_MBT_RC" -ne 0 ]; then
+            echo "ERROR: Full Desktop Host round-trip failed (oracle_rc=$ORACLE_RC, node_mbt_rc=$NODE_MBT_RC)" >&2
+            exit 1
+          fi
 
       - name: Upload verification reports
         if: always()
