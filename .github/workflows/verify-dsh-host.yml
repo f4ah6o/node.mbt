@@ -123,6 +123,10 @@ jobs:
             --dsh-ready
 
       - name: Build full DSH desktop-host artifacts for full-profile round-trip
+        env:
+          CI: "1"
+          DSH_CLIENT_COMMIT_HASH: "5cbf6b8d614020bb10f4c1343b0f26c61a40767f"
+          DSH_TELEMETRY_DISABLED: "1"
         run: |
           set -o pipefail
           (cd "$RUNNER_TEMP/dsh-work/dsh" && \
