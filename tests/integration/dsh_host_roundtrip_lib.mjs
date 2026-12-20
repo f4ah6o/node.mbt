@@ -152,6 +152,15 @@ export function summarizeChildOutput(stdoutText, stderrText) {
   const out = typeof stdoutText === 'string' ? stdoutText : '';
   const err = typeof stderrText === 'string' ? stderrText : '';
   const countLines = text => (text.length === 0 ? 0 : text.split(/\r?\n/).filter(Boolean).length);
+  const stderrAssertionLines = err
+    .split(/\r?\n/)
+    .filter(
+      line =>
+        /Assertion\s+`.*'\s+failed|JS_FreeRuntime|\[nm-leak\]/i.test(line) &&
+        !/https?:\/\/|token=|secret=|cookie|dsh-desktop-session|bearer\s+/i.test(line),
+    )
+    .slice(0, 24)
+    .map(line => line.slice(0, 200));
   return {
     stdoutBytes: Buffer.byteLength(out, 'utf8'),
     stdoutLines: countLines(out),
@@ -159,6 +168,7 @@ export function summarizeChildOutput(stdoutText, stderrText) {
     stderrLines: countLines(err),
     stderrHasAssertionFailure: /Assertion\s+`.*'\s+failed|SIGABRT|Aborted/i.test(err),
     stderrHasUnhandledError: /Uncaught|Unhandled|ERR_/i.test(err),
+    ...(stderrAssertionLines.length > 0 ? { stderrAssertionLines } : {}),
   };
 }
 
