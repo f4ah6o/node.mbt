@@ -152,14 +152,16 @@ export function summarizeChildOutput(stdoutText, stderrText) {
   const out = typeof stdoutText === 'string' ? stdoutText : '';
   const err = typeof stderrText === 'string' ? stderrText : '';
   const countLines = text => (text.length === 0 ? 0 : text.split(/\r?\n/).filter(Boolean).length);
-  const stderrAssertionLines = err
+  const stderrAssertionLines = `${out}\n${err}`
     .split(/\r?\n/)
     .filter(
       line =>
-        /Assertion\s+`.*'\s+failed|JS_FreeRuntime|\[nm-leak\]/i.test(line) &&
+        /Assertion\s+`.*'\s+failed|JS_FreeRuntime|\[nm-leak\]|Object leaks:|Atom leaks:|String leaks:|ADDRESS\s+REFCNT|^\s*0x[0-9a-f]+\s+/i.test(
+          line,
+        ) &&
         !/https?:\/\/|token=|secret=|cookie|dsh-desktop-session|bearer\s+/i.test(line),
     )
-    .slice(0, 24)
+    .slice(0, 40)
     .map(line => line.slice(0, 200));
   return {
     stdoutBytes: Buffer.byteLength(out, 'utf8'),

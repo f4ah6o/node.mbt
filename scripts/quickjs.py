@@ -272,30 +272,8 @@ JSValue nm_qjs_pending(JSContext *ctx, JSModuleDef *m) {
     return list;
 }
 """
-# Emit a concise diagnostic on stderr before QuickJS's own shutdown asserts fire
-# when leaked objects or weakrefs remain in JS_FreeRuntime. Both asserts remain
-# fully enabled.
-adapt("""    assert(list_empty(&rt->gc_obj_list));
-    assert(list_empty(&rt->weakref_list));""", """    if (!list_empty(&rt->gc_obj_list) || !list_empty(&rt->weakref_list)) {
-        struct list_head *el;
-        int gc_count = 0, wr_count = 0, shown = 0;
-        list_for_each(el, &rt->gc_obj_list) {
-            JSGCObjectHeader *p = list_entry(el, JSGCObjectHeader, link);
-            gc_count++;
-            if (shown < 16) {
-                int cid = (p->gc_obj_type == JS_GC_OBJ_TYPE_JS_OBJECT) ? ((JSObject *)p)->class_id : -1;
-                fprintf(stderr, "[nm-leak] gc_obj[%d] type=%d ref=%d class_id=%d\\n",
-                        shown, (int)p->gc_obj_type, p->ref_count, cid);
-                shown++;
-            }
-        }
-        list_for_each(el, &rt->weakref_list) {
-            wr_count++;
-        }
-        fprintf(stderr, "[nm-leak] summary gc_objs=%d weakrefs=%d class_count=%d\\n",
-                gc_count, wr_count, rt->class_count);
-    }
-    assert(list_empty(&rt->gc_obj_list));
-    assert(list_empty(&rt->weakref_list));""")
+# Temporarily enable QuickJS's built-in DUMP_LEAKS diagnostic so JS_FreeRuntime
+# reports the exact leaked object/weakref types before its unmodified asserts fire.
+source = "#define DUMP_LEAKS 1\n" + source
 
 Path(sys.argv[2]).write_text(adapt_wasm(adapt_worker(adapt_utilities(adapt_async(source)))))
