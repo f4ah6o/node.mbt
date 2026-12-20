@@ -53,6 +53,7 @@ jobs:
 
       - name: Build dist/node-mbt and browser bundle
         run: |
+          set -o pipefail
           make -j"$(nproc)" all browser
           mkdir -p verify-out
           sha256sum dist/node-mbt | tee verify-out/node-mbt.sha256
@@ -62,23 +63,27 @@ jobs:
 
       - name: Minimal environment smoke test
         run: |
+          set -o pipefail
           OUT="$(env -i PATH=/nonexistent LANG=C.UTF-8 TZ=UTC dist/node-mbt -p '2 ** 10')"
           echo "minimal_env_output=$OUT" | tee verify-out/minimal-env.txt
           test "$OUT" = "1024"
 
       - name: Run MoonBit JS unit tests and core smoke suite
         run: |
+          set -o pipefail
           make test-js | tee verify-out/test-js.log
           make test-core | tee verify-out/test-core.log
 
       - name: Run DSH compat loader checks (Stages 2/3/4/6)
         run: |
-          python3 tests/loader/dsh_compat.py --exe dist/node-mbt --node "$NODE26" | tee verify-out/dsh-compat.log
+          set -o pipefail
+          python3 tests/loader/dsh_compat.py --runtime dist/node-mbt --node "$NODE26" --out verify-out/dsh-compat.json | tee verify-out/dsh-compat.log
 
       - name: Fetch and build pinned DeepSeek Harness upstream
         run: |
+          set -o pipefail
           mkdir -p "$RUNNER_TEMP/dsh-work" "$RUNNER_TEMP/dsh-archives"
-          python3 tests/integration/fetch.py --dir "$RUNNER_TEMP/dsh-archives"
+          python3 tests/integration/fetch.py --dsh "$RUNNER_TEMP/dsh-archives"
           python3 tests/integration/dsh.py \
             --work "$RUNNER_TEMP/dsh-work" \
             --archives "$RUNNER_TEMP/dsh-archives" \
@@ -91,6 +96,7 @@ jobs:
 
       - name: Run DSH Desktop Host loopback checks (default and --node-mbt-compat=dsh)
         run: |
+          set -o pipefail
           python3 tests/integration/loopback.py \
             --work "$RUNNER_TEMP/dsh-work" \
             --out "$PWD/verify-out/loopback-default" \
@@ -107,6 +113,7 @@ jobs:
 
       - name: Run full Desktop Host profile round-trip (oracle vs node-mbt --node-mbt-compat=dsh)
         run: |
+          set -o pipefail
           "$NODE26" tests/integration/dsh_host_roundtrip.mjs "$NODE26" "$RUNNER_TEMP/dsh-work/dsh" | tee verify-out/host-roundtrip-oracle.json
           "$NODE26" tests/integration/dsh_host_roundtrip.mjs "$PWD/dist/node-mbt" "$RUNNER_TEMP/dsh-work/dsh" --node-mbt-compat=dsh | tee verify-out/host-roundtrip-node-mbt.json
 
