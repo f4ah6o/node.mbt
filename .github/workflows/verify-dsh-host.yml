@@ -99,15 +99,21 @@ jobs:
             --dsh "$RUNNER_TEMP/dsh-work/dsh" \
             --out verify-out/dsh-compat.json | tee verify-out/dsh-compat.log
 
-      - name: Run DSH Desktop Host loopback checks (default and --node-mbt-compat=dsh)
+      - name: Run DSH Desktop Host loopback checks (default mode + --node-mbt-compat=dsh)
         run: |
           set -o pipefail
           python3 tests/integration/loopback.py \
             --work "$RUNNER_TEMP/dsh-work" \
             --out "$PWD/verify-out/loopback-default" \
             --node "$NODE26" \
-            --standalone-only "$PWD/dist/node-mbt" \
-            --dsh-ready
+            --standalone-only "$PWD/dist/node-mbt"
+          if "$NODE26" tests/integration/dsh_ready.mjs "$PWD/dist/node-mbt" "$RUNNER_TEMP/dsh-work/dsh" \
+              > verify-out/default-dsh-ready-isolation.log 2>&1; then
+            echo "ERROR: default mode unexpectedly passed dsh_ready without --node-mbt-compat=dsh" >&2
+            exit 1
+          else
+            echo "PASS: default mode stays isolated (dsh_ready requires --node-mbt-compat=dsh)"
+          fi
           python3 tests/integration/loopback.py \
             --work "$RUNNER_TEMP/dsh-work" \
             --out "$PWD/verify-out/loopback-compat" \
@@ -122,12 +128,18 @@ jobs:
           "$NODE26" tests/integration/dsh_host_roundtrip.mjs "$NODE26" "$RUNNER_TEMP/dsh-work/dsh" | tee verify-out/host-roundtrip-oracle.json
           "$NODE26" tests/integration/dsh_host_roundtrip.mjs "$PWD/dist/node-mbt" "$RUNNER_TEMP/dsh-work/dsh" --node-mbt-compat=dsh | tee verify-out/host-roundtrip-node-mbt.json
 
-      - name: Upload dist/node-mbt and verification reports
+      - name: Upload verification reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: node-mbt-dsh-host-verification
-          path: |
-            dist/node-mbt
-            verify-out/
+          name: node-mbt-dsh-host-reports
+          path: verify-out/
+          retention-days: 14
+
+      - name: Upload dist/node-mbt binary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: node-mbt-binary
+          path: dist/node-mbt
           retention-days: 14
