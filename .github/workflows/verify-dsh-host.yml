@@ -122,6 +122,13 @@ jobs:
             --standalone-arg=--node-mbt-compat=dsh \
             --dsh-ready
 
+      - name: Build full DSH desktop-host artifacts for full-profile round-trip
+        run: |
+          set -o pipefail
+          (cd "$RUNNER_TEMP/dsh-work/dsh" && \
+            "$NODE26" "$RUNNER_TEMP/dsh-work/pnpm/bin/pnpm.cjs" run build:artifacts && \
+            "$NODE26" "$RUNNER_TEMP/dsh-work/pnpm/bin/pnpm.cjs" --filter ./apps/desktop-host build)
+
       - name: Run full Desktop Host profile round-trip (oracle vs node-mbt --node-mbt-compat=dsh)
         run: |
           set -o pipefail
