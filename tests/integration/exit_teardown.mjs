@@ -37,7 +37,7 @@ runCase(
   const zlib = require('node:zlib');
   const { DatabaseSync } = require('node:sqlite');
   const db = new DatabaseSync(':memory:');
-  db.exec('CREATE TABLE t (k TEXT); INSERT INTO t VALUES ("ok")');
+  db.exec("CREATE TABLE t (k TEXT); INSERT INTO t VALUES ('ok')");
   const obj = { tag: 'weak' };
   const wr = new WeakRef(obj);
   const compressed = zlib.zstdCompressSync(Buffer.from('hello teardown'));
