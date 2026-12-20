@@ -130,8 +130,7 @@ jobs:
         run: |
           set -o pipefail
           (cd "$RUNNER_TEMP/dsh-work/dsh" && \
-            "$NODE26" "$RUNNER_TEMP/dsh-work/pnpm/bin/pnpm.cjs" run build:artifacts && \
-            "$NODE26" "$RUNNER_TEMP/dsh-work/pnpm/bin/pnpm.cjs" --filter ./apps/desktop-host build)
+            "$NODE26" "$RUNNER_TEMP/dsh-work/pnpm/bin/pnpm.cjs" run build:artifacts)
 
       - name: Run full Desktop Host profile round-trip (oracle vs node-mbt --node-mbt-compat=dsh)
         run: |
