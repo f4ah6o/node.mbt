@@ -334,9 +334,8 @@ jobs:
             cat verify-out/host-roundtrip-node-mbt.stderr
           fi
 
-      - name: Diagnostic QuickJS leak dump (separate dist/node-mbt-diag, only on node-mbt failure)
+      - name: Diagnostic QuickJS leak/relink verification (separate dist/node-mbt-diag)
         id: diag
-        if: steps.rt_node_mbt.outputs.rc != '0'
         run: |
           set +e
           mkdir -p verify-diag-out
@@ -383,7 +382,7 @@ jobs:
           retention-days: 14
 
       - name: Upload diagnostic reports (separate from normal reports)
-        if: always() && steps.rt_node_mbt.outputs.rc != '0'
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: node-mbt-dsh-host-diagnostic-reports
@@ -445,7 +444,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: node-mbt-verify-inputs
-          path: .
+          path: build
 
       - name: Verify downloaded normal binary SHA-256
         run: |

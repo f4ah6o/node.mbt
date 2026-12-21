@@ -151,6 +151,7 @@ const SENSITIVE_LINE_RE = /https?:\/\/|token=|secret=|cookie|dsh-desktop-session
 const NM_LEAK_GC_RE = /^(?:nm-leak:|\[nm-leak\])\s+gc_type=(\d+)\s+ref=(-?\d+)/;
 const NM_LEAK_OBJ_RE = /^(?:nm-leak:|\[nm-leak\])\s+obj\s+class=(\d+)\s+\(([^)]+)\)\s+ref=(-?\d+)/;
 const NM_LEAK_SUMMARY_RE = /^(?:nm-leak:|\[nm-leak\])\s+summary\s+total=(\d+)\s+truncated=(\d+)/;
+const NM_RELINK_RE = /^nm-relink:\s+mod_id=(\d+)\s+idx=(-?\d+)\s+old_id=(\d+)\s+old_origin=(\d+)\s+new_id=(\d+)\s+new_origin=(\d+)$/;
 const UV_LOOP_CLOSE_RE = /^node-mbt:\s+uv_loop_close\s+returned\s+(-?\d+)(?:\s+\(([^)]+)\))?/;
 
 /**
@@ -168,6 +169,9 @@ export function summarizeChildOutput(stdoutText, stderrText) {
   const quickjsLeaks = [];
   let quickjsLeakTotal = null;
   let quickjsLeakTruncated = false;
+  const quickjsRelinks = [];
+  let quickjsRelinkCount = 0;
+  let quickjsRelinkTruncated = false;
   let uvLoopClose = null;
   const stderrAssertionLines = [];
   let assertionLinesTruncated = false;
@@ -218,6 +222,24 @@ export function summarizeChildOutput(stdoutText, stderrText) {
       continue;
     }
 
+    const relinkMatch = NM_RELINK_RE.exec(line);
+    if (relinkMatch) {
+      quickjsRelinkCount += 1;
+      if (quickjsRelinks.length < 40) {
+        quickjsRelinks.push({
+          modId: Number(relinkMatch[1]),
+          idx: Number(relinkMatch[2]),
+          oldId: Number(relinkMatch[3]),
+          oldOrigin: Number(relinkMatch[4]),
+          newId: Number(relinkMatch[5]),
+          newOrigin: Number(relinkMatch[6]),
+        });
+      } else {
+        quickjsRelinkTruncated = true;
+      }
+      continue;
+    }
+
     const uvMatch = UV_LOOP_CLOSE_RE.exec(line);
     if (uvMatch) {
       const rc = Number(uvMatch[1]);
@@ -255,6 +277,16 @@ export function summarizeChildOutput(stdoutText, stderrText) {
             count: quickjsLeakTotal ?? quickjsLeaks.length,
             truncated: quickjsLeakTruncated,
             entries: quickjsLeaks,
+          },
+        }
+      : {}),
+    ...(quickjsRelinkCount > 0
+      ? {
+          quickjsRelinks: {
+            observed: true,
+            count: quickjsRelinkCount,
+            truncated: quickjsRelinkTruncated,
+            entries: quickjsRelinks,
           },
         }
       : {}),

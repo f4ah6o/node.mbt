@@ -402,3 +402,21 @@ test('R3 counterexample: 3-point count mismatch between run1.conversation and mo
   assert.equal(res.ok, false);
   assert.ok(res.errors.some(e => e.includes('mockBeforeRestart: mismatch with run1.conversation')));
 });
+
+test('R4 diagnostics: retain structured QuickJS nm-relink lines without failing clean summary', () => {
+  const diag = summarizeChildOutput(
+    '',
+    'nm-relink: mod_id=9 idx=40 old_id=682 old_origin=8 new_id=900 new_origin=3\nnode-mbt: uv_loop_close returned 0 (OK)\n',
+  );
+  assert.deepEqual(diag.quickjsRelinks, {
+    observed: true,
+    count: 1,
+    truncated: false,
+    entries: [{ modId: 9, idx: 40, oldId: 682, oldOrigin: 8, newId: 900, newOrigin: 3 }],
+  });
+  assert.equal(diag.quickjsLeaks, undefined);
+  assert.equal(diag.stderrHasAssertionFailure, false);
+  const s = makeValidSummary();
+  s.run1.diagnostics = diag;
+  assert.equal(validateRoundtripSummary(s).ok, true);
+});
