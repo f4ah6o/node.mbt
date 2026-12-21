@@ -287,3 +287,16 @@ python3 tests/integration/status.py --results "$work/results" \
 
 未実施の追加グループは `--extra-apps` を省略できる。指定した場合は同じ実行ファイルを
 使ったかどうかも、path 試験時のバイナリと各アプリ試験時のバイナリの SHA-256 で照合する。
+
+## R3 ラウンドトリップ検証・診断分離・統合証跡（`integration-evidence.json` v1）
+
+```sh
+export NODE26=/path/to/node-v26.15.0-linux-x64/bin/node
+"$NODE26" --test tests/integration/dsh_host_roundtrip.test.mjs tests/integration/integration_evidence.test.mjs
+"$NODE26" tests/integration/exit_teardown.mjs "$PWD/dist/node-mbt"
+"$NODE26" tests/integration/exit_teardown.mjs "$PWD/dist/node-mbt" --node-mbt-compat=dsh
+```
+
+- `tests/integration/dsh_host_roundtrip_lib.mjs` は `nm-leak:` 構造化リーク行、`node-mbt: uv_loop_close returned <rc>`（`0` とエラーの両方を未観測と区別）、`signal === null` の明示要求、`workError === null`、アサーション診断共存の拒否、非負安全整数による要求件数検証、および `run1.conversation`・`mockBeforeRestart`・`mockSummary` の 3 時点整合を検査します。
+- `tests/integration/integration_evidence.mjs` は 4 担当共通契約 R3（`schemaVersion: 1`、`checks[].id`: `node.host.roundtrip` / `node.host.cleanExit` / `node.verify`）の JSON を生成し、成功・失敗・診断ビルド失敗・ハッシュ不一致の 4 経路で採用可否（`adoptionAllowed`）を判定します。
+- 採用判定を通らない成果物は `classification: "diagnostic-only"` として扱い、`node-mbt-binary` として公開しません。

@@ -44,6 +44,10 @@ function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+function isNonNegativeSafeInt(value) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
 /**
  * Matches apps/desktop/src/host-process.ts#L108-L126 (5cbf6b8d):
  * - session === null is valid
@@ -143,26 +147,100 @@ export function validateDesktopHostEvent(msg) {
   }
 }
 
+const SENSITIVE_LINE_RE = /https?:\/\/|token=|secret=|cookie|dsh-desktop-session|bearer\s+/i;
+const NM_LEAK_GC_RE = /^(?:nm-leak:|\[nm-leak\])\s+gc_type=(\d+)\s+ref=(-?\d+)/;
+const NM_LEAK_OBJ_RE = /^(?:nm-leak:|\[nm-leak\])\s+obj\s+class=(\d+)\s+\(([^)]+)\)\s+ref=(-?\d+)/;
+const NM_LEAK_SUMMARY_RE = /^(?:nm-leak:|\[nm-leak\])\s+summary\s+total=(\d+)\s+truncated=(\d+)/;
+const UV_LOOP_CLOSE_RE = /^node-mbt:\s+uv_loop_close\s+returned\s+(-?\d+)(?:\s+\(([^)]+)\))?/;
+
 /**
- * Summarize child stdout/stderr into safe numeric diagnostic fields only.
- * Never embeds raw child stdout/stderr text so self-generated Host tokens
- * (such as ephemeral Web URL query tokens) cannot leak into CI logs or artifacts.
+ * Summarize child stdout/stderr into safe structured diagnostic fields only.
+ * Never embeds raw child stdout/stderr text, heap addresses, or arbitrary strings
+ * so self-generated Host tokens (such as ephemeral Web URL query tokens) cannot leak
+ * into CI logs or artifacts.
  */
 export function summarizeChildOutput(stdoutText, stderrText) {
   const out = typeof stdoutText === 'string' ? stdoutText : '';
   const err = typeof stderrText === 'string' ? stderrText : '';
   const countLines = text => (text.length === 0 ? 0 : text.split(/\r?\n/).filter(Boolean).length);
-  const stderrAssertionLines = `${out}\n${err}`
-    .split(/\r?\n/)
-    .filter(
-      line =>
-        /Assertion\s+`.*'\s+failed|JS_FreeRuntime|\[nm-leak\]|Object leaks:|Atom leaks:|String leaks:|ADDRESS\s+REFCNT|^\s*0x[0-9a-f]+\s+/i.test(
-          line,
-        ) &&
-        !/https?:\/\/|token=|secret=|cookie|dsh-desktop-session|bearer\s+/i.test(line),
-    )
-    .slice(0, 40)
-    .map(line => line.slice(0, 200));
+  const allLines = `${out}\n${err}`.split(/\r?\n/);
+
+  const quickjsLeaks = [];
+  let quickjsLeakTotal = null;
+  let quickjsLeakTruncated = false;
+  let uvLoopClose = null;
+  const stderrAssertionLines = [];
+  let assertionLinesTruncated = false;
+
+  for (const rawLine of allLines) {
+    const line = rawLine.trim();
+    if (!line || SENSITIVE_LINE_RE.test(line)) continue;
+
+    const gcMatch = NM_LEAK_GC_RE.exec(line);
+    if (gcMatch) {
+      if (quickjsLeaks.length < 40) {
+        quickjsLeaks.push({
+          kind: 'gc_type',
+          gcType: Number(gcMatch[1]),
+          refCount: Number(gcMatch[2]),
+        });
+      } else {
+        quickjsLeakTruncated = true;
+      }
+      if (stderrAssertionLines.length < 40) stderrAssertionLines.push(line.slice(0, 200));
+      else assertionLinesTruncated = true;
+      continue;
+    }
+
+    const objMatch = NM_LEAK_OBJ_RE.exec(line);
+    if (objMatch) {
+      if (quickjsLeaks.length < 40) {
+        quickjsLeaks.push({
+          kind: 'object',
+          classId: Number(objMatch[1]),
+          className: objMatch[2].slice(0, 64),
+          refCount: Number(objMatch[3]),
+        });
+      } else {
+        quickjsLeakTruncated = true;
+      }
+      if (stderrAssertionLines.length < 40) stderrAssertionLines.push(line.slice(0, 200));
+      else assertionLinesTruncated = true;
+      continue;
+    }
+
+    const sumMatch = NM_LEAK_SUMMARY_RE.exec(line);
+    if (sumMatch) {
+      quickjsLeakTotal = Number(sumMatch[1]);
+      if (Number(sumMatch[2]) !== 0) quickjsLeakTruncated = true;
+      if (stderrAssertionLines.length < 40) stderrAssertionLines.push(line.slice(0, 200));
+      else assertionLinesTruncated = true;
+      continue;
+    }
+
+    const uvMatch = UV_LOOP_CLOSE_RE.exec(line);
+    if (uvMatch) {
+      const rc = Number(uvMatch[1]);
+      uvLoopClose = {
+        observed: true,
+        rc,
+        error: rc === 0 ? null : (uvMatch[2] || 'unknown').slice(0, 80),
+      };
+      if (stderrAssertionLines.length < 40) stderrAssertionLines.push(line.slice(0, 200));
+      else assertionLinesTruncated = true;
+      continue;
+    }
+
+    if (
+      /Assertion\s+`.*'\s+failed|JS_FreeRuntime|^(?:nm-leak:|\[nm-leak\])|Object leaks:|Atom leaks:|String leaks:/i.test(
+        line,
+      )
+    ) {
+      if (stderrAssertionLines.length < 40) stderrAssertionLines.push(line.slice(0, 200));
+      else assertionLinesTruncated = true;
+    }
+  }
+
   return {
     stdoutBytes: Buffer.byteLength(out, 'utf8'),
     stdoutLines: countLines(out),
@@ -170,7 +248,19 @@ export function summarizeChildOutput(stdoutText, stderrText) {
     stderrLines: countLines(err),
     stderrHasAssertionFailure: /Assertion\s+`.*'\s+failed|SIGABRT|Aborted/i.test(err),
     stderrHasUnhandledError: /Uncaught|Unhandled|ERR_/i.test(err),
+    ...(quickjsLeaks.length > 0 || quickjsLeakTotal !== null
+      ? {
+          quickjsLeaks: {
+            observed: true,
+            count: quickjsLeakTotal ?? quickjsLeaks.length,
+            truncated: quickjsLeakTruncated,
+            entries: quickjsLeaks,
+          },
+        }
+      : {}),
+    ...(uvLoopClose !== null ? { uvLoopClose } : {}),
     ...(stderrAssertionLines.length > 0 ? { stderrAssertionLines } : {}),
+    ...(assertionLinesTruncated ? { stderrAssertionLinesTruncated: true } : {}),
   };
 }
 
@@ -181,8 +271,8 @@ export function summarizeChildOutput(stdoutText, stderrText) {
  */
 export function validateHostLifecycle(events, code, signal) {
   const errors = [];
-  if (signal !== null && signal !== undefined) {
-    errors.push(`unexpected signal: ${signal}`);
+  if (signal !== null) {
+    errors.push(`signal must be explicitly null, got ${signal}`);
   }
   if (code !== 0) {
     errors.push(`non-zero exit code: ${code}`);
@@ -276,11 +366,33 @@ export function validateAuthProbes(auth, label) {
   return errors;
 }
 
+function validateCountObject(obj, label, errors) {
+  if (!isPlainObject(obj)) {
+    errors.push(`missing ${label}`);
+    return false;
+  }
+  let valid = true;
+  for (const field of ['totalRequests', 'conversationRequests', 'titleRequests']) {
+    if (!isNonNegativeSafeInt(obj[field])) {
+      errors.push(`${label}.${field} must be a non-negative safe integer, got ${JSON.stringify(obj[field])}`);
+      valid = false;
+    }
+  }
+  if (valid && obj.totalRequests !== obj.conversationRequests + obj.titleRequests) {
+    errors.push(
+      `${label}: totalRequests (${obj.totalRequests}) !== conversationRequests + titleRequests (${obj.conversationRequests + obj.titleRequests})`,
+    );
+    valid = false;
+  }
+  return valid;
+}
+
 /**
- * Full Section 3 acceptance validation for a DSH Desktop Host round-trip summary.
+ * Full Section 3 / R3 acceptance validation for a DSH Desktop Host round-trip summary.
  * Rejects Run 50625845119-style false passes, missing/unverified Zstd persistence,
  * post-restart replay (conversation or total requests), final mockSummary mismatch,
- * IPC errors, raw stdout/stderr dumps, or secret leakage.
+ * IPC errors, workError, assertion/leak/uv_loop_close diagnostics, non-integer or
+ * negative counts, 3-point count drift, raw stdout/stderr dumps, or secret leakage.
  */
 export function validateRoundtripSummary(summary, secrets = []) {
   const errors = [];
@@ -297,12 +409,31 @@ export function validateRoundtripSummary(summary, secrets = []) {
     if ('stdout' in run || 'stderr' in run) {
       errors.push(`${key}: raw stdout/stderr must not be included in summary`);
     }
+    if ('workError' in run && run.workError !== null) {
+      errors.push(`${key}: workError must be null, got ${redactSecrets(run.workError, secrets)}`);
+    }
+    if (isPlainObject(run.diagnostics)) {
+      if (run.diagnostics.stderrHasAssertionFailure === true) {
+        errors.push(`${key}: assertion failure recorded in diagnostics`);
+      }
+      if (isPlainObject(run.diagnostics.quickjsLeaks) && run.diagnostics.quickjsLeaks.count > 0) {
+        errors.push(`${key}: QuickJS leaks recorded in diagnostics (count=${run.diagnostics.quickjsLeaks.count})`);
+      }
+      if (
+        isPlainObject(run.diagnostics.uvLoopClose) &&
+        run.diagnostics.uvLoopClose.observed === true &&
+        run.diagnostics.uvLoopClose.rc !== 0
+      ) {
+        errors.push(`${key}: uv_loop_close returned non-zero (${run.diagnostics.uvLoopClose.rc})`);
+      }
+    }
     const lc = validateHostLifecycle(run.events, run.code, run.signal);
     for (const err of lc.errors) errors.push(`${key}: ${err}`);
     for (const err of validateAuthProbes(run.auth, key)) errors.push(err);
   }
 
   const conv = summary.run1?.conversation;
+  let convCountsValid = false;
   if (!isPlainObject(conv)) {
     errors.push('run1: missing conversation result');
   } else {
@@ -318,11 +449,19 @@ export function validateRoundtripSummary(summary, secrets = []) {
     if (conv.waitReason !== 'idle' || conv.running !== false) {
       errors.push(`run1: session did not reach idle (reason=${conv.waitReason}, running=${conv.running})`);
     }
-    if (conv.mockConversationRequests !== 1) {
+    if (!isNonNegativeSafeInt(conv.mockConversationRequests) || conv.mockConversationRequests !== 1) {
       errors.push(
-        `run1: expected exactly 1 mock conversation request (excluding title-gen), got ${conv.mockConversationRequests}`,
+        `run1: expected exactly 1 mock conversation request (excluding title-gen), got ${JSON.stringify(conv.mockConversationRequests)}`,
       );
     }
+    if ('mockTitleRequests' in conv && !isNonNegativeSafeInt(conv.mockTitleRequests)) {
+      errors.push(
+        `run1: mockTitleRequests must be a non-negative safe integer, got ${JSON.stringify(conv.mockTitleRequests)}`,
+      );
+    }
+    convCountsValid =
+      isNonNegativeSafeInt(conv.mockConversationRequests) &&
+      isNonNegativeSafeInt(conv.mockTitleRequests);
     if (conv.userMessagePresent !== true) {
       errors.push('run1: persisted events missing unique user prompt');
     }
@@ -335,13 +474,13 @@ export function validateRoundtripSummary(summary, secrets = []) {
   }
 
   const persist = summary.run1?.persistence;
-  if (!isPlainObject(persist) || !(persist.sessionFilesCount > 0)) {
+  if (!isPlainObject(persist) || !(isNonNegativeSafeInt(persist.sessionFilesCount) && persist.sessionFilesCount > 0)) {
     errors.push('run1: no persisted session files found in DSH_HOME');
   } else {
-    if (!(persist.zstdFilesCount > 0)) {
+    if (!(isNonNegativeSafeInt(persist.zstdFilesCount) && persist.zstdFilesCount > 0)) {
       errors.push(`run1: expected at least 1 Zstd-compressed persisted file, got ${persist.zstdFilesCount}`);
     }
-    if (!(persist.zstdDecompressedCount > 0)) {
+    if (!(isNonNegativeSafeInt(persist.zstdDecompressedCount) && persist.zstdDecompressedCount > 0)) {
       errors.push(
         `run1: expected at least 1 Zstd file to decompress cleanly, got ${persist.zstdDecompressedCount}`,
       );
@@ -369,54 +508,55 @@ export function validateRoundtripSummary(summary, secrets = []) {
     }
     if (restore.newMockConversationRequests !== 0) {
       errors.push(
-        `run2: unexpected replay on restart (newMockConversationRequests=${restore.newMockConversationRequests})`,
+        `run2: unexpected replay on restart (newMockConversationRequests=${JSON.stringify(restore.newMockConversationRequests)})`,
       );
     }
     if (restore.newMockTotalRequests !== 0) {
       errors.push(
-        `run2: unexpected mock requests on restart (newMockTotalRequests=${restore.newMockTotalRequests})`,
+        `run2: unexpected mock requests on restart (newMockTotalRequests=${JSON.stringify(restore.newMockTotalRequests)})`,
       );
     }
   }
 
   const mockSummary = summary.mockSummary;
-  if (!isPlainObject(mockSummary)) {
-    errors.push('missing final mockSummary');
-  } else {
-    if (mockSummary.conversationRequests !== 1) {
-      errors.push(
-        `mockSummary: expected final conversationRequests === 1, got ${mockSummary.conversationRequests}`,
-      );
-    }
-    if (
-      typeof mockSummary.totalRequests === 'number' &&
-      typeof mockSummary.conversationRequests === 'number' &&
-      typeof mockSummary.titleRequests === 'number' &&
-      mockSummary.totalRequests !== mockSummary.conversationRequests + mockSummary.titleRequests
-    ) {
-      errors.push(
-        `mockSummary: totalRequests (${mockSummary.totalRequests}) !== conversationRequests + titleRequests (${mockSummary.conversationRequests + mockSummary.titleRequests})`,
-      );
-    }
-    if (isPlainObject(summary.mockBeforeRestart)) {
-      const deltaTotal = mockSummary.totalRequests - summary.mockBeforeRestart.totalRequests;
-      const deltaConv = mockSummary.conversationRequests - summary.mockBeforeRestart.conversationRequests;
-      const deltaTitle = mockSummary.titleRequests - summary.mockBeforeRestart.titleRequests;
-      if (deltaTotal !== 0 || deltaConv !== 0 || deltaTitle !== 0) {
-        errors.push(
-          `mockSummary: unexpected requests after restart (deltaTotal=${deltaTotal}, deltaConv=${deltaConv}, deltaTitle=${deltaTitle})`,
-        );
+  const mockSummaryValid = validateCountObject(mockSummary, 'mockSummary', errors);
+  if (isPlainObject(mockSummary) && mockSummary.conversationRequests !== 1) {
+    errors.push(
+      `mockSummary: expected final conversationRequests === 1, got ${JSON.stringify(mockSummary.conversationRequests)}`,
+    );
+  }
+  if (mockSummaryValid) {
+    if ('mockBeforeRestart' in summary && summary.mockBeforeRestart !== undefined) {
+      const beforeValid = validateCountObject(summary.mockBeforeRestart, 'mockBeforeRestart', errors);
+      if (beforeValid) {
+        const before = summary.mockBeforeRestart;
+        const deltaTotal = mockSummary.totalRequests - before.totalRequests;
+        const deltaConv = mockSummary.conversationRequests - before.conversationRequests;
+        const deltaTitle = mockSummary.titleRequests - before.titleRequests;
+        if (deltaTotal !== 0 || deltaConv !== 0 || deltaTitle !== 0) {
+          errors.push(
+            `mockSummary: unexpected requests after restart (deltaTotal=${deltaTotal}, deltaConv=${deltaConv}, deltaTitle=${deltaTitle})`,
+          );
+        }
+        if (convCountsValid) {
+          if (
+            before.conversationRequests !== conv.mockConversationRequests ||
+            before.titleRequests !== conv.mockTitleRequests
+          ) {
+            errors.push(
+              `mockBeforeRestart: mismatch with run1.conversation (before conv=${before.conversationRequests}/title=${before.titleRequests}, run1 conv=${conv.mockConversationRequests}/title=${conv.mockTitleRequests})`,
+            );
+          }
+        }
       }
-    } else if (
-      isPlainObject(conv) &&
-      typeof conv.mockConversationRequests === 'number' &&
-      typeof conv.mockTitleRequests === 'number' &&
-      typeof mockSummary.totalRequests === 'number'
-    ) {
+    } else if (convCountsValid) {
       const run1Total = conv.mockConversationRequests + conv.mockTitleRequests;
-      if (mockSummary.totalRequests !== run1Total) {
+      if (
+        mockSummary.totalRequests !== run1Total ||
+        mockSummary.titleRequests !== conv.mockTitleRequests
+      ) {
         errors.push(
-          `mockSummary: unexpected requests between restore and shutdown (final totalRequests=${mockSummary.totalRequests}, run1 total=${run1Total})`,
+          `mockSummary: unexpected requests between restore and shutdown (final total=${mockSummary.totalRequests}/title=${mockSummary.titleRequests}, run1 total=${run1Total}/title=${conv.mockTitleRequests})`,
         );
       }
     }

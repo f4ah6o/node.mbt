@@ -305,3 +305,100 @@ test('counterexample: delayed title request between restore and shutdown is reje
   assert.equal(res2.ok, false);
   assert.ok(res2.errors.some(e => e.includes('unexpected requests after restart')));
 });
+
+test('R3 diagnostics: retain structured QuickJS nm-leak prefix with gcType and refCount', () => {
+  const record = 'nm-leak: gc_type=4 ref=2';
+  const signal = summarizeChildOutput('', record);
+  const other = summarizeChildOutput('', 'x'.repeat(record.length));
+  assert.notDeepEqual(signal, other);
+  assert.equal(signal.quickjsLeaks?.observed, true);
+  assert.equal(signal.quickjsLeaks?.count, 1);
+  assert.equal(signal.quickjsLeaks?.truncated, false);
+  assert.deepEqual(signal.quickjsLeaks?.entries, [{ kind: 'gc_type', gcType: 4, refCount: 2 }]);
+
+  const s = makeValidSummary();
+  s.run1.diagnostics = signal;
+  const res = validateRoundtripSummary(s);
+  assert.equal(res.ok, false);
+  assert.ok(res.errors.some(e => e.includes('QuickJS leaks recorded')));
+});
+
+test('R3 diagnostics: retain uv_loop_close rc for both error (-16) and explicit diagnostic ok (0)', () => {
+  const errRecord = 'node-mbt: uv_loop_close returned -16 (resource busy or locked)';
+  const errDiag = summarizeChildOutput('', errRecord);
+  const other = summarizeChildOutput('', 'x'.repeat(errRecord.length));
+  assert.notDeepEqual(errDiag, other);
+  assert.deepEqual(errDiag.uvLoopClose, {
+    observed: true,
+    rc: -16,
+    error: 'resource busy or locked',
+  });
+
+  const s = makeValidSummary();
+  s.run2.diagnostics = errDiag;
+  const res = validateRoundtripSummary(s);
+  assert.equal(res.ok, false);
+  assert.ok(res.errors.some(e => e.includes('uv_loop_close returned non-zero (-16)')));
+
+  // Explicit rc=0 in diagnostic build is distinguishable from unobserved stderr
+  const okDiag = summarizeChildOutput('', 'node-mbt: uv_loop_close returned 0 (OK)');
+  assert.deepEqual(okDiag.uvLoopClose, { observed: true, rc: 0, error: null });
+  assert.equal(summarizeChildOutput('', '').uvLoopClose, undefined);
+});
+
+test('R3 counterexample: missing run2.signal (undefined) is rejected; explicit null required', () => {
+  const s = makeValidSummary();
+  assert.equal(validateRoundtripSummary(s).ok, true);
+  delete s.run2.signal;
+  const res = validateRoundtripSummary(s);
+  assert.equal(res.ok, false);
+  assert.ok(res.errors.some(e => e.includes('signal must be explicitly null')));
+});
+
+test('R3 counterexample: non-null workError cannot authorize adoption from JSON', () => {
+  const s = makeValidSummary();
+  assert.equal(validateRoundtripSummary(s).ok, true);
+  s.run2.workError = 'fixture-error';
+  const res = validateRoundtripSummary(s);
+  assert.equal(res.ok, false);
+  assert.ok(res.errors.some(e => e.includes('workError must be null')));
+});
+
+test('R3 counterexample: code=0 with assertion diagnostic in summary is rejected', () => {
+  const s = makeValidSummary();
+  assert.equal(validateRoundtripSummary(s).ok, true);
+  s.run1.diagnostics = summarizeChildOutput('', "Assertion `failed' failed.");
+  const res = validateRoundtripSummary(s);
+  assert.equal(res.ok, false);
+  assert.ok(res.errors.some(e => e.includes('assertion failure recorded')));
+});
+
+test('R3 counterexample: negative request counts cannot cancel out', () => {
+  const s = makeValidSummary();
+  s.run1.conversation.mockTitleRequests = -1;
+  s.mockBeforeRestart = { totalRequests: 0, conversationRequests: 1, titleRequests: -1 };
+  s.mockSummary = { totalRequests: 0, conversationRequests: 1, titleRequests: -1 };
+  const res = validateRoundtripSummary(s);
+  assert.equal(res.ok, false);
+  assert.ok(res.errors.some(e => e.includes('non-negative safe integer')));
+});
+
+test('R3 counterexample: stringified counts cannot pass by numeric coercion', () => {
+  const s = makeValidSummary();
+  s.mockBeforeRestart = { totalRequests: 2, conversationRequests: 1, titleRequests: 1 };
+  s.run1.conversation.mockTitleRequests = 1;
+  s.mockSummary = { totalRequests: 2, conversationRequests: 1, titleRequests: '1' };
+  const res = validateRoundtripSummary(s);
+  assert.equal(res.ok, false);
+  assert.ok(res.errors.some(e => e.includes('mockSummary.titleRequests must be a non-negative safe integer')));
+});
+
+test('R3 counterexample: 3-point count mismatch between run1.conversation and mockBeforeRestart is rejected', () => {
+  const s = makeValidSummary();
+  s.run1.conversation.mockTitleRequests = 2;
+  s.mockBeforeRestart = { totalRequests: 2, conversationRequests: 1, titleRequests: 1 };
+  s.mockSummary = { totalRequests: 2, conversationRequests: 1, titleRequests: 1 };
+  const res = validateRoundtripSummary(s);
+  assert.equal(res.ok, false);
+  assert.ok(res.errors.some(e => e.includes('mockBeforeRestart: mismatch with run1.conversation')));
+});

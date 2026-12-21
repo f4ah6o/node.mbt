@@ -94,3 +94,9 @@ TLS は試験ごとの一時証明書で検証します。
 既知の差や未実行項目がある場合も後続の試験を実行し、最後に非ゼロで終了します。
 表示されたディレクトリの `verification.json` に各コマンドの終了コード、出力ファイル、実行ファイルのハッシュと集計が入ります。
 ブラウザと最小環境の結果は独立版の件数に含めません。
+
+## 診断ビルドの分離と単一通常版検証（R3）
+
+- 通常ビルドは `make -j4 all`（出力: `dist/node-mbt`、`NM_DUMP_LEAKS=0`）に固定し、診断ビルドは `make -j4 diag`（出力: `dist/node-mbt-diag`、`NM_DUMP_LEAKS=1`）へ分離しています。`Makefile` は `build/flags.stamp` でフラグ切替を自動検知し、通常版と診断版でオブジェクトを再利用しません。`make dist/node-mbt NM_DUMP_LEAKS=1` は明示エラーで拒否されます。
+- `python3 scripts/verify.py --prebuilt`（または `NM_VERIFY_SKIP_BUILD=1`）で、事前にビルドした単一の通常版 `dist/node-mbt` を再ビルドせずに `make verify` へ通し、前後の SHA-256 とバイト数の一致を `verification.json` へ記録できます。
+- CI（`.github/workflows/verify-dsh-host.yml`）では `build-normal` → `verify-dsh-host` / `verify-full-suite` → `evaluate-adoption` の 4 ジョブ構成で単一通常版の SHA-256 を全段照合し、`integration-evidence.json`（`schemaVersion: 1`）を生成します。採用用 `node-mbt-binary` は全必須検査（`node.host.roundtrip`・`node.host.cleanExit`・`node.verify`）が PASS かつハッシュ一致の場合のみ公開します。
