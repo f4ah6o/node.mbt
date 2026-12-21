@@ -1,6 +1,9 @@
 name: Verify Node.mbt DSH Host Runtime
 
 on:
+  push:
+    branches:
+      - gemini/neon-c-node-mbt-ci-verify
   pull_request:
     branches: [main]
   workflow_dispatch:
