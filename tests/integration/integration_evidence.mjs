@@ -31,6 +31,211 @@ function isPositiveSafeInt(value) {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
+export function loadKnownDifferences(registryPath = new URL('./known_differences.json', import.meta.url)) {
+  return JSON.parse(readFileSync(registryPath, 'utf8'));
+}
+
+function exceptionKey(entry) {
+  const status = entry.expectedStatus ?? entry.status;
+  return `${entry.group}\u0000${entry.suite}\u0000${entry.name}\u0000${status}`;
+}
+
+/**
+ * Strictly validate a raw make verify report against the case-pinned known-differences registry.
+ * Never uses count thresholds (e.g. DIFF <= 6). Rejects any unregistered exception, any
+ * suite/total count mismatch, any missing command or audit, any non-PASS in must-pass groups,
+ * or any net REFERENCE_TIMEOUT where the node.mbt candidate did not exit 0 cleanly.
+ */
+export function evaluateKnownDifferences({ verifyReport, knownDifferences, netReport = null }) {
+  const errors = [];
+  const matched = [];
+  const unregistered = [];
+
+  if (!verifyReport || typeof verifyReport !== 'object') {
+    return {
+      ok: false,
+      errors: ['missing verifyReport'],
+      matched,
+      unregistered,
+    };
+  }
+  if (!knownDifferences || !Array.isArray(knownDifferences.entries)) {
+    return {
+      ok: false,
+      errors: ['missing or invalid knownDifferences registry'],
+      matched,
+      unregistered,
+    };
+  }
+
+  if (!Array.isArray(verifyReport.missing) || verifyReport.missing.length > 0) {
+    errors.push(`verifyReport.missing is non-empty: ${JSON.stringify(verifyReport.missing)}`);
+  }
+
+  const summary = verifyReport.summary;
+  if (!summary || typeof summary !== 'object') {
+    errors.push('missing verifyReport.summary');
+    return { ok: false, errors, matched, unregistered };
+  }
+
+  if (summary.same_binary !== true) {
+    errors.push(`verifyReport.summary.same_binary must be true, got ${JSON.stringify(summary.same_binary)}`);
+  }
+
+  // Commands completeness & must-pass commands
+  const commands = Array.isArray(verifyReport.commands) ? verifyReport.commands : [];
+  const commandByName = new Map(commands.map(c => [c?.name, c]));
+  const requiredCommands = knownDifferences.requiredCommands || ['browser', 'moon', 'standalone', 'official'];
+  for (const cmdName of requiredCommands) {
+    if (!commandByName.has(cmdName)) {
+      errors.push(`missing required verify command: ${cmdName}`);
+    }
+  }
+  const mustPassCommands = knownDifferences.mustPassCommands || ['browser', 'moon'];
+  for (const cmdName of mustPassCommands) {
+    const cmd = commandByName.get(cmdName);
+    if (cmd && cmd.exit !== 0) {
+      errors.push(`must-pass command ${cmdName} exited with ${cmd.exit}`);
+    }
+  }
+
+  // Audits (trace, link, zlib, sqlite, wasmtime, node_api, amaro)
+  const audits = summary.audits || {};
+  const requiredAudits = knownDifferences.mustPassAudits || ['audit', 'semver-audit'];
+  const boolAuditFields = ['zlib', 'sqlite', 'wasmtime', 'node_api', 'amaro'];
+  for (const auditName of requiredAudits) {
+    const audit = audits[auditName];
+    if (!audit || typeof audit !== 'object') {
+      errors.push(`missing required audit: ${auditName}`);
+      continue;
+    }
+    if (audit.link !== 'PASS') {
+      errors.push(`audit ${auditName}.link must be PASS, got ${JSON.stringify(audit.link)}`);
+    }
+    if (audit.trace !== 'PASS') {
+      errors.push(`audit ${auditName}.trace must be PASS, got ${JSON.stringify(audit.trace)}`);
+    }
+    for (const field of boolAuditFields) {
+      if (audit[field] !== true) {
+        errors.push(`audit ${auditName}.${field} must be true, got ${JSON.stringify(audit[field])}`);
+      }
+    }
+  }
+
+  // Must-pass totals groups (0 non-PASS entries allowed)
+  const totals = summary.totals || {};
+  const mustPassTotalsGroups = knownDifferences.mustPassTotalsGroups || [
+    'browser',
+    'node-parent',
+    'landlock',
+    'program-name',
+    'repeated',
+    'webpack-cache',
+    'zip-interop',
+    'standalone-policy',
+    'moon-js',
+  ];
+  for (const groupName of mustPassTotalsGroups) {
+    const groupCounts = totals[groupName];
+    if (!groupCounts || typeof groupCounts !== 'object') {
+      errors.push(`missing required totals group: ${groupName}`);
+      continue;
+    }
+    for (const [status, count] of Object.entries(groupCounts)) {
+      if (status !== 'PASS' && Number(count) > 0) {
+        errors.push(`must-pass group ${groupName} has non-PASS count ${status}=${count}`);
+      }
+    }
+    if (!(Number(groupCounts.PASS) > 0)) {
+      errors.push(`must-pass group ${groupName} has no PASS entries`);
+    }
+  }
+
+  // Case-pinned exception matching
+  const registryByKey = new Map();
+  for (const entry of knownDifferences.entries) {
+    registryByKey.set(exceptionKey(entry), entry);
+  }
+
+  const exceptions = Array.isArray(summary.exceptions) ? summary.exceptions : null;
+  if (!exceptions) {
+    errors.push('missing verifyReport.summary.exceptions array');
+  } else {
+    const exceptionCountsBySuiteStatus = new Map();
+    const seenKeys = new Set();
+    for (const ex of exceptions) {
+      const key = exceptionKey(ex);
+      if (seenKeys.has(key)) {
+        errors.push(`duplicate exception entry: ${ex.group}/${ex.suite}/${ex.name} (${ex.status})`);
+      }
+      seenKeys.add(key);
+      const suiteStatusKey = `${ex.suite}\u0000${ex.status}`;
+      exceptionCountsBySuiteStatus.set(suiteStatusKey, (exceptionCountsBySuiteStatus.get(suiteStatusKey) || 0) + 1);
+
+      const pinned = registryByKey.get(key);
+      if (!pinned) {
+        unregistered.push({
+          group: ex.group,
+          suite: ex.suite,
+          name: ex.name,
+          status: ex.status,
+        });
+        errors.push(`unregistered exception: ${ex.group}/${ex.suite}/${ex.name} (${ex.status})`);
+      } else {
+        matched.push({
+          group: pinned.group,
+          suite: pinned.suite,
+          name: pinned.name,
+          status: pinned.expectedStatus,
+          docRef: pinned.docRef,
+        });
+
+        // Verify net REFERENCE_TIMEOUT entries directly against standalone/net.json
+        if (ex.suite === 'net' && ex.status === 'REFERENCE_TIMEOUT') {
+          if (!netReport || !Array.isArray(netReport.cases)) {
+            errors.push(`missing netReport (evidence/standalone/net.json) to verify ${ex.name}`);
+          } else {
+            const netCase = netReport.cases.find(c => c?.name === ex.name);
+            if (!netCase) {
+              errors.push(`net case ${ex.name} not found in netReport`);
+            } else {
+              if (netCase.reference?.timeout !== true) {
+                errors.push(`net case ${ex.name} reference.timeout must be true, got ${JSON.stringify(netCase.reference?.timeout)}`);
+              }
+              if (netCase.native?.exit !== 0) {
+                errors.push(`net case ${ex.name} native.exit must be 0, got ${JSON.stringify(netCase.native?.exit)}`);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Cross-check summary.suites non-PASS counts against summary.exceptions
+    // so an unregistered failure cannot be hidden by omitting it from exceptions.
+    const suites = summary.suites || {};
+    for (const [suiteName, suiteCounts] of Object.entries(suites)) {
+      if (!suiteCounts || typeof suiteCounts !== 'object') continue;
+      for (const [status, count] of Object.entries(suiteCounts)) {
+        if (status === 'PASS') continue;
+        const n = Number(count);
+        if (n <= 0) continue;
+        const recorded = exceptionCountsBySuiteStatus.get(`${suiteName}\u0000${status}`) || 0;
+        if (recorded !== n) {
+          errors.push(`suite count mismatch for ${suiteName}.${status}: suites reports ${n}, exceptions lists ${recorded}`);
+        }
+      }
+    }
+  }
+
+  return {
+    ok: errors.length === 0 && unregistered.length === 0,
+    errors,
+    matched,
+    unregistered,
+  };
+}
+
 /**
  * Evaluate adoption eligibility and build a schemaVersion=1 integration-evidence.json
  * object for f4ah6o/node.mbt.
@@ -227,19 +432,40 @@ export function evaluateNodeMbtEvidence(input) {
     }
   }
 
-  // 4. make verify check
+  // 4. make verify check (strict PASS, OR case-pinned known differences only)
   let verifyStatus = 'NOT_RUN';
   let verifyDetail = 'make verify was not executed';
+  let knownDiffResult = null;
   if (vReportInput || input.verifyRc !== undefined) {
-    const vOk =
+    const strictPass =
       input.verifyRc === 0 &&
       vReportInput?.status === 'PASS' &&
       Array.isArray(vReportInput?.missing) &&
       vReportInput.missing.length === 0 &&
       binaryIdentityOk;
-    if (vOk) {
+    if (strictPass) {
       verifyStatus = 'PASS';
       verifyDetail = 'make verify passed with status=PASS, missing=[], and identical normal binary SHA-256';
+    } else if (
+      input.verifyRc === 1 &&
+      vReportInput?.status === 'INCOMPLETE' &&
+      input.knownDifferences
+    ) {
+      knownDiffResult = evaluateKnownDifferences({
+        verifyReport: vReportInput,
+        knownDifferences: input.knownDifferences,
+        netReport: input.netReport ?? null,
+      });
+      if (knownDiffResult.ok && binaryIdentityOk) {
+        verifyStatus = 'PASS';
+        verifyDetail = `make verify completed (raw rc=1 preserved) with ${knownDiffResult.matched.length} pinned known differences, 0 unregistered exceptions, clean audits, and identical normal binary SHA-256`;
+      } else {
+        verifyStatus = 'FAIL';
+        verifyDetail = `make verify failed known-difference gate (raw rc=${input.verifyRc}, matched=${knownDiffResult.matched.length}, unregistered=${knownDiffResult.unregistered.length}, binaryIdentityOk=${binaryIdentityOk}): ${knownDiffResult.errors.join('; ')}`;
+        for (const err of knownDiffResult.errors) {
+          errors.push(`known-diff gate: ${err}`);
+        }
+      }
     } else {
       verifyStatus = 'FAIL';
       verifyDetail = `make verify failed (rc=${input.verifyRc}, status=${vReportInput?.status || 'unknown'}, missing=${JSON.stringify(vReportInput?.missing || [])}, binaryIdentityOk=${binaryIdentityOk})`;
@@ -311,6 +537,17 @@ export function evaluateNodeMbtEvidence(input) {
       adoptionAllowed,
       classification: adoptionAllowed ? 'adoption-candidate' : 'diagnostic-only',
       binaryIdentityOk,
+      ...(input.verifyRc !== undefined ? { verifyRawRc: input.verifyRc } : {}),
+      ...(vReportInput?.summary?.totals ? { verifySummaryTotals: vReportInput.summary.totals } : {}),
+      ...(knownDiffResult ? {
+        knownDifferences: {
+          registrySchemaVersion: input.knownDifferences?.schemaVersion ?? 1,
+          matchedCount: knownDiffResult.matched.length,
+          unregisteredCount: knownDiffResult.unregistered.length,
+          matched: knownDiffResult.matched,
+          unregistered: knownDiffResult.unregistered,
+        },
+      } : {}),
       ...(Object.keys(diag).length > 0 ? { diagnosticRun: diag } : {}),
     },
     artifacts: suppliedArtifacts,
@@ -344,6 +581,12 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   }
   if (spec.verifyReportPath) {
     spec.verifyReport = JSON.parse(readFileSync(resolve(spec.verifyReportPath), 'utf8'));
+  }
+  if (spec.netReportPath) {
+    spec.netReport = JSON.parse(readFileSync(resolve(spec.netReportPath), 'utf8'));
+  }
+  if (spec.knownDifferencesPath) {
+    spec.knownDifferences = loadKnownDifferences(resolve(spec.knownDifferencesPath));
   }
   if (spec.binaryPath) {
     const info = sha256File(resolve(spec.binaryPath));

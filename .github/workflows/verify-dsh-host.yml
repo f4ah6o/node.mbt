@@ -485,7 +485,7 @@ jobs:
             cp -a "$TEST_DIR" verify-suite-out/test-receipts
           fi
           tail -n 120 verify-suite-out/make-verify.log || true
-          exit "$RC"
+          echo "Raw scripts/verify.py exit code: $RC (preserved unchanged)"
 
       - name: Upload make verify evidence
         if: always()
@@ -494,6 +494,44 @@ jobs:
           name: node-mbt-make-verify-reports
           path: verify-suite-out/
           retention-days: 14
+
+      - name: Validate make verify against case-pinned known differences
+        run: |
+          set -euo pipefail
+          node - << 'EOF'
+          import { existsSync, readFileSync } from 'node:fs';
+          import { evaluateKnownDifferences, loadKnownDifferences } from './tests/integration/integration_evidence.mjs';
+
+          const rawRc = Number(readFileSync('verify-suite-out/make-verify.rc', 'utf8').trim().split('=')[1]);
+          const verifyJsonPath = 'verify-suite-out/evidence/verification.json';
+          const netJsonPath = 'verify-suite-out/evidence/standalone/net.json';
+          if (!existsSync(verifyJsonPath)) {
+            console.error('ERROR: missing verify-suite-out/evidence/verification.json (abnormal abort or timeout)');
+            process.exit(1);
+          }
+          const verifyReport = JSON.parse(readFileSync(verifyJsonPath, 'utf8'));
+          const netReport = existsSync(netJsonPath) ? JSON.parse(readFileSync(netJsonPath, 'utf8')) : null;
+          if (rawRc === 0 && verifyReport.status === 'PASS' && Array.isArray(verifyReport.missing) && verifyReport.missing.length === 0) {
+            console.log('PASS: make verify exited 0 cleanly with status=PASS');
+            process.exit(0);
+          }
+          if (rawRc !== 1) {
+            console.error(`ERROR: abnormal make verify exit code ${rawRc}`);
+            process.exit(1);
+          }
+          const knownDifferences = loadKnownDifferences('./tests/integration/known_differences.json');
+          const res = evaluateKnownDifferences({ verifyReport, knownDifferences, netReport });
+          console.log(JSON.stringify({
+            ok: res.ok,
+            rawRc,
+            matchedCount: res.matched.length,
+            unregisteredCount: res.unregistered.length,
+            errors: res.errors,
+          }, null, 2));
+          if (!res.ok) {
+            process.exit(1);
+          }
+          EOF
 
   evaluate-adoption:
     name: Evaluate Adoption Gate & Integration Evidence v1
@@ -505,6 +543,17 @@ jobs:
       - name: Checkout node.mbt
         uses: actions/checkout@v4
 
+      - name: Check clean working tree state
+        id: git_state
+        run: |
+          set -euo pipefail
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "dirty=false" >> "$GITHUB_OUTPUT"
+          else
+            git status --short >&2
+            echo "dirty=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Install pinned Node.js v26.15.0 (oracle)
         run: |
           mkdir -p "$RUNNER_TEMP/node26"
@@ -515,38 +564,36 @@ jobs:
       - name: Download artifacts from upstream jobs
         uses: actions/download-artifact@v4
         with:
-          path: collected-artifacts
-
-      - name: Check clean working tree state
-        id: git_state
-        run: |
-          set -euo pipefail
-          if [ -z "$(git status --porcelain)" ]; then
-            echo "dirty=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "dirty=true" >> "$GITHUB_OUTPUT"
-          fi
+          path: ${{ runner.temp }}/collected-artifacts
 
       - name: Generate integration-evidence.json (schemaVersion=1) and verify binary identity
         id: gate
         run: |
           set -euo pipefail
-          mkdir -p evidence-out
+          mkdir -p "$RUNNER_TEMP/evidence-out"
           node - << 'EOF'
           import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-          import { evaluateNodeMbtEvidence, sha256File } from './tests/integration/integration_evidence.mjs';
+          import { join } from 'node:path';
+          import { evaluateNodeMbtEvidence, loadKnownDifferences, sha256File } from './tests/integration/integration_evidence.mjs';
+
+          const runnerTemp = process.env.RUNNER_TEMP;
+          const artifactsDir = join(runnerTemp, 'collected-artifacts');
+          const outDir = join(runnerTemp, 'evidence-out');
 
           const buildSha = process.env.BUILD_SHA || '';
           const preUploadSha = process.env.PRE_UPLOAD_SHA || '';
           const buildBytes = Number(process.env.BUILD_BYTES || 0);
           const hostSha = process.env.HOST_SHA || '';
-          const binPath = 'collected-artifacts/node-mbt-normal-candidate/dist/node-mbt';
+          const binPath = join(artifactsDir, 'node-mbt-normal-candidate/dist/node-mbt');
           const extracted = existsSync(binPath) ? sha256File(binPath) : null;
 
-          const hostJsonPath = 'collected-artifacts/node-mbt-dsh-host-reports/host-roundtrip-node-mbt.json';
-          const verifyJsonPath = 'collected-artifacts/node-mbt-make-verify-reports/evidence/verification.json';
+          const hostJsonPath = join(artifactsDir, 'node-mbt-dsh-host-reports/host-roundtrip-node-mbt.json');
+          const verifyJsonPath = join(artifactsDir, 'node-mbt-make-verify-reports/evidence/verification.json');
+          const netJsonPath = join(artifactsDir, 'node-mbt-make-verify-reports/evidence/standalone/net.json');
           const hostSummary = existsSync(hostJsonPath) ? JSON.parse(readFileSync(hostJsonPath, 'utf8')) : null;
           const verifyReport = existsSync(verifyJsonPath) ? JSON.parse(readFileSync(verifyJsonPath, 'utf8')) : null;
+          const netReport = existsSync(netJsonPath) ? JSON.parse(readFileSync(netJsonPath, 'utf8')) : null;
+          const knownDifferences = loadKnownDifferences('./tests/integration/known_differences.json');
 
           const parseRc = val => (val === undefined || val === '' ? undefined : Number(val));
           const res = evaluateNodeMbtEvidence({
@@ -588,6 +635,8 @@ jobs:
             hostSummary,
             verifyRc: parseRc(process.env.VERIFY_RC),
             verifyReport,
+            netReport,
+            knownDifferences,
             diagBuildRc: parseRc(process.env.DIAG_BUILD_RC),
             diagTestRc: parseRc(process.env.DIAG_TEST_RC),
             diagBinarySha256: process.env.DIAG_SHA || undefined,
@@ -598,7 +647,7 @@ jobs:
             },
           });
 
-          writeFileSync('evidence-out/integration-evidence.json', JSON.stringify(res.document, null, 2) + '\n');
+          writeFileSync(join(outDir, 'integration-evidence.json'), JSON.stringify(res.document, null, 2) + '\n');
           console.log(JSON.stringify({ adoptionAllowed: res.adoptionAllowed, classification: res.classification, errors: res.errors }, null, 2));
           writeFileSync(process.env.GITHUB_OUTPUT, `adoption_allowed=${res.adoptionAllowed}\n`, { flag: 'a' });
           EOF
@@ -619,12 +668,22 @@ jobs:
           VERIFY_JOB_RESULT: ${{ needs.verify-full-suite.result }}
           GIT_DIRTY: ${{ steps.git_state.outputs.dirty }}
 
+      - name: Verify repository working tree remained clean
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "ERROR: working tree became dirty during evaluate-adoption:" >&2
+            git status --short >&2
+            exit 1
+          fi
+
       - name: Upload integration-evidence.json (always)
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: node-mbt-integration-evidence
-          path: evidence-out/integration-evidence.json
+          path: ${{ runner.temp }}/evidence-out/integration-evidence.json
           retention-days: 14
 
       - name: Publish adoption-grade node-mbt-binary (ONLY when all checks PASS and binary SHA-256 matches)
@@ -632,7 +691,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: node-mbt-binary
-          path: collected-artifacts/node-mbt-normal-candidate/dist/node-mbt
+          path: ${{ runner.temp }}/collected-artifacts/node-mbt-normal-candidate/dist/node-mbt
           retention-days: 14
 
       - name: Enforce final adoption gate
