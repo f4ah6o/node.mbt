@@ -152,3 +152,21 @@ test('path 4 (hash-mismatch): diagnostic binary overwriting upload path is rejec
   assert.equal(res.document.metrics.binaryIdentityOk, false);
   assert.ok(res.errors.some(e => e.includes('binary SHA-256 mismatch')));
 });
+
+for (const [label, change] of [
+  ['host hash', x => { x.hostSummary.executable_sha256 = DIAG_SHA256; }],
+  ['verify hash', x => { x.verifyReport.binary_sha256 = DIAG_SHA256; }],
+  ['missing dirty', x => { delete x.dirty; }],
+  ['missing bytes', x => { delete x.binaryBytes; }],
+  ['missing extracted hash', x => { delete x.binaryHashes.postExtract; }],
+  ['wrong supplied artifact', x => {
+    x.artifacts = [{ name: 'dist/node-mbt', sha256: DIAG_SHA256, bytes: 177 }];
+  }],
+  ['missing measured', x => { delete x.measured; }],
+  ['missing verify size', x => { delete x.verifyBytesBefore; }],
+  ['whitespace evidence', x => { x.evidencePaths.verify = ' '; }],
+]) test('R4 ' + label, () => {
+  const x = makeBaseInput();
+  change(x);
+  assert.equal(evaluateNodeMbtEvidence(x).adoptionAllowed, false);
+});

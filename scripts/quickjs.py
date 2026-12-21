@@ -413,6 +413,35 @@ adapt(
     "#endif",
 )
 
+# Free any previously stored import JSVarRef before overwriting var_refs[mi->var_idx]
+# during repeated module linking (e.g. a failed link retried on the same importer).
+# Swap the new ref into the slot first so self-assignment stays safe; emit a minimal
+# structured nm-relink line under NM_DUMP_LEAKS to confirm the real-world path.
+_NM_VAR_REF_STORE = "var_refs[mi->var_idx] = var_ref;"
+if source.count(_NM_VAR_REF_STORE) != 2:
+    raise SystemExit(
+        f"QuickJS source changed; expected 2 occurrences of '{_NM_VAR_REF_STORE}', "
+        f"got {source.count(_NM_VAR_REF_STORE)}"
+    )
+source = source.replace(
+    _NM_VAR_REF_STORE,
+    "{\n"
+    "                    JSVarRef *nm_old_vr = var_refs[mi->var_idx];\n"
+    "#ifdef NM_DUMP_LEAKS\n"
+    "                    if (nm_old_vr) {\n"
+    "                        fprintf(stderr, \"nm-relink: mod_id=%u idx=%d old_id=%u old_origin=%u new_id=%u new_origin=%u\\n\",\n"
+    "                                m->nm_mod_id, mi->var_idx,\n"
+    "                                nm_old_vr->nm_id, (unsigned)nm_old_vr->nm_origin,\n"
+    "                                var_ref->nm_id, (unsigned)var_ref->nm_origin);\n"
+    "                        fflush(stderr);\n"
+    "                    }\n"
+    "#endif\n"
+    "                    var_refs[mi->var_idx] = var_ref;\n"
+    "                    if (nm_old_vr)\n"
+    "                        free_var_ref(ctx->rt, nm_old_vr);\n"
+    "                }",
+)
+
 # Gate QuickJS's built-in DUMP_LEAKS diagnostic to explicit diagnostic builds
 # (make diag / NM_DUMP_LEAKS=1) and emit structured leaked GC object summaries
 # to stderr (no heap addresses or arbitrary strings) before unmodified asserts fire.

@@ -1,11 +1,12 @@
-// R3 Common Integration Evidence v1 generator and adoption gate evaluator for f4ah6o/node.mbt.
+// R3/R4 Common Integration Evidence v1 generator and adoption gate evaluator for f4ah6o/node.mbt.
 // Conforms to emoon #42 integration_evidence.mjs schemaVersion=1 contract:
 // - repository: "f4ah6o/node.mbt"
 // - checks[].id: "node.host.roundtrip", "node.host.cleanExit", "node.verify"
-// - Enforces binary identity across build, Host, make verify, pre-upload, and post-extract.
+// - Enforces binary identity across build, Host, make verify, pre-upload, and post-extract,
+//   including embedded executable_sha256 / binary_sha256 / supplied artifact entries.
 // - Separates diagnostic build/run results (diagBuildRc, diagTestRc) from normal adoption binary.
 import { createHash } from 'node:crypto';
-import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { validateRoundtripSummary } from './dsh_host_roundtrip_lib.mjs';
 
@@ -26,17 +27,13 @@ export function sha256File(filePath) {
   };
 }
 
+function isPositiveSafeInt(value) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
 /**
  * Evaluate adoption eligibility and build a schemaVersion=1 integration-evidence.json
  * object for f4ah6o/node.mbt.
- *
- * Covers the 4 gating paths:
- * 1. success: oracle+node-mbt roundtrip PASS, cleanExit PASS, make verify PASS,
- *    all binary SHA-256 measurements match, dirty=false -> adoptionAllowed=true.
- * 2. failure: roundtrip, cleanExit, or verify FAIL -> adoptionAllowed=false (measured=true).
- * 3. diag-build-failure: diagBuildRc !== 0 recorded distinctly without reusing normal binary.
- * 4. hash-mismatch: any discrepancy among build/host/verifyBefore/verifyAfter/upload/extracted
- *    SHA-256 or byte size -> adoptionAllowed=false with explicit error.
  */
 export function evaluateNodeMbtEvidence(input) {
   const errors = [];
@@ -44,7 +41,10 @@ export function evaluateNodeMbtEvidence(input) {
   if (!SHA1_RE.test(sourceSha)) {
     errors.push(`invalid sourceSha: ${sourceSha}`);
   }
-  const dirty = Boolean(input.dirty);
+  if (typeof input.dirty !== 'boolean') {
+    errors.push(`dirty must be an explicit boolean, got ${typeof input.dirty}`);
+  }
+  const dirty = input.dirty === true;
   const diffDigest = dirty ? String(input.diffDigest || '').toLowerCase() : null;
   if (dirty && !SHA256_RE.test(diffDigest || '')) {
     errors.push('dirty=true requires a 64-hex lowercase diffDigest');
@@ -53,13 +53,25 @@ export function evaluateNodeMbtEvidence(input) {
   const osName = input.os === 'darwin' ? 'darwin' : 'linux';
   const archName = normalizeArch(input.arch || 'x64');
   const profile = String(input.profile || 'desktop-host-dsh-compat');
+  if (typeof input.measured !== 'boolean') {
+    errors.push(`measured must be an explicit boolean, got ${typeof input.measured}`);
+  }
   const measured = input.measured === true;
 
-  // 1. Binary identity check across all stages
+  // 0. Upstream job results (when supplied by CI)
+  if (input.upstreamJobResults && typeof input.upstreamJobResults === 'object') {
+    for (const [job, result] of Object.entries(input.upstreamJobResults)) {
+      if (result !== 'success') {
+        errors.push(`upstream job ${job} did not succeed (result=${result})`);
+      }
+    }
+  }
+
+  // 1. Binary identity & size check across all stages
   const hashes = input.binaryHashes || {};
-  const requiredHashKeys = ['build', 'host', 'verifyBefore', 'verifyAfter', 'preUpload'];
+  const requiredHashKeys = ['build', 'host', 'verifyBefore', 'verifyAfter', 'preUpload', 'postExtract'];
   const observedHashes = new Map();
-  for (const key of [...requiredHashKeys, 'postExtract']) {
+  for (const key of requiredHashKeys) {
     const val = hashes[key];
     if (val !== undefined && val !== null && val !== '') {
       const lower = String(val).toLowerCase();
@@ -68,40 +80,94 @@ export function evaluateNodeMbtEvidence(input) {
       } else {
         observedHashes.set(key, lower);
       }
-    } else if (requiredHashKeys.includes(key)) {
+    } else {
       errors.push(`missing required binaryHashes.${key}`);
     }
   }
+
+  const hostSummary = input.hostSummary || null;
+  if (hostSummary?.executable_sha256 !== undefined && hostSummary.executable_sha256 !== null && hostSummary.executable_sha256 !== '') {
+    const lower = String(hostSummary.executable_sha256).toLowerCase();
+    if (!SHA256_RE.test(lower)) {
+      errors.push(`hostSummary.executable_sha256 is not a valid 64-hex SHA-256: ${hostSummary.executable_sha256}`);
+    } else {
+      observedHashes.set('hostSummary.executable_sha256', lower);
+    }
+  }
+
+  const vReportInput = input.verifyReport || null;
+  if (vReportInput?.binary_sha256 !== undefined && vReportInput.binary_sha256 !== null && vReportInput.binary_sha256 !== '') {
+    const lower = String(vReportInput.binary_sha256).toLowerCase();
+    if (!SHA256_RE.test(lower)) {
+      errors.push(`verifyReport.binary_sha256 is not a valid 64-hex SHA-256: ${vReportInput.binary_sha256}`);
+    } else {
+      observedHashes.set('verifyReport.binary_sha256', lower);
+    }
+  }
+  if (vReportInput?.binary_sha256_after !== undefined && vReportInput.binary_sha256_after !== null && vReportInput.binary_sha256_after !== '') {
+    const lower = String(vReportInput.binary_sha256_after).toLowerCase();
+    if (!SHA256_RE.test(lower)) {
+      errors.push(`verifyReport.binary_sha256_after is not a valid 64-hex SHA-256: ${vReportInput.binary_sha256_after}`);
+    } else {
+      observedHashes.set('verifyReport.binary_sha256_after', lower);
+    }
+  }
+
+  const buildBytesOk = isPositiveSafeInt(input.binaryBytes);
+  if (!buildBytesOk) {
+    errors.push(`missing or invalid binaryBytes: ${JSON.stringify(input.binaryBytes)}`);
+  }
+  const verifyBytesBeforeOk = isPositiveSafeInt(input.verifyBytesBefore);
+  if (!verifyBytesBeforeOk) {
+    errors.push(`missing or invalid verifyBytesBefore: ${JSON.stringify(input.verifyBytesBefore)}`);
+  }
+  const verifyBytesAfterOk = isPositiveSafeInt(input.verifyBytesAfter);
+  if (!verifyBytesAfterOk) {
+    errors.push(`missing or invalid verifyBytesAfter: ${JSON.stringify(input.verifyBytesAfter)}`);
+  }
+
+  if (verifyBytesBeforeOk && verifyBytesAfterOk && input.verifyBytesBefore !== input.verifyBytesAfter) {
+    errors.push(`binary size changed during verify (${input.verifyBytesBefore} -> ${input.verifyBytesAfter})`);
+  }
+  if (buildBytesOk && verifyBytesBeforeOk && input.binaryBytes !== input.verifyBytesBefore) {
+    errors.push(`binary size mismatch between build (${input.binaryBytes}) and verify (${input.verifyBytesBefore})`);
+  }
+
   const distinctHashes = new Set(observedHashes.values());
-  const binaryIdentityOk =
-    requiredHashKeys.every(k => observedHashes.has(k)) &&
-    distinctHashes.size === 1 &&
-    (input.binaryBytes === undefined || (Number.isSafeInteger(input.binaryBytes) && input.binaryBytes > 0));
   if (distinctHashes.size > 1) {
     const pairs = [...observedHashes.entries()].map(([k, v]) => `${k}=${v.slice(0, 12)}`).join(', ');
     errors.push(`binary SHA-256 mismatch across stages (${pairs})`);
   }
-  if (
-    input.verifyBytesBefore !== undefined &&
-    input.verifyBytesAfter !== undefined &&
-    input.verifyBytesBefore !== input.verifyBytesAfter
-  ) {
-    errors.push(`binary size changed during verify (${input.verifyBytesBefore} -> ${input.verifyBytesAfter})`);
-  }
-  if (
-    input.binaryBytes !== undefined &&
-    input.verifyBytesBefore !== undefined &&
-    input.binaryBytes !== input.verifyBytesBefore
-  ) {
-    errors.push(`binary size mismatch between build (${input.binaryBytes}) and verify (${input.verifyBytesBefore})`);
-  }
 
   const canonicalSha256 = distinctHashes.size === 1 ? [...distinctHashes][0] : (observedHashes.get('build') || '');
+
+  // Check any caller-supplied artifacts list for conflicting dist/node-mbt / node-mbt entries
+  const suppliedArtifacts = Array.isArray(input.artifacts) ? [...input.artifacts] : [];
+  for (const art of suppliedArtifacts) {
+    if (art && (art.name === 'dist/node-mbt' || art.name === 'node-mbt')) {
+      const artSha = String(art.sha256 || '').toLowerCase();
+      if (!SHA256_RE.test(artSha) || (canonicalSha256 && artSha !== canonicalSha256)) {
+        errors.push(`supplied artifact ${art.name} SHA-256 mismatch (${artSha.slice(0, 12)} !== ${canonicalSha256.slice(0, 12)})`);
+      }
+      if (!isPositiveSafeInt(art.bytes) || (buildBytesOk && art.bytes !== input.binaryBytes)) {
+        errors.push(`supplied artifact ${art.name} bytes mismatch (${JSON.stringify(art.bytes)} !== ${JSON.stringify(input.binaryBytes)})`);
+      }
+    }
+  }
+
+  const binaryIdentityOk =
+    requiredHashKeys.every(k => observedHashes.has(k)) &&
+    distinctHashes.size === 1 &&
+    buildBytesOk &&
+    verifyBytesBeforeOk &&
+    verifyBytesAfterOk &&
+    input.binaryBytes === input.verifyBytesBefore &&
+    input.verifyBytesBefore === input.verifyBytesAfter &&
+    !errors.some(e => e.startsWith('supplied artifact '));
 
   // 2. Host round-trip & cleanExit checks
   const oracleRc = input.oracleRc;
   const nodeMbtRc = input.nodeMbtRc;
-  const hostSummary = input.hostSummary || null;
   const hostValidation = hostSummary ? validateRoundtripSummary(hostSummary) : { ok: false, errors: ['missing hostSummary'] };
 
   let roundtripStatus = 'NOT_RUN';
@@ -125,7 +191,7 @@ export function evaluateNodeMbtEvidence(input) {
       roundtripDetail = `conversation/restore succeeded but full validation failed: ${hostValidation.errors.join('; ')}`;
     } else {
       roundtripStatus = 'FAIL';
-      roundtripDetail = `round-trip failed (node_mbt_rc=${nodeMbtRc}): ${hostValidation.errors.join('; ')}`;
+      roundtripDetail = `round-trip failed (node_mbt_rc=${nodeMbtRc}, binaryIdentityOk=${binaryIdentityOk}): ${hostValidation.errors.join('; ')}`;
     }
   }
 
@@ -141,7 +207,7 @@ export function evaluateNodeMbtEvidence(input) {
       cleanExitDetail = 'both run1 and run2 exited cleanly after shutdown-complete (code=0, signal=null, no assertions)';
     } else {
       cleanExitStatus = 'FAIL';
-      cleanExitDetail = `cleanExit failed (run1 code=${r1?.code}/signal=${r1?.signal}, run2 code=${r2?.code}/signal=${r2?.signal})`;
+      cleanExitDetail = `cleanExit failed (run1 code=${r1?.code}/signal=${r1?.signal}, run2 code=${r2?.code}/signal=${r2?.signal}, binaryIdentityOk=${binaryIdentityOk})`;
     }
   }
 
@@ -164,48 +230,48 @@ export function evaluateNodeMbtEvidence(input) {
   // 4. make verify check
   let verifyStatus = 'NOT_RUN';
   let verifyDetail = 'make verify was not executed';
-  if (input.verifyReport || input.verifyRc !== undefined) {
-    const vReport = input.verifyReport;
+  if (vReportInput || input.verifyRc !== undefined) {
     const vOk =
       input.verifyRc === 0 &&
-      vReport?.status === 'PASS' &&
-      Array.isArray(vReport?.missing) &&
-      vReport.missing.length === 0 &&
+      vReportInput?.status === 'PASS' &&
+      Array.isArray(vReportInput?.missing) &&
+      vReportInput.missing.length === 0 &&
       binaryIdentityOk;
     if (vOk) {
       verifyStatus = 'PASS';
       verifyDetail = 'make verify passed with status=PASS, missing=[], and identical normal binary SHA-256';
     } else {
       verifyStatus = 'FAIL';
-      verifyDetail = `make verify failed (rc=${input.verifyRc}, status=${vReport?.status || 'unknown'}, missing=${JSON.stringify(vReport?.missing || [])})`;
+      verifyDetail = `make verify failed (rc=${input.verifyRc}, status=${vReportInput?.status || 'unknown'}, missing=${JSON.stringify(vReportInput?.missing || [])}, binaryIdentityOk=${binaryIdentityOk})`;
     }
   }
 
+  const normalizeEvidence = value => (typeof value === 'string' && value.trim().length > 0 ? value.trim() : null);
   const checks = [
     {
       id: 'node.host.roundtrip',
       status: roundtripStatus,
       detail: roundtripDetail,
-      evidence: input.evidencePaths?.roundtrip || null,
+      evidence: normalizeEvidence(input.evidencePaths?.roundtrip),
     },
     {
       id: 'node.host.cleanExit',
       status: cleanExitStatus,
       detail: cleanExitDetail,
-      evidence: input.evidencePaths?.cleanExit || null,
+      evidence: normalizeEvidence(input.evidencePaths?.cleanExit),
     },
     {
       id: 'node.verify',
       status: verifyStatus,
       detail: verifyDetail,
-      evidence: input.evidencePaths?.verify || null,
+      evidence: normalizeEvidence(input.evidencePaths?.verify),
     },
   ];
 
-  // Adoption PASS requires non-null evidence path on every PASS check
+  // Adoption PASS requires non-blank evidence path on every PASS check
   for (const c of checks) {
-    if (c.status === 'PASS' && (!c.evidence || typeof c.evidence !== 'string')) {
-      errors.push(`check ${c.id} is PASS without a concrete evidence reference`);
+    if (c.status === 'PASS' && !c.evidence) {
+      errors.push(`check ${c.id} is PASS without a concrete non-blank evidence reference`);
     }
   }
 
@@ -217,11 +283,10 @@ export function evaluateNodeMbtEvidence(input) {
     allChecksPass &&
     errors.length === 0;
 
-  const artifacts = Array.isArray(input.artifacts) ? input.artifacts : [];
-  if (canonicalSha256 && Number.isSafeInteger(input.binaryBytes) && input.binaryBytes > 0) {
-    const hasBinary = artifacts.some(a => a.name === 'dist/node-mbt' || a.name === 'node-mbt');
+  if (canonicalSha256 && buildBytesOk) {
+    const hasBinary = suppliedArtifacts.some(a => a && (a.name === 'dist/node-mbt' || a.name === 'node-mbt'));
     if (!hasBinary) {
-      artifacts.unshift({
+      suppliedArtifacts.unshift({
         name: 'dist/node-mbt',
         sha256: canonicalSha256,
         bytes: input.binaryBytes,
@@ -248,7 +313,7 @@ export function evaluateNodeMbtEvidence(input) {
       binaryIdentityOk,
       ...(Object.keys(diag).length > 0 ? { diagnosticRun: diag } : {}),
     },
-    artifacts,
+    artifacts: suppliedArtifacts,
     checks,
   };
 
@@ -283,7 +348,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   if (spec.binaryPath) {
     const info = sha256File(resolve(spec.binaryPath));
     spec.binaryBytes = spec.binaryBytes ?? info.bytes;
-    spec.binaryHashes = { ...(spec.binaryHashes || {}), preUpload: info.sha256 };
+    spec.binaryHashes = { ...(spec.binaryHashes || {}), postExtract: info.sha256 };
   }
   const result = evaluateNodeMbtEvidence(spec);
   writeFileSync(resolve(outPath), `${JSON.stringify(result.document, null, 2)}\n`);

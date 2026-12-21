@@ -16,6 +16,7 @@ jobs:
     timeout-minutes: 45
     outputs:
       binary_sha256: ${{ steps.meta.outputs.sha256 }}
+      pre_upload_sha256: ${{ steps.pre_upload.outputs.sha256 }}
       binary_bytes: ${{ steps.meta.outputs.bytes }}
       moon_version: ${{ steps.meta.outputs.moon_version }}
     steps:
@@ -85,6 +86,51 @@ jobs:
           "$NODE26" tests/integration/exit_teardown.mjs "$PWD/dist/node-mbt" | tee build-out/exit-teardown-default.json
           "$NODE26" tests/integration/exit_teardown.mjs "$PWD/dist/node-mbt" --node-mbt-compat=dsh | tee build-out/exit-teardown-dsh-compat.json
 
+      - name: Run standalone QuickJS repeated module-linking regression probe (7 cases)
+        run: |
+          set -euo pipefail
+          PROBE_DIR="$(mktemp -d)"
+          q=.deps/quickjs/src/native
+          python3 scripts/quickjs.py "$q/quickjs.c" "$PROBE_DIR/adapted.c"
+          cc -I"$q" -D_GNU_SOURCE -DNM_DUMP_LEAKS -O0 -o "$PROBE_DIR/check" \
+            tests/integration/quickjs_link_retry_probe.c "$PROBE_DIR/adapted.c" \
+            "$q/cutils.c" "$q/dtoa.c" "$q/libregexp.c" "$q/libunicode.c" -lm -pthread
+          for args in '1 0' '2 0' '3 0' '4 0' '100 0' '3 1' '3 2'; do
+            "$PROBE_DIR/check" $args > "$PROBE_DIR/out.txt" 2> "$PROBE_DIR/err.txt"
+            printf 'quickjs_link_retry_probe args="%s" rc=0\n' "$args" | tee -a build-out/quickjs-link-retry-probe.log
+            if grep -q 'nm-leak:' "$PROBE_DIR/err.txt"; then
+              cat "$PROBE_DIR/err.txt" >&2
+              exit 1
+            fi
+          done
+
+      - name: Record pre-upload SHA-256 and verify required audit/addon inputs exist
+        id: pre_upload
+        run: |
+          set -euo pipefail
+          SHA="$(sha256sum dist/node-mbt | awk '{print $1}')"
+          test "$SHA" = "${{ steps.meta.outputs.sha256 }}"
+          echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
+          for p in \
+            build/node-mbt.map \
+            build/host.a \
+            build/addon/node_api.h \
+            build/addon/js_native_api.h \
+            build/compat-zlib/manifest.json \
+            build/sqlite/manifest.json \
+            build/amaro; do
+            test -e "$p" || { echo "ERROR: missing required verify/audit input: $p" >&2; exit 1; }
+          done
+          sha256sum \
+            dist/node-mbt \
+            build/node-mbt.map \
+            build/host.a \
+            build/addon/node_api.h \
+            build/addon/js_native_api.h \
+            build/compat-zlib/manifest.json \
+            build/sqlite/manifest.json \
+            > build-out/verify-inputs.sha256
+
       - name: Upload internal normal candidate binary (not adoption release)
         uses: actions/upload-artifact@v4
         with:
@@ -93,6 +139,19 @@ jobs:
             dist/node-mbt
             build/node-mbt.browser.js
             build-out/
+          retention-days: 3
+
+      - name: Upload same-build verify/audit inputs (addon headers, map, host.a, manifests)
+        uses: actions/upload-artifact@v4
+        with:
+          name: node-mbt-verify-inputs
+          path: |
+            build/node-mbt.map
+            build/host.a
+            build/addon/
+            build/compat-zlib/
+            build/sqlite/
+            build/amaro/
           retention-days: 3
 
   verify-dsh-host:
@@ -382,12 +441,19 @@ jobs:
           name: node-mbt-normal-candidate
           path: .
 
+      - name: Download same-build verify/audit inputs
+        uses: actions/download-artifact@v4
+        with:
+          name: node-mbt-verify-inputs
+          path: .
+
       - name: Verify downloaded normal binary SHA-256
         run: |
           set -euo pipefail
           chmod +x dist/node-mbt
           ACTUAL_SHA="$(sha256sum dist/node-mbt | awk '{print $1}')"
           test "$ACTUAL_SHA" = "${{ needs.build-normal.outputs.binary_sha256 }}"
+          sha256sum -c build-out/verify-inputs.sha256
 
       - name: Cache .deps archives
         uses: actions/cache@v4
@@ -452,6 +518,16 @@ jobs:
         with:
           path: collected-artifacts
 
+      - name: Check clean working tree state
+        id: git_state
+        run: |
+          set -euo pipefail
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "dirty=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "dirty=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Generate integration-evidence.json (schemaVersion=1) and verify binary identity
         id: gate
         run: |
@@ -462,6 +538,7 @@ jobs:
           import { evaluateNodeMbtEvidence, sha256File } from './tests/integration/integration_evidence.mjs';
 
           const buildSha = process.env.BUILD_SHA || '';
+          const preUploadSha = process.env.PRE_UPLOAD_SHA || '';
           const buildBytes = Number(process.env.BUILD_BYTES || 0);
           const hostSha = process.env.HOST_SHA || '';
           const binPath = 'collected-artifacts/node-mbt-normal-candidate/dist/node-mbt';
@@ -475,7 +552,7 @@ jobs:
           const parseRc = val => (val === undefined || val === '' ? undefined : Number(val));
           const res = evaluateNodeMbtEvidence({
             sourceSha: process.env.GITHUB_SHA,
-            dirty: false,
+            dirty: process.env.GIT_DIRTY === 'true',
             measured: true,
             os: 'linux',
             arch: 'x64',
@@ -491,6 +568,11 @@ jobs:
               runId: Number(process.env.GITHUB_RUN_ID || 0),
               runAttempt: Number(process.env.GITHUB_RUN_ATTEMPT || 1),
             },
+            upstreamJobResults: {
+              'build-normal': process.env.BUILD_JOB_RESULT || 'unknown',
+              'verify-dsh-host': process.env.HOST_JOB_RESULT || 'unknown',
+              'verify-full-suite': process.env.VERIFY_JOB_RESULT || 'unknown',
+            },
             binaryBytes: buildBytes,
             verifyBytesBefore: verifyReport?.binary_bytes,
             verifyBytesAfter: verifyReport?.binary_bytes_after,
@@ -499,7 +581,7 @@ jobs:
               host: hostSha,
               verifyBefore: verifyReport?.binary_sha256,
               verifyAfter: verifyReport?.binary_sha256_after,
-              preUpload: extracted?.sha256,
+              preUpload: preUploadSha,
               postExtract: extracted?.sha256,
             },
             oracleRc: parseRc(process.env.ORACLE_RC),
@@ -523,6 +605,7 @@ jobs:
           EOF
         env:
           BUILD_SHA: ${{ needs.build-normal.outputs.binary_sha256 }}
+          PRE_UPLOAD_SHA: ${{ needs.build-normal.outputs.pre_upload_sha256 }}
           BUILD_BYTES: ${{ needs.build-normal.outputs.binary_bytes }}
           MOON_VERSION: ${{ needs.build-normal.outputs.moon_version }}
           HOST_SHA: ${{ needs.verify-dsh-host.outputs.host_sha256 }}
@@ -532,6 +615,10 @@ jobs:
           DIAG_TEST_RC: ${{ needs.verify-dsh-host.outputs.diag_test_rc }}
           DIAG_SHA: ${{ needs.verify-dsh-host.outputs.diag_sha256 }}
           VERIFY_RC: ${{ needs.verify-full-suite.outputs.verify_rc }}
+          BUILD_JOB_RESULT: ${{ needs.build-normal.result }}
+          HOST_JOB_RESULT: ${{ needs.verify-dsh-host.result }}
+          VERIFY_JOB_RESULT: ${{ needs.verify-full-suite.result }}
+          GIT_DIRTY: ${{ steps.git_state.outputs.dirty }}
 
       - name: Upload integration-evidence.json (always)
         if: always()
