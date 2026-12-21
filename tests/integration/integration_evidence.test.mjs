@@ -544,3 +544,95 @@ for (const [label, mutate] of [
     assert.equal(vr.ok, false);
   });
 }
+
+// Per-phase executable identity: each phase must independently match the normal
+// binary SHA-256 and size; no single field (e.g. summary.same_binary) is trusted.
+for (const [label, mutate] of [
+  ['build hash differs from normal binary', x => { x.binaryHashes.build = DIAG_SHA256; }],
+  ['host executable hash differs from normal binary', x => { x.hostSummary.executable_sha256 = DIAG_SHA256; }],
+  ['verifyBefore hash differs from normal binary', x => { x.binaryHashes.verifyBefore = DIAG_SHA256; }],
+  ['verifyAfter hash differs from normal binary', x => { x.binaryHashes.verifyAfter = DIAG_SHA256; }],
+  ['preUpload hash differs from normal binary', x => { x.binaryHashes.preUpload = DIAG_SHA256; }],
+  ['postExtract hash differs from normal binary', x => { x.binaryHashes.postExtract = DIAG_SHA256; }],
+  ['missing build phase hash', x => { delete x.binaryHashes.build; }],
+  ['missing host phase hash', x => { delete x.binaryHashes.host; }],
+  ['missing verifyBefore phase hash', x => { delete x.binaryHashes.verifyBefore; }],
+  ['missing verifyAfter phase hash', x => { delete x.binaryHashes.verifyAfter; }],
+  ['missing preUpload phase hash', x => { delete x.binaryHashes.preUpload; }],
+  ['missing postExtract phase hash', x => { delete x.binaryHashes.postExtract; }],
+  ['verify report hash changed after verification', x => { x.verifyReport.binary_sha256_after = DIAG_SHA256; }],
+  ['verify report bytes changed after verification', x => { x.verifyReport.binary_bytes_after = NORMAL_BYTES + 1; }],
+  ['verify phase bytes differ from build bytes', x => { x.verifyBytesAfter = NORMAL_BYTES + 1; }],
+  ['verify phase bytes before differ from build bytes', x => { x.verifyBytesBefore = NORMAL_BYTES + 1; }],
+  ['missing verifyBytesAfter', x => { delete x.verifyBytesAfter; }],
+  ['host summary absent', x => { x.hostSummary = null; }],
+  ['host summary sha absent', x => { delete x.hostSummary.executable_sha256; }],
+  ['supplied artifact bytes differ from normal binary', x => {
+    x.artifacts = [{ name: 'dist/node-mbt', sha256: NORMAL_SHA256, bytes: NORMAL_BYTES + 1 }];
+  }],
+]) {
+  test('identity matrix: ' + label + ' is diagnostic-only', () => {
+    const x = makeBaseInput();
+    mutate(x);
+    const res = evaluateNodeMbtEvidence(x);
+    assert.equal(res.adoptionAllowed, false, label);
+    assert.equal(res.classification, 'diagnostic-only', label);
+  });
+}
+
+// Strict PASS (raw rc=0, status=PASS) uses the same precondition validator as
+// the known-difference path, so the same malformed reports must be rejected.
+for (const [label, mutate] of [
+  ['abnormal standalone exit 137', x => {
+    x.verifyReport.commands.find(c => c.name === 'standalone').exit = 137;
+  }],
+  ['missing official exit', x => {
+    delete x.verifyReport.commands.find(c => c.name === 'official').exit;
+  }],
+  ['summary.same_binary true with another summary.binaries SHA-256', x => {
+    for (const k of Object.keys(x.verifyReport.summary.binaries)) {
+      x.verifyReport.summary.binaries[k] = OTHER_SHA256;
+    }
+  }],
+  ['missing summary.suites', x => { delete x.verifyReport.summary.suites; }],
+  ['missing summary.audits', x => { delete x.verifyReport.summary.audits; }],
+  ['audit execs !== 1', x => { x.verifyReport.summary.audits.audit.execs = 2; }],
+  ['audit trace FAIL', x => { x.verifyReport.summary.audits.audit.trace = 'FAIL'; }],
+  ['duplicate command entry', x => {
+    x.verifyReport.commands.push({ name: 'moon', exit: 0 });
+  }],
+  ['missing required browser command', x => {
+    x.verifyReport.commands = x.verifyReport.commands.filter(c => c.name !== 'browser');
+  }],
+  ['negative signal exit on standalone', x => {
+    x.verifyReport.commands.find(c => c.name === 'standalone').exit = -9;
+  }],
+  ['timeout exit 124 on official', x => {
+    x.verifyReport.commands.find(c => c.name === 'official').exit = 124;
+  }],
+  ['truncated command flag', x => {
+    x.verifyReport.commands.find(c => c.name === 'official').truncated = true;
+  }],
+  ['report signal field non-null', x => { x.verifyReport.signal = 'SIGTERM'; }],
+  ['report timeout flag', x => { x.verifyReport.timeout = true; }],
+  ['missing suite report entry', x => { x.verifyReport.missing = ['isolation']; }],
+  ['summary.same_binary false', x => { x.verifyReport.summary.same_binary = false; }],
+]) {
+  test('strict PASS gate (negative): ' + label + ' blocks adoption', () => {
+    const x = makeBaseInput();
+    mutate(x);
+    const res = evaluateNodeMbtEvidence(x);
+    assert.equal(res.adoptionAllowed, false, label);
+    assert.equal(res.classification, 'diagnostic-only', label);
+    assert.equal(res.document.checks.find(c => c.id === 'node.verify').status, 'FAIL', label);
+    const vr = evaluateVerifyReport({
+      verifyRc: 0,
+      verifyReport: x.verifyReport,
+      knownDifferences: null,
+      netReport: null,
+      expectedBinarySha256: NORMAL_SHA256,
+      expectedBinaryBytes: NORMAL_BYTES,
+    });
+    assert.equal(vr.ok, false, label);
+  });
+}

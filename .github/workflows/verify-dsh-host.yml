@@ -52,6 +52,7 @@ jobs:
           set -o pipefail
           mkdir -p build-out
           "$NODE26" --test tests/integration/dsh_host_roundtrip.test.mjs tests/integration/integration_evidence.test.mjs \
+            tests/integration/moon_build_artifact.test.mjs \
             | tee build-out/unit-tests.log
 
       - name: Cache .deps archives
