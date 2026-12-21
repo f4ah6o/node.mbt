@@ -133,3 +133,15 @@ python3 tests/compare.py --node "$NODE26" --out /tmp/node-mbt-sqlite.json sqlite
 - **外部 Latin1 文字列（`TestLatin1External`）**: QuickJS の `JSString` は文字配列を構造体末尾にインライン保持するため、`native/addon_values.h` の `node_api_create_external_string_latin1` / `utf16` は Node-API 仕様どおりコピーして `*copied = true` を返し、`finalize` を即時実行します。V8 のゼロコピー外部文字列を前提とする上流 `test/js-native-api/test_string/test.js`（`TestLatin1External`）は未達（FAIL）として別集計します。
 - **`Function.prototype.toString`**: 組み込み関数（`Object`・`Array`・`Math.sin` 等）および通常関数は Node.js v26.15.0 と一致しますが、bound 関数は QuickJS 由来で `"function bound <name>() { [native code] }"` を返します（Node v26 は `"function () { [native code] }"`）。
 - **診断ビルド（`make diag` / `NM_DUMP_LEAKS=1`）**: 終了時に `node-mbt: uv_loop_close returned <rc> (<reason>)`（成功時は `0 (OK)`）および QuickJS リーク時の構造化タグ `nm-leak: gc_type=... ref=... id=... origin=... detached=... val_tag=... mod_id=... idx=...` と `nm-leak: summary total=... truncated=...` を `stderr` へ出力します（ヒープアドレスや秘匿情報は含みません）。通常版（`dist/node-mbt`）では無効です。
+
+## PR #5 の `main` (`b9b8969d`) からの差分検証記録
+
+- **`lib/http.js` (`onEnd`)**: `!state.responses.length` 条件の削除により、`server.httpAllowHalfOpen === false`（既定）ではクライアント FIN 受信時に遅延レスポンス待ちでも `socket.end()` を呼ぶ挙動へ揃えています。Node.js（v22.23.5 実測）でも `httpAllowHalfOpen=false` の遅延応答は空応答、`httpAllowHalfOpen=true` の場合のみ `200 OK` / `DELAYED_OK` が返ることを確認済みです（`tests/integration/http_readline_parity.test.mjs`）。
+- **`lib/readline.js` (`persistHistory`)**: 既存履歴ファイルに対する強制 `file.chmod(0o600)` を削除しました。新規作成時の `fs.open(..., 'a+', 0o600)` は維持しつつ、既存ファイル（例: `0o644`）への追記では元権限を保持します（Node.js 実測と一致、`tests/integration/http_readline_parity.test.mjs`）。
+- **`native/host.c` (`dispose`)**: `uv_loop_close(&e->loop)` の戻り値を破棄せず、非ゼロ時は通常版でも `stderr` に `node-mbt: uv_loop_close returned <rc> (<reason>)` を明示出力します（失敗を隠しません）。`NM_DUMP_LEAKS=1` 時のみ `0 (OK)` も記録します。
+- **`scripts/quickjs.py`**:
+  1. `Function.prototype.toString()` の native 書式を単一行 `() { [native code] }` へ調整。
+  2. モジュール再リンク時に `var_refs[mi->var_idx]` を上書きする前に旧 `JSVarRef` を解放しリークを解消（`tests/integration/quickjs_link_retry_probe.c` で 7 ケース検証）。
+  3. `DUMP_LEAKS` と `nm-leak:` / `nm-relink:` 出力は `NM_DUMP_LEAKS=1`（`make diag`）限定にし、QuickJS 本体の終了時 assertion は一切抑制・削除しません。
+- **`Makefile` / `scripts/moon_build_artifact.py`**: 単独チェックアウトと親 `moon.work` ワークスペースの両方で、`moon build --target-dir <checkout>/_build --output-json` が返す実 artifact パスを検証して取り込みます。親 `_build` や旧診断ビルドの混入を防ぎます。
+

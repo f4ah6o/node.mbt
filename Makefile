@@ -89,9 +89,8 @@ build/%.o: native/%.c native/host.h .deps/ready | build
 # incremental output. Ask moon to check its graph before embedding the JS.
 .PHONY: check-runtime
 check-runtime:
-build/runtime.js: check-runtime moon.mod $(JS_SRC) | build
-	moon build --target js --release src/runtime
-	cmp -s _build/js/release/build/runtime/runtime.js $@ || cp _build/js/release/build/runtime/runtime.js $@
+build/runtime.js: check-runtime moon.mod $(JS_SRC) scripts/moon_build_artifact.py | build
+	python3 scripts/moon_build_artifact.py --root "$(CURDIR)" --target js --package src/runtime --expect-package f4ah6o/node/runtime --expect-package runtime --out $@
 
 build/bootstrap.js: scripts/bootstrap.py lib/engine.js build/runtime.js $(JS_LIB) | build
 	python3 scripts/bootstrap.py $(JS_LIB)
@@ -108,23 +107,20 @@ build/host.a: $(HOST_OBJ) $(QJS_OBJ)
 
 # The MoonBit cache does not track archives named in cc-link-flags.
 # Re-link after a direct "moon build" as well as after changes to C or JS.
-NATIVE_EXE := _build/native/release/build/native/native.exe
-dist/node-mbt: build/host.a $(WASM_LIB) build/compat-zlib/libcompat-z.a src/native/moon.pkg $(wildcard src/native/*.mbt) moon.mod | dist
+# Resolve via moon_build_artifact.py with checkout-local --target-dir so both
+# standalone checkouts and moon.work workspaces never pick up stale artifacts.
+dist/node-mbt: build/host.a $(WASM_LIB) build/compat-zlib/libcompat-z.a src/native/moon.pkg $(wildcard src/native/*.mbt) moon.mod scripts/moon_build_artifact.py | dist
 ifeq ($(NM_DUMP_LEAKS),1)
 	$(error dist/node-mbt is reserved for normal builds; use 'make diag' or 'make dist/node-mbt-diag NM_DUMP_LEAKS=1')
 endif
-	if test -f $(NATIVE_EXE); then mv $(NATIVE_EXE) build/previous-native.exe; fi
-	moon build --target native --release src/native
-	mv $(NATIVE_EXE) $@
+	python3 scripts/moon_build_artifact.py --root "$(CURDIR)" --target native --package src/native --expect-package f4ah6o/node/native --expect-package native --out $@
 
-dist/node-mbt-diag: build/host.a $(WASM_LIB) build/compat-zlib/libcompat-z.a src/native/moon.pkg $(wildcard src/native/*.mbt) moon.mod | dist
+dist/node-mbt-diag: build/host.a $(WASM_LIB) build/compat-zlib/libcompat-z.a src/native/moon.pkg $(wildcard src/native/*.mbt) moon.mod scripts/moon_build_artifact.py | dist
 ifneq ($(NM_DUMP_LEAKS),1)
 	$(error dist/node-mbt-diag requires NM_DUMP_LEAKS=1; use 'make diag')
 endif
 	rm -f $@
-	if test -f $(NATIVE_EXE); then mv $(NATIVE_EXE) build/previous-native.exe; fi
-	moon build --target native --release src/native
-	mv $(NATIVE_EXE) $@
+	python3 scripts/moon_build_artifact.py --root "$(CURDIR)" --target native --package src/native --expect-package f4ah6o/node/native --expect-package native --out $@
 
 test: all
 	bash tests/scripts_smoke.sh
