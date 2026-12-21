@@ -7,6 +7,9 @@ WASM := .deps/wasmtime-v51.0.2-x86_64-linux-c-api
 WASM_LIB := $(WASM)/lib/libwasmtime.a
 QJS := .deps/quickjs/src/native
 CPPFLAGS += -isystem $(QJS) -isystem .deps/libuv-v1.48.0/include -isystem $(MOON_HOME)/include -D_GNU_SOURCE
+ifeq ($(NM_DUMP_LEAKS),1)
+CPPFLAGS += -DNM_DUMP_LEAKS
+endif
 CFLAGS ?= -O2 -g -fno-strict-aliasing -fwrapv
 QJS_OBJ := $(addprefix build/qjs-,quickjs.o cutils.o dtoa.o libregexp.o libunicode.o)
 HOST_OBJ := build/host.o build/addon.o build/performance.o build/sqlite/sqlite3.o build/sqlite.o build/wasm.o build/signals.o build/intl.o build/vm.o build/crypto.o build/utilities.o build/dns.o build/child.o build/async_hooks.o build/http2.o build/dgram.o build/zlib.o build/modules.o build/platform.o build/fs.o build/js_stream.o build/net.o build/buffer.o build/worker.o build/tls.o build/x509.o build/embedded.o

@@ -126,8 +126,23 @@ jobs:
             echo "ERROR: default mode unexpectedly passed dsh_ready without --node-mbt-compat=dsh" >&2
             exit 1
           fi
-          grep -Eqi "(ERR_MODULE_NOT_FOUND|Cannot find|compat|internal|AssertionError|ready|fatal|exit)" verify-out/default-dsh-ready-isolation.log
-          echo "PASS: default mode stays isolated (rc=$DEFAULT_RC, dsh_ready requires --node-mbt-compat=dsh)"
+          "$NODE26" -e '
+            const fs = require("node:fs");
+            const log = fs.readFileSync("verify-out/default-dsh-ready-isolation.log", "utf8");
+            if (/signal[^\n]*(SIGABRT|SIGSEGV|SIGTERM|SIGKILL)/i.test(log) || /timed out/i.test(log)) {
+              console.error("ERROR: default mode isolation failed via crash or timeout, not clean unsupported rejection");
+              process.exit(1);
+            }
+            if (!/signal["\x27\s:]+null/i.test(log)) {
+              console.error("ERROR: default mode isolation log missing signal: null");
+              process.exit(1);
+            }
+            if (!/(node-addon-require-builtin unsupported|Unsupported\/no-context|requires --node-mbt-compat=dsh)/i.test(log)) {
+              console.error("ERROR: default mode isolation log missing specific unsupported builtin-addon reason");
+              process.exit(1);
+            }
+          '
+          echo "PASS: default mode stays isolated (rc=$DEFAULT_RC, signal=null, explicit unsupported builtin-addon rejection)"
           python3 tests/integration/loopback.py \
             --work "$RUNNER_TEMP/dsh-work" \
             --out "$PWD/verify-out/loopback-compat" \
@@ -177,6 +192,17 @@ jobs:
             echo "--- node-mbt stderr ---"
             cat verify-out/host-roundtrip-node-mbt.stderr
           fi
+
+      - name: Diagnostic QuickJS leak dump (only on node-mbt failure)
+        if: steps.rt_node_mbt.outputs.rc != '0'
+        run: |
+          set +e
+          rm -f build/qjs-quickjs.o && make dist/node-mbt NM_DUMP_LEAKS=1
+          "$NODE26" tests/integration/dsh_host_roundtrip.mjs "$PWD/dist/node-mbt" "$RUNNER_TEMP/dsh-work/dsh" --node-mbt-compat=dsh \
+            > verify-out/host-roundtrip-node-mbt-diag.json 2> verify-out/host-roundtrip-node-mbt-diag.stderr
+          echo "diag_rc=$?"
+          cat verify-out/host-roundtrip-node-mbt-diag.json || true
+          cat verify-out/host-roundtrip-node-mbt-diag.stderr || true
 
       - name: Enforce round-trip acceptance gate (oracle and node-mbt must both pass)
         run: |
@@ -245,8 +271,8 @@ jobs:
       - name: Prepare npm fixtures for apps and native-npm-packages suites
         run: |
           set -o pipefail
-          (cd tests/apps && npm install --no-audit --no-fund)
-          (cd tests/addon/packages && npm install --no-audit --no-fund)
+          (cd tests/apps && npm ci --ignore-scripts --no-audit --no-fund)
+          (cd tests/addon/packages && npm ci --ignore-scripts --no-audit --no-fund)
 
       - name: Run make verify and preserve per-suite evidence
         run: |

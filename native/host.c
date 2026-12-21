@@ -493,7 +493,9 @@ static void dispose(void *opaque) {
     if (e->initialized) {
         uv_close((uv_handle_t *)&e->timeout, NULL);
         uv_run(&e->loop, UV_RUN_DEFAULT);
-        uv_loop_close(&e->loop);
+        int uv_rc = uv_loop_close(&e->loop);
+        if (uv_rc != 0)
+            fprintf(stderr, "node-mbt: uv_loop_close returned %d (%s)\n", uv_rc, uv_strerror(uv_rc));
     }
     if (e->ctx) {
         while (e->first) {

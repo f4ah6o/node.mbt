@@ -503,7 +503,12 @@ try {
   run1Out.result.persistence = persistence;
 
   const mockConvBeforeRestart = mock.conversationCount();
+  const mockTitleBeforeRestart = mock.titleCount();
   const mockTotalBeforeRestart = mock.requests.length;
+  if (run1Out.result.conversation) {
+    run1Out.result.conversation.mockConversationRequests = mockConvBeforeRestart;
+    run1Out.result.conversation.mockTitleRequests = mockTitleBeforeRestart;
+  }
 
   const run2Out = await runHostSession({
     executable,
@@ -538,15 +543,22 @@ try {
           userMessagePresent: serialized.includes(promptNonce),
           assistantHasPartial: serialized.includes(partialToken),
           assistantHasFinal: serialized.includes(finalToken),
-          newMockConversationRequests: mock.conversationCount() - mockConvBeforeRestart,
-          newMockTotalRequests: mock.requests.length - mockTotalBeforeRestart,
         },
       };
     },
   });
   secrets.push(run2Out.secret);
+  if (run2Out.result.restore) {
+    run2Out.result.restore.newMockConversationRequests = mock.conversationCount() - mockConvBeforeRestart;
+    run2Out.result.restore.newMockTotalRequests = mock.requests.length - mockTotalBeforeRestart;
+  }
 
   const summary = {
+    mockBeforeRestart: {
+      totalRequests: mockTotalBeforeRestart,
+      conversationRequests: mockConvBeforeRestart,
+      titleRequests: mockTitleBeforeRestart,
+    },
     executable,
     executable_sha256,
     extraArgs,

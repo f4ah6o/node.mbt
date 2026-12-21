@@ -272,8 +272,32 @@ JSValue nm_qjs_pending(JSContext *ctx, JSModuleDef *m) {
     return list;
 }
 """
-# Temporarily enable QuickJS's built-in DUMP_LEAKS diagnostic so JS_FreeRuntime
-# reports the exact leaked object/weakref types before its unmodified asserts fire.
-source = "#define DUMP_LEAKS 1\n" + source
+# Gate QuickJS's built-in DUMP_LEAKS diagnostic to explicit diagnostic builds
+# (make NM_DUMP_LEAKS=1) and emit leaked GC object classes to stderr so piped
+# test harnesses capture the report before the unmodified asserts fire.
+adapt(
+    "        if (count != 0)\n            printf(\"Secondary object leaks: %d\\n\", count);\n    }\n#endif",
+    "        if (count != 0)\n            printf(\"Secondary object leaks: %d\\n\", count);\n"
+    "        int logged = 0;\n"
+    "        list_for_each(el, &rt->gc_obj_list) {\n"
+    "            p = list_entry(el, JSGCObjectHeader, link);\n"
+    "            if (js_rc(p)->ref_count == 0) continue;\n"
+    "            if (++logged > 20) break;\n"
+    "            if (js_rc(p)->gc_obj_type == JS_GC_OBJ_TYPE_JS_OBJECT) {\n"
+    "                JSObject *obj = (JSObject *)p;\n"
+    "                const char *cname = \"?\";\n"
+    "                if (obj->class_id < rt->class_count && rt->class_array[obj->class_id].class_name != JS_ATOM_NULL) {\n"
+    "                    JSString *cs = rt->atom_array[rt->class_array[obj->class_id].class_name];\n"
+    "                    if (cs && !cs->is_wide_char) cname = (const char *)cs->u.str8;\n"
+    "                }\n"
+    "                fprintf(stderr, \"nm-leak: obj class=%u (%s) ref=%d\\n\", obj->class_id, cname, js_rc(p)->ref_count);\n"
+    "            } else {\n"
+    "                fprintf(stderr, \"nm-leak: gc_type=%d ref=%d\\n\", js_rc(p)->gc_obj_type, js_rc(p)->ref_count);\n"
+    "            }\n"
+    "        }\n"
+    "        fflush(stderr);\n"
+    "        fflush(stdout);\n    }\n#endif",
+)
+source = "#ifdef NM_DUMP_LEAKS\n#define DUMP_LEAKS 1\n#endif\n" + source
 
 Path(sys.argv[2]).write_text(adapt_wasm(adapt_worker(adapt_utilities(adapt_async(source)))))

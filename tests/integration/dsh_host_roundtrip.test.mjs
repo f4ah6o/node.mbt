@@ -284,3 +284,24 @@ test('counterexample: secret leaked into summary is rejected', () => {
   assert.equal(res.ok, false);
   assert.ok(res.errors.some(e => e.includes('secret leaked')));
 });
+
+test('counterexample: delayed title request between restore and shutdown is rejected', () => {
+  const s = makeValidSummary();
+  // Simulate stale onReady snapshot (newMockTotalRequests=0) while a delayed title
+  // request arrives before run2 exits, bumping final mockSummary.titleRequests and totalRequests.
+  s.run2.restore.newMockTotalRequests = 0;
+  s.mockSummary.titleRequests = 1;
+  s.mockSummary.totalRequests = 2;
+  const res = validateRoundtripSummary(s);
+  assert.equal(res.ok, false);
+  assert.ok(res.errors.some(e => e.includes('unexpected requests between restore and shutdown')));
+
+  // Also verify with explicit mockBeforeRestart snapshot
+  const s2 = makeValidSummary();
+  s2.mockBeforeRestart = { totalRequests: 1, conversationRequests: 1, titleRequests: 0 };
+  s2.mockSummary.titleRequests = 1;
+  s2.mockSummary.totalRequests = 2;
+  const res2 = validateRoundtripSummary(s2);
+  assert.equal(res2.ok, false);
+  assert.ok(res2.errors.some(e => e.includes('unexpected requests after restart')));
+});

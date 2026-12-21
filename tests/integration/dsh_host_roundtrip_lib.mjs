@@ -382,10 +382,44 @@ export function validateRoundtripSummary(summary, secrets = []) {
   const mockSummary = summary.mockSummary;
   if (!isPlainObject(mockSummary)) {
     errors.push('missing final mockSummary');
-  } else if (mockSummary.conversationRequests !== 1) {
-    errors.push(
-      `mockSummary: expected final conversationRequests === 1, got ${mockSummary.conversationRequests}`,
-    );
+  } else {
+    if (mockSummary.conversationRequests !== 1) {
+      errors.push(
+        `mockSummary: expected final conversationRequests === 1, got ${mockSummary.conversationRequests}`,
+      );
+    }
+    if (
+      typeof mockSummary.totalRequests === 'number' &&
+      typeof mockSummary.conversationRequests === 'number' &&
+      typeof mockSummary.titleRequests === 'number' &&
+      mockSummary.totalRequests !== mockSummary.conversationRequests + mockSummary.titleRequests
+    ) {
+      errors.push(
+        `mockSummary: totalRequests (${mockSummary.totalRequests}) !== conversationRequests + titleRequests (${mockSummary.conversationRequests + mockSummary.titleRequests})`,
+      );
+    }
+    if (isPlainObject(summary.mockBeforeRestart)) {
+      const deltaTotal = mockSummary.totalRequests - summary.mockBeforeRestart.totalRequests;
+      const deltaConv = mockSummary.conversationRequests - summary.mockBeforeRestart.conversationRequests;
+      const deltaTitle = mockSummary.titleRequests - summary.mockBeforeRestart.titleRequests;
+      if (deltaTotal !== 0 || deltaConv !== 0 || deltaTitle !== 0) {
+        errors.push(
+          `mockSummary: unexpected requests after restart (deltaTotal=${deltaTotal}, deltaConv=${deltaConv}, deltaTitle=${deltaTitle})`,
+        );
+      }
+    } else if (
+      isPlainObject(conv) &&
+      typeof conv.mockConversationRequests === 'number' &&
+      typeof conv.mockTitleRequests === 'number' &&
+      typeof mockSummary.totalRequests === 'number'
+    ) {
+      const run1Total = conv.mockConversationRequests + conv.mockTitleRequests;
+      if (mockSummary.totalRequests !== run1Total) {
+        errors.push(
+          `mockSummary: unexpected requests between restore and shutdown (final totalRequests=${mockSummary.totalRequests}, run1 total=${run1Total})`,
+        );
+      }
+    }
   }
 
   const serialized = JSON.stringify(summary);
