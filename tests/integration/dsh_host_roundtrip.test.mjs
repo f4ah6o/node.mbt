@@ -617,9 +617,11 @@ test('R5 Zstd persistence: both initial turns must be present in decompressed se
   const s = makeValidSummary();
   s.run1.persistence.zstdContainsAllPrompts = false;
   s.run1.persistence.zstdContainsAllFinals = false;
+  s.run1.persistence.zstdContainsAllPartials = false;
   const res = validateRoundtripSummary(s);
   assert.equal(res.ok, false);
   assert.ok(res.errors.some(e => e.includes('missing one or more persisted prompts/final responses')));
+  assert.ok(res.errors.some(e => e.includes('missing one or more persisted partial responses')));
 });
 
 test('R5 restart: reordered restored history or replayed requests are rejected', () => {
@@ -670,6 +672,12 @@ test('R5 post-restore turn: missing prompt/response, wrong count, or wrong histo
   const historyRes = validateRoundtripSummary(wrongHistory);
   assert.equal(historyRes.ok, false);
   assert.ok(historyRes.errors.some(e => e.includes('run2.postRestore.history: history order mismatch')));
+
+  const wrongSession = makeValidSummary();
+  wrongSession.run2.postRestore.sessionId = 'other';
+  const sessionRes = validateRoundtripSummary(wrongSession);
+  assert.equal(sessionRes.ok, false);
+  assert.ok(sessionRes.errors.some(e => e.includes('run2.postRestore: sessionId mismatch')));
 });
 
 test('R5 streaming cancellation: every required abort signal must be verified', () => {
@@ -678,6 +686,7 @@ test('R5 streaming cancellation: every required abort signal must be verified', 
     ['promptAccepted', false, 'cancellation prompt was not accepted'],
     ['providerRequestObserved', false, 'mock provider did not observe'],
     ['providerPartialSent', false, 'did not flush the partial streaming token'],
+    ['providerStreamClosed', false, 'stream was not closed after cancellation'],
     ['userMessagePresent', false, 'missing cancellation user prompt'],
     ['assistantHasPartial', false, 'missing interrupted partial assistant response'],
     ['assistantHasFinal', true, 'unexpectedly contains a final response token'],
@@ -729,6 +738,12 @@ test('R5 same-session reuse after cancellation: incomplete reuse or wrong order 
   const orderRes = validateRoundtripSummary(wrongOrder);
   assert.equal(orderRes.ok, false);
   assert.ok(orderRes.errors.some(e => e.includes('run2.reuseAfterCancel.history: history order mismatch')));
+
+  const wrongSession = makeValidSummary();
+  wrongSession.run2.reuseAfterCancel.sessionId = 'other';
+  const sessionRes = validateRoundtripSummary(wrongSession);
+  assert.equal(sessionRes.ok, false);
+  assert.ok(sessionRes.errors.some(e => e.includes('run2.reuseAfterCancel: sessionId mismatch')));
 
   const missing = makeValidSummary();
   delete missing.run2.reuseAfterCancel;
@@ -824,6 +839,16 @@ test('R5 mock classification: a later turn picks the latest user prompt, not an 
   });
   assert.deepEqual(classifyMockRequestDetailed(titleBody, specs), { kind: 'title', promptId: null });
   assert.deepEqual(classifyMockRequestDetailed('{"messages":[]}', specs), { kind: 'auxiliary', promptId: null });
+
+  const unknownLatest = JSON.stringify({
+    messages: [
+      { role: 'user', content: [{ type: 'text', text: 'Please reply with token NONCE_TURN_ONE' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'answer one' }] },
+      { role: 'user', content: [{ type: 'text', text: 'Summarize the conversation in five words' }] },
+    ],
+  });
+  assert.equal(findMockPrompt(unknownLatest, specs), null);
+  assert.deepEqual(classifyMockRequestDetailed(unknownLatest, specs), { kind: 'auxiliary', promptId: null });
 });
 
 test('R5 history extraction: labels durable user/assistant/turn-end events and ignores injected context', () => {

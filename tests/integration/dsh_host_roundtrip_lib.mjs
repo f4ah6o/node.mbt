@@ -581,6 +581,10 @@ export function findMockPrompt(bodyText, promptSpecs) {
         return spec;
       }
     }
+    // The latest user message is authoritative. Falling back to an earlier
+    // transcript nonce would misclassify a new auxiliary request as the
+    // previous conversation turn.
+    return null;
   }
   // Fallback for providers/tests that do not send an Anthropic-style message
   // array: prefer the known prompt whose nonce appears last in the body.
@@ -1031,6 +1035,9 @@ export function validateRoundtripSummary(summary, secrets = []) {
     if (persist.zstdContainsAllPrompts !== true || persist.zstdContainsAllFinals !== true) {
       errors.push('run1: decompressed Zstd session files missing one or more persisted prompts/final responses');
     }
+    if (persist.zstdContainsAllPartials !== true) {
+      errors.push('run1: decompressed Zstd session files missing one or more persisted partial responses');
+    }
   }
 
   const restore = summary.run2?.restore;
@@ -1067,6 +1074,9 @@ export function validateRoundtripSummary(summary, secrets = []) {
     errors.push('run2: missing post-restore additional user message verification');
   } else {
     validateAssistantTurn(postRestore, 'run2.postRestore', errors);
+    if (!conv?.sessionId || postRestore.sessionId !== conv.sessionId) {
+      errors.push(`run2.postRestore: sessionId mismatch (${postRestore.sessionId} !== ${conv?.sessionId})`);
+    }
     if (postRestore.mockConversationRequests !== 3) {
       errors.push(
         `run2.postRestore: expected cumulative mock conversation request count 3 after the post-restore turn, got ${JSON.stringify(postRestore.mockConversationRequests)}`,
@@ -1096,6 +1106,9 @@ export function validateRoundtripSummary(summary, secrets = []) {
     if (cancellation.providerPartialSent !== true) {
       errors.push('run2.cancellation: mock provider did not flush the partial streaming token before cancel');
     }
+    if (cancellation.providerStreamClosed !== true) {
+      errors.push('run2.cancellation: mock provider stream was not closed after cancellation');
+    }
     if (cancellation.userMessagePresent !== true) {
       errors.push('run2.cancellation: persisted events missing cancellation user prompt');
     }
@@ -1118,6 +1131,9 @@ export function validateRoundtripSummary(summary, secrets = []) {
     errors.push('run2: missing same-session reuse after cancellation verification');
   } else {
     validateAssistantTurn(reuse, 'run2.reuseAfterCancel', errors);
+    if (!conv?.sessionId || reuse.sessionId !== conv.sessionId) {
+      errors.push(`run2.reuseAfterCancel: sessionId mismatch (${reuse.sessionId} !== ${conv?.sessionId})`);
+    }
     if (reuse.mockConversationRequests !== 5) {
       errors.push(
         `run2.reuseAfterCancel: expected cumulative mock conversation request count 5, got ${JSON.stringify(reuse.mockConversationRequests)}`,
