@@ -521,9 +521,11 @@ fn Resolver::mapped(
   depth : Int32,
   meta : Bool,
   cjs_error? : Bool = false,
+  condition_esm? : Bool? = None,
 ) -> String {
   let internal = sub.has_prefix("#")
-  let target = match find_target(mapping, sub, esm, self.conditions) {
+  let conditions_esm = condition_esm.unwrap_or(esm)
+  let target = match find_target(mapping, sub, conditions_esm, self.conditions) {
     Match(target) => target
     Invalid =>
       return loader_error(
@@ -559,17 +561,24 @@ fn Resolver::mapped(
         cjs_error=cjs_error,
       )
     }
-    // External "imports" targets use the ESM package resolver even when
-    // required from CommonJS, so subpaths get no extension probing or
-    // directory index and failures keep the CommonJS error code.
-    return self.resolve(
-      target,
+    // External "imports" targets use ESM-style path resolution even from
+    // CommonJS, but condition selection still follows the caller: CJS
+    // require() must select "require" while import selects "import".
+    let (target_path, target_suffix) = target_parts(target)
+    let resolved = self.resolve(
+      target_path,
       below(root, "package.json"),
       true,
       depth + 1,
       meta,
       cjs_error=!esm || cjs_error,
+      condition_esm=Some(conditions_esm),
     )
+    return if esm && !cjs_error && !target_suffix.is_empty() && !resolved.has_prefix("node:") {
+      resolved + "\u0000" + target_suffix
+    } else {
+      resolved
+    }
   }
   let (path, suffix) = target_parts(target)
   let file = if path.contains("%") {
@@ -605,13 +614,24 @@ fn Resolver::try_node_modules(
   depth : Int32,
   meta : Bool,
   cjs_error? : Bool = false,
+  condition_esm? : Bool? = None,
 ) -> String? {
   let root = below(modules, name)
   if self.manifest(root) is Some(pkg) &&
     pkg.get("exports") is Some(exports_) &&
     usable_exports(exports_) {
     return Some(
-      self.mapped(root, exports_, sub, parent, esm, depth, meta, cjs_error=cjs_error),
+      self.mapped(
+        root,
+        exports_,
+        sub,
+        parent,
+        esm,
+        depth,
+        meta,
+        cjs_error=cjs_error,
+        condition_esm=condition_esm,
+      ),
     )
   }
   let path = below(modules, id)
@@ -653,6 +673,7 @@ fn Resolver::resolve(
   meta : Bool,
   search_paths? : Array[String]? = None,
   cjs_error? : Bool = false,
+  condition_esm? : Bool? = None,
 ) -> String {
   if depth > 32 {
     return loader_error("ERR_INVALID_PACKAGE_TARGET", "Circular import map")
@@ -660,6 +681,7 @@ fn Resolver::resolve(
   if id.has_prefix("node:") {
     return id
   }
+  let conditions_esm = condition_esm.unwrap_or(esm)
   let base = directory(parent)
   if id.has_prefix("/") ||
     id.has_prefix("./") ||
@@ -727,6 +749,7 @@ fn Resolver::resolve(
           depth,
           meta,
           cjs_error=cjs_error,
+          condition_esm=Some(conditions_esm),
         )
       }
       None => {
@@ -776,6 +799,7 @@ fn Resolver::resolve(
         depth,
         meta,
         cjs_error=cjs_error,
+        condition_esm=Some(conditions_esm),
       )
     }
   }
@@ -791,6 +815,7 @@ fn Resolver::resolve(
         depth,
         meta,
         cjs_error=cjs_error,
+        condition_esm=Some(conditions_esm),
       ) is Some(found) {
         return found
       }
@@ -809,6 +834,7 @@ fn Resolver::resolve(
         depth,
         meta,
         cjs_error=cjs_error,
+        condition_esm=Some(conditions_esm),
       ) is Some(found) {
         return found
       }
