@@ -39,6 +39,8 @@ fn absolute(base : String, id : String) -> String {
 fn below(parent : String, suffix_ : String) -> String {
   if parent == "/" {
     "/" + suffix_
+  } else if parent.has_suffix("/") {
+    parent + suffix_
   } else {
     parent + "/" + suffix_
   }
@@ -154,22 +156,66 @@ fn Resolver::file(self : Resolver, path : String) -> String? {
 }
 
 ///|
-fn Resolver::as_directory(self : Resolver, path : String) -> String? {
+/// Node's package reader ignores primitive `exports` values, so a manifest
+/// with e.g. `"exports": 5` still uses legacy main lookup.
+fn usable_exports(value : Json) -> Bool {
+  match value {
+    String(_) | Object(_) | Array(_) => true
+    _ => false
+  }
+}
+
+///|
+/// Match the CJS loader's trailing-slash classification for a request.
+fn trailing_path(id : String) -> Bool {
+  id.has_suffix("/") ||
+  id == "." ||
+  id.has_suffix("/.") ||
+  id == ".." ||
+  id.has_suffix("/..")
+}
+
+///|
+fn invalid_main(dest : String) -> String {
+  loader_error(
+    "MODULE_NOT_FOUND",
+    "Cannot find module '" +
+    dest +
+    "'. Please verify that the package.json has a valid \"main\" entry",
+  )
+}
+
+///|
+priv enum DirectoryEntry {
+  Found(String)
+  Absent
+  InvalidMain(String)
+}
+
+///|
+fn Resolver::as_directory(self : Resolver, path : String) -> DirectoryEntry {
   if (self.kind)(path) != 2 {
-    return None
+    return Absent
   }
   if self.manifest(path) is Some(fields) &&
     fields.get("main") is Some(String(main)) &&
     main != "" {
     let dest = absolute(path, main)
     if self.file(dest) is Some(file) {
-      return Some(file)
+      return Found(file)
     }
     if self.file(below(dest, "index")) is Some(file) {
-      return Some(file)
+      return Found(file)
     }
+    if self.file(below(path, "index")) is Some(file) {
+      return Found(file)
+    }
+    return InvalidMain(dest)
   }
-  self.file(below(path, "index"))
+  match self.file(below(path, "index")) {
+    Some(file) => Found(file)
+    None => Absent
+  }
 }
 
 ///|
@@ -183,6 +229,42 @@ fn package_parts(id : String) -> (String, String) {
     "./" + parts[count:].join("/")
   }
   (name, sub)
+}
+
+///|
+/// Parse a bare ESM specifier the same way as Node's parsePackageName.
+/// Scoped names must contain a slash after the scope, and package names may
+/// not start with a dot or contain percent-encoding or backslashes.
+fn esm_package_parts(id : String) -> (String, String)? {
+  let first = id.find("/")
+  let mut separator = match first {
+    Some(index) => index
+    None => -1
+  }
+  let mut valid = true
+  if id.has_prefix("@") {
+    if separator < 0 {
+      valid = false
+    } else {
+      match id[separator + 1:].find("/") {
+        Some(relative) => separator = separator + 1 + relative
+        None => separator = -1
+      }
+    }
+  }
+  let name = if separator < 0 {
+    id
+  } else {
+    id[:separator].to_owned()
+  }
+  if name.has_prefix(".") || name.contains("%") || name.contains("\\") {
+    valid = false
+  }
+  if !valid {
+    return None
+  }
+  let sub = if separator < 0 { "." } else { "." + id[separator:].to_owned() }
+  Some((name, sub))
 }
 
 ///|
@@ -221,7 +303,7 @@ extern "js" fn decode_package_path(path : String) -> String =
 
 ///|
 fn forbidden_segment(path : String) -> Bool {
-  for segment in path.split("/") {
+  for segment in path.replace_all(old="\\", new="/").split("/") {
     let part = segment.to_owned()
     let part = if part.contains("%") { decode_package_path(part) } else { part }
     if part == "." || part == ".." || part.to_lower() == "node_modules" {
@@ -461,22 +543,33 @@ fn Resolver::try_node_modules(
   let root = below(modules, name)
   if self.manifest(root) is Some(pkg) &&
     pkg.get("exports") is Some(exports_) &&
-    exports_ != @json.null {
+    usable_exports(exports_) {
     return Some(self.mapped(root, exports_, sub, parent, esm, depth, meta))
   }
   let path = below(modules, id)
-  if !esm && self.file(path) is Some(file) {
-    return Some((self.real)(file))
-  }
-  if esm && meta && sub != "." && (self.kind)(root) == 2 {
+  if esm {
+    // A package directory that exists owns the lookup even when its main
+    // entry or subpath is missing; Node does not continue to an outer
+    // node_modules copy for ESM.
+    if (self.kind)(root) != 2 {
+      return None
+    }
+    if sub == "." {
+      match self.as_directory(path) {
+        Found(file) => return Some((self.real)(file))
+        _ => return Some(Resolver::missing(id, parent, true))
+      }
+    }
     return Some(self.exact(path, parent, true, meta))
   }
+  if self.file(path) is Some(file) {
+    return Some((self.real)(file))
+  }
   if (self.kind)(path) != 0 {
-    if (!esm || sub == ".") && self.as_directory(path) is Some(file) {
-      return Some((self.real)(file))
-    }
-    if esm {
-      return Some(self.exact(path, parent, true, meta))
+    match self.as_directory(path) {
+      Found(file) => return Some((self.real)(file))
+      InvalidMain(dest) => return Some(invalid_main(dest))
+      Absent => ()
     }
   }
   None
@@ -505,33 +598,99 @@ fn Resolver::resolve(
     id == "." ||
     id == ".." {
     let path = absolute(base, id)
-    if !esm {
-      if !id.has_suffix("/") && self.file(path) is Some(file) {
-        return (self.real)(file)
+    let trailing = trailing_path(id)
+    if esm {
+      if trailing {
+        if meta {
+          return if path == "/" { "/" } else { path + "/" }
+        }
+        return loader_error(
+          "ERR_UNSUPPORTED_DIR_IMPORT",
+          "Directory import '" + path + "' is not supported",
+        )
       }
-      if self.as_directory(path) is Some(file) {
-        return (self.real)(file)
+      return self.exact(path, parent, true, meta)
+    }
+    if trailing {
+      match self.as_directory(path) {
+        Found(file) => return (self.real)(file)
+        InvalidMain(dest) => return invalid_main(dest)
+        Absent => return Resolver::missing(path, parent, false)
       }
     }
-    return self.exact(path, parent, esm, meta)
+    if self.file(path) is Some(file) {
+      return (self.real)(file)
+    }
+    match self.as_directory(path) {
+      Found(file) => return (self.real)(file)
+      InvalidMain(dest) => return invalid_main(dest)
+      Absent => ()
+    }
+    return self.exact(path, parent, false, meta)
   }
-  let (name, sub) = package_parts(id)
-  if self.scope(base) is Some((root, pkg)) {
-    if id.has_prefix("#") && pkg.get("imports") is Some(mapping) {
-      return self.mapped(root, mapping, id, parent, esm, depth, meta)
+  let scope_result = self.scope(base)
+  if id.has_prefix("#") {
+    let imports = match scope_result {
+      Some((root, pkg)) =>
+        match pkg.get("imports") {
+          Some(mapping) if mapping != @json.null => Some((root, mapping))
+          _ => None
+        }
+      None => None
     }
+    match imports {
+      Some((root, mapping)) => {
+        if id == "#" || id.has_suffix("/") {
+          return loader_error(
+            "ERR_INVALID_MODULE_SPECIFIER",
+            "Invalid module \"" +
+            id +
+            "\" is not a valid internal imports specifier name imported from " +
+            parent,
+          )
+        }
+        return self.mapped(root, mapping, id, parent, esm, depth, meta)
+      }
+      None => {
+        if esm {
+          if id == "#" || id.has_suffix("/") {
+            return loader_error(
+              "ERR_INVALID_MODULE_SPECIFIER",
+              "Invalid module \"" +
+              id +
+              "\" is not a valid internal imports specifier name imported from " +
+              parent,
+            )
+          }
+          return loader_error(
+            "ERR_PACKAGE_IMPORT_NOT_DEFINED",
+            "Package import '" + id + "' is not defined",
+          )
+        }
+      }
+    }
+  }
+  let parts = if esm {
+    esm_package_parts(id)
+  } else {
+    Some(package_parts(id))
+  }
+  guard parts is Some((name, sub)) else {
+    return loader_error(
+      "ERR_INVALID_MODULE_SPECIFIER",
+      "Invalid module \"" +
+      id +
+      "\" is not a valid package name imported from " +
+      parent,
+    )
+  }
+  if scope_result is Some((root, pkg)) {
     if pkg.get("name") is Some(String(own)) &&
       own == name &&
       pkg.get("exports") is Some(exports_) &&
-      exports_ != @json.null {
+      usable_exports(exports_) {
       return self.mapped(root, exports_, sub, parent, esm, depth, meta)
     }
-  }
-  if id.has_prefix("#") {
-    return loader_error(
-      "ERR_PACKAGE_IMPORT_NOT_DEFINED",
-      "Package import '" + id + "' is not defined",
-    )
   }
   if search_paths is Some(dirs) {
     for modules in dirs {
@@ -673,4 +832,27 @@ test "exports alternatives and conditional failures are distinct" {
       Invalid,
     )
   }
+}
+
+///|
+test "package resolution helpers follow Node manifest and path rules" {
+  assert_false(usable_exports(@json.parse("5")))
+  assert_false(usable_exports(@json.parse("true")))
+  assert_false(usable_exports(@json.parse("null")))
+  assert_true(usable_exports(@json.parse("\"./main.js\"")))
+  assert_true(usable_exports(@json.parse("[\"./main.js\"]")))
+  assert_true(usable_exports(@json.parse("{\".\":\"./main.js\"}")))
+  for id in ["./file.js/", "./file.js/.", "./dir/.", ".", "..", "../"] {
+    assert_true(trailing_path(id))
+  }
+  for id in ["./file.js", "./dir", "pkg/sub"] {
+    assert_false(trailing_path(id))
+  }
+  assert_eq(esm_package_parts("pkg/sub"), Some(("pkg", "./sub")))
+  assert_eq(esm_package_parts("@scope/pkg/x"), Some(("@scope/pkg", "./x")))
+  assert_eq(esm_package_parts("@scope/"), Some(("@scope/", ".")))
+  assert_eq(esm_package_parts("@scope"), None)
+  assert_eq(esm_package_parts(".hidden"), None)
+  assert_eq(esm_package_parts("pkg%2f/x"), None)
+  assert_true(forbidden_segment("dir\\..\\outside"))
 }
