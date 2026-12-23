@@ -1,6 +1,8 @@
 """Build and run local verification, retaining results even for failing suites."""
+import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -20,9 +22,18 @@ def digest():
 
 
 def main():
+    parser = argparse.ArgumentParser(description='Run full node.mbt verification suite.')
+    parser.add_argument(
+        '--prebuilt',
+        action='store_true',
+        help='Skip rebuilding dist/node-mbt and verify the existing normal binary in place.',
+    )
+    args = parser.parse_args()
+    skip_build = args.prebuilt or os.environ.get('NM_VERIFY_SKIP_BUILD') == '1'
+
     out = Path(tempfile.mkdtemp(prefix='node-mbt-verify-'))
     print('Evidence:', out, flush=True)
-    report = {'commands': []}
+    report = {'commands': [], 'prebuilt': skip_build}
 
     def save():
         (out / 'verification.json').write_text(json.dumps(report, indent=2, ensure_ascii=False) + '\n')
@@ -48,14 +59,24 @@ def main():
         print(name, 'exit', proc.returncode, flush=True)
         return proc.returncode
 
-    if command('build', ['make', '-j4', 'all', 'browser']):
-        print('Build failed. See', out / 'build.stderr')
-        return 1
+    if skip_build:
+        if not BINARY.is_file():
+            print('Prebuilt binary missing:', BINARY)
+            return 1
+        if command('browser', ['make', '-j4', 'browser']):
+            print('Browser build failed. See', out / 'browser.stderr')
+            return 1
+    else:
+        if command('build', ['make', '-j4', 'all', 'browser']):
+            print('Build failed. See', out / 'build.stderr')
+            return 1
     report['binary_sha256'] = digest()
+    report['binary_bytes'] = BINARY.stat().st_size
     command('moon', ['make', 'test-js'])
     command('standalone', ['bash', 'tests/scripts_smoke.sh'])
     command('official', ['bash', 'tests/scripts_smoke.sh', '--upstream'])
     report['binary_sha256_after'] = digest()
+    report['binary_bytes_after'] = BINARY.stat().st_size
     official = out / 'official/upstream.json'
     summary = summarize(out / 'standalone', official if official.is_file() else None, out / 'moon.stdout')
     report['summary'] = summary

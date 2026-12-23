@@ -127,3 +127,9 @@ python3 tests/compare.py --node "$NODE26" --out /tmp/node-mbt-sqlite.json sqlite
 
 比較範囲は [独自試験](../tests/compare.py)、[アプリ試験](../tests/apps/README.md)、[公式試験の登録表](../tests/upstream/selection.json)で確認できます。
 公式ファイルを実行できなかったケース、比較結果が異なったケース、ブラウザと V8 の実行結果は区別して報告します。
+
+## 既知の実装差と診断契約（R3）
+
+- **外部 Latin1 文字列（`TestLatin1External`）**: QuickJS の `JSString` は文字配列を構造体末尾にインライン保持するため、`native/addon_values.h` の `node_api_create_external_string_latin1` / `utf16` は Node-API 仕様どおりコピーして `*copied = true` を返し、`finalize` を即時実行します。V8 のゼロコピー外部文字列を前提とする上流 `test/js-native-api/test_string/test.js`（`TestLatin1External`）は未達（FAIL）として別集計します。
+- **`Function.prototype.toString`**: 組み込み関数（`Object`・`Array`・`Math.sin` 等）および通常関数は Node.js v26.15.0 と一致しますが、bound 関数は QuickJS 由来で `"function bound <name>() { [native code] }"` を返します（Node v26 は `"function () { [native code] }"`）。
+- **診断ビルド（`make diag` / `NM_DUMP_LEAKS=1`）**: 終了時に `node-mbt: uv_loop_close returned <rc> (<reason>)`（成功時は `0 (OK)`）および QuickJS リーク時の構造化タグ `nm-leak: gc_type=... ref=... id=... origin=... detached=... val_tag=... mod_id=... idx=...` と `nm-leak: summary total=... truncated=...` を `stderr` へ出力します（ヒープアドレスや秘匿情報は含みません）。通常版（`dist/node-mbt`）では無効です。

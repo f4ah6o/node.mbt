@@ -16,6 +16,11 @@ def adapt(before, after):
     source = source.replace(before, after)
 
 
+# Match V8/Node.js single-line native function toString format so intrinsic
+# constructor checks (e.g. DSH json-schema.ts hasIntrinsicConstructor) match.
+adapt('        suff = "() {\\n    [native code]\\n}";',
+      '        suff = "() { [native code] }";')
+
 # Keep the syntax diagnostic attached to the real parser failure, including
 # the original line and column when a worker compiles its input as a module.
 adapt('"missing initializer for const variable"', '"Missing initializer in const declaration"')
@@ -186,6 +191,9 @@ adapt('    obj = JS_EvalObject(ctx, ctx->global_obj, s, JS_EVAL_TYPE_INDIRECT, -
 # any body. QuickJS exposes no public query for parsed top-level await.
 adapt("    BOOL has_tla : 8; /* true if func_obj contains await */", """
     uint64_t nm_visit;
+#ifdef NM_DUMP_LEAKS
+    uint32_t nm_mod_id;
+#endif
     BOOL has_tla : 8; /* true if func_obj contains await */""")
 
 # For outstanding top-level awaits, report the instruction that actually
@@ -196,8 +204,7 @@ adapt("    int byte_code_len;\n    JSAtom func_name;", """
     uint32_t nm_await_pc;
     JSAtom func_name;""")
 adapt("""    case TOK_AWAIT:
-        if (!(s->cur_func->func_kind & JS_FUNC_ASYNC))""", """
-    case TOK_AWAIT:
+        if (!(s->cur_func->func_kind & JS_FUNC_ASYNC))""", """    case TOK_AWAIT:
         op_token_ptr = s->token.ptr;
         if (!(s->cur_func->func_kind & JS_FUNC_ASYNC))""")
 adapt("""        s->cur_func->has_await = TRUE;
@@ -268,4 +275,209 @@ JSValue nm_qjs_pending(JSContext *ctx, JSModuleDef *m) {
     return list;
 }
 """
+# Diagnostic-only JSVarRef origin/module tracking (zero strong refs, zero overhead
+# in normal builds; active only under make diag / NM_DUMP_LEAKS=1).
+adapt(
+    "    union {\n"
+    "        JSValue value; /* used when is_detached = TRUE */\n"
+    "        struct {\n"
+    "            uint16_t var_ref_idx; /* index in JSStackFrame.var_refs[] */\n"
+    "            JSStackFrame *stack_frame;\n"
+    "        }; /* used when is_detached = FALSE */\n"
+    "    };\n"
+    "} JSVarRef;",
+    "    union {\n"
+    "        JSValue value; /* used when is_detached = TRUE */\n"
+    "        struct {\n"
+    "            uint16_t var_ref_idx; /* index in JSStackFrame.var_refs[] */\n"
+    "            JSStackFrame *stack_frame;\n"
+    "        }; /* used when is_detached = FALSE */\n"
+    "    };\n"
+    "#ifdef NM_DUMP_LEAKS\n"
+    "    uint32_t nm_id;\n"
+    "    uint8_t nm_origin;\n"
+    "    int32_t nm_idx;\n"
+    "    uint32_t nm_mod_id;\n"
+    "#endif\n"
+    "} JSVarRef;",
+)
+adapt(
+    "    m->private_value = JS_UNDEFINED;\n"
+    "    list_add_tail(&m->link, &ctx->loaded_modules);",
+    "    m->private_value = JS_UNDEFINED;\n"
+    "#ifdef NM_DUMP_LEAKS\n"
+    "    { static _Thread_local uint32_t nm_next_mod_id = 0; m->nm_mod_id = ++nm_next_mod_id; }\n"
+    "#endif\n"
+    "    list_add_tail(&m->link, &ctx->loaded_modules);",
+)
+adapt(
+    "    var_ref->is_const = FALSE;\n"
+    "    add_gc_object(ctx->rt, &var_ref->header, JS_GC_OBJ_TYPE_VAR_REF);\n"
+    "    return var_ref;",
+    "    var_ref->is_const = FALSE;\n"
+    "#ifdef NM_DUMP_LEAKS\n"
+    "    { static _Thread_local uint32_t nm_next_vr_id = 0;\n"
+    "      var_ref->nm_id = ++nm_next_vr_id; var_ref->nm_origin = 1; var_ref->nm_idx = -1; var_ref->nm_mod_id = 0; }\n"
+    "#endif\n"
+    "    add_gc_object(ctx->rt, &var_ref->header, JS_GC_OBJ_TYPE_VAR_REF);\n"
+    "    return var_ref;",
+)
+adapt(
+    "    var_ref->is_detached = FALSE;\n"
+    "    var_ref->is_lexical = FALSE;\n"
+    "    var_ref->is_const = FALSE;\n"
+    "    var_ref->var_ref_idx = var_ref_idx;",
+    "    var_ref->is_detached = FALSE;\n"
+    "    var_ref->is_lexical = FALSE;\n"
+    "    var_ref->is_const = FALSE;\n"
+    "#ifdef NM_DUMP_LEAKS\n"
+    "    { static _Thread_local uint32_t nm_next_vr_id2 = 0;\n"
+    "      var_ref->nm_id = 0x80000000u | (++nm_next_vr_id2); var_ref->nm_origin = is_arg ? 22 : 2; var_ref->nm_idx = var_idx; var_ref->nm_mod_id = 0; }\n"
+    "#endif\n"
+    "    var_ref->var_ref_idx = var_ref_idx;",
+)
+adapt(
+    "                var_ref = js_create_var_ref(ctx, FALSE);\n"
+    "                if (!var_ref)\n"
+    "                    return -1;\n"
+    "                me->u.local.var_ref = var_ref;",
+    "                var_ref = js_create_var_ref(ctx, FALSE);\n"
+    "                if (!var_ref)\n"
+    "                    return -1;\n"
+    "#ifdef NM_DUMP_LEAKS\n"
+    "                var_ref->nm_origin = 3; var_ref->nm_mod_id = m->nm_mod_id; var_ref->nm_idx = i;\n"
+    "#endif\n"
+    "                me->u.local.var_ref = var_ref;",
+)
+adapt(
+    "                    var_ref = js_create_var_ref(ctx, TRUE);\n"
+    "                    if (!var_ref) {\n"
+    "                        JS_FreeValue(ctx, val);\n"
+    "                        goto fail;\n"
+    "                    }\n"
+    "                    set_value(ctx, &var_ref->value, val);",
+    "                    var_ref = js_create_var_ref(ctx, TRUE);\n"
+    "                    if (!var_ref) {\n"
+    "                        JS_FreeValue(ctx, val);\n"
+    "                        goto fail;\n"
+    "                    }\n"
+    "#ifdef NM_DUMP_LEAKS\n"
+    "                    var_ref->nm_origin = 4; var_ref->nm_mod_id = m->nm_mod_id; var_ref->nm_idx = mi->var_idx;\n"
+    "#endif\n"
+    "                    set_value(ctx, &var_ref->value, val);",
+)
+adapt(
+    "            case JS_CLOSURE_MODULE_DECL:\n"
+    "                var_ref = js_create_var_ref(ctx, cv->is_lexical);\n"
+    "                break;",
+    "            case JS_CLOSURE_MODULE_DECL:\n"
+    "                var_ref = js_create_var_ref(ctx, cv->is_lexical);\n"
+    "#ifdef NM_DUMP_LEAKS\n"
+    "                if (var_ref) { var_ref->nm_origin = 8; var_ref->nm_mod_id = m ? m->nm_mod_id : 0; var_ref->nm_idx = i; }\n"
+    "#endif\n"
+    "                break;",
+)
+adapt(
+    "    var_ref = js_create_var_ref(ctx, TRUE);\n"
+    "    if (!var_ref)\n"
+    "        return NULL;\n"
+    "    pr = add_property(ctx, p, atom, JS_PROP_C_W_E | JS_PROP_VARREF);",
+    "    var_ref = js_create_var_ref(ctx, TRUE);\n"
+    "    if (!var_ref)\n"
+    "        return NULL;\n"
+    "#ifdef NM_DUMP_LEAKS\n"
+    "    var_ref->nm_origin = 5;\n"
+    "#endif\n"
+    "    pr = add_property(ctx, p, atom, JS_PROP_C_W_E | JS_PROP_VARREF);",
+)
+adapt(
+    "        var_ref = js_create_var_ref(ctx, is_lexical);\n"
+    "        if (!var_ref)\n"
+    "            return NULL;",
+    "        var_ref = js_create_var_ref(ctx, is_lexical);\n"
+    "        if (!var_ref)\n"
+    "            return NULL;\n"
+    "#ifdef NM_DUMP_LEAKS\n"
+    "        var_ref->nm_origin = 6;\n"
+    "#endif",
+)
+adapt(
+    "            var_ref1 = js_create_var_ref(ctx, FALSE);\n"
+    "            if (!var_ref1)\n"
+    "                return NULL;",
+    "            var_ref1 = js_create_var_ref(ctx, FALSE);\n"
+    "            if (!var_ref1)\n"
+    "                return NULL;\n"
+    "#ifdef NM_DUMP_LEAKS\n"
+    "            var_ref1->nm_origin = 7;\n"
+    "#endif",
+)
+
+# Free any previously stored import JSVarRef before overwriting var_refs[mi->var_idx]
+# during repeated module linking (e.g. a failed link retried on the same importer).
+# Swap the new ref into the slot first so self-assignment stays safe; emit a minimal
+# structured nm-relink line under NM_DUMP_LEAKS to confirm the real-world path.
+_NM_VAR_REF_STORE = "var_refs[mi->var_idx] = var_ref;"
+if source.count(_NM_VAR_REF_STORE) != 2:
+    raise SystemExit(
+        f"QuickJS source changed; expected 2 occurrences of '{_NM_VAR_REF_STORE}', "
+        f"got {source.count(_NM_VAR_REF_STORE)}"
+    )
+source = source.replace(
+    _NM_VAR_REF_STORE,
+    "{\n"
+    "                    JSVarRef *nm_old_vr = var_refs[mi->var_idx];\n"
+    "#ifdef NM_DUMP_LEAKS\n"
+    "                    if (nm_old_vr) {\n"
+    "                        fprintf(stderr, \"nm-relink: mod_id=%u idx=%d old_id=%u old_origin=%u new_id=%u new_origin=%u\\n\",\n"
+    "                                m->nm_mod_id, mi->var_idx,\n"
+    "                                nm_old_vr->nm_id, (unsigned)nm_old_vr->nm_origin,\n"
+    "                                var_ref->nm_id, (unsigned)var_ref->nm_origin);\n"
+    "                        fflush(stderr);\n"
+    "                    }\n"
+    "#endif\n"
+    "                    var_refs[mi->var_idx] = var_ref;\n"
+    "                    if (nm_old_vr)\n"
+    "                        free_var_ref(ctx->rt, nm_old_vr);\n"
+    "                }",
+)
+
+# Gate QuickJS's built-in DUMP_LEAKS diagnostic to explicit diagnostic builds
+# (make diag / NM_DUMP_LEAKS=1) and emit structured leaked GC object summaries
+# to stderr (no heap addresses or arbitrary strings) before unmodified asserts fire.
+adapt(
+    "        if (count != 0)\n            printf(\"Secondary object leaks: %d\\n\", count);\n    }\n#endif",
+    "        if (count != 0)\n            printf(\"Secondary object leaks: %d\\n\", count);\n"
+    "        int total_leaks = 0, logged = 0, truncated = 0;\n"
+    "        list_for_each(el, &rt->gc_obj_list) {\n"
+    "            p = list_entry(el, JSGCObjectHeader, link);\n"
+    "            if (js_rc(p)->ref_count == 0) continue;\n"
+    "            total_leaks++;\n"
+    "            if (logged >= 20) { truncated = 1; continue; }\n"
+    "            logged++;\n"
+    "            if (js_rc(p)->gc_obj_type == JS_GC_OBJ_TYPE_JS_OBJECT) {\n"
+    "                JSObject *obj = (JSObject *)p;\n"
+    "                const char *cname = \"?\";\n"
+    "                if (obj->class_id < rt->class_count && rt->class_array[obj->class_id].class_name != JS_ATOM_NULL) {\n"
+    "                    JSString *cs = rt->atom_array[rt->class_array[obj->class_id].class_name];\n"
+    "                    if (cs && !cs->is_wide_char) cname = (const char *)cs->u.str8;\n"
+    "                }\n"
+    "                fprintf(stderr, \"nm-leak: obj class=%u (%s) ref=%d\\n\", obj->class_id, cname, js_rc(p)->ref_count);\n"
+    "            } else if (js_rc(p)->gc_obj_type == JS_GC_OBJ_TYPE_VAR_REF) {\n"
+    "                JSVarRef *vr = (JSVarRef *)p;\n"
+    "                int vtag = vr->is_detached ? (int)JS_VALUE_GET_TAG(vr->value) : -999;\n"
+    "                fprintf(stderr, \"nm-leak: gc_type=%d ref=%d id=%u origin=%u detached=%d val_tag=%d mod_id=%u idx=%d\\n\",\n"
+    "                        js_rc(p)->gc_obj_type, js_rc(p)->ref_count, vr->nm_id, (unsigned)vr->nm_origin,\n"
+    "                        (int)vr->is_detached, vtag, vr->nm_mod_id, vr->nm_idx);\n"
+    "            } else {\n"
+    "                fprintf(stderr, \"nm-leak: gc_type=%d ref=%d\\n\", js_rc(p)->gc_obj_type, js_rc(p)->ref_count);\n"
+    "            }\n"
+    "        }\n"
+    "        if (total_leaks > 0)\n"
+    "            fprintf(stderr, \"nm-leak: summary total=%d truncated=%d\\n\", total_leaks, truncated);\n"
+    "        fflush(stderr);\n"
+    "        fflush(stdout);\n    }\n#endif",
+)
+source = "#ifdef NM_DUMP_LEAKS\n#define DUMP_LEAKS 1\n#endif\n" + source
+
 Path(sys.argv[2]).write_text(adapt_wasm(adapt_worker(adapt_utilities(adapt_async(source)))))

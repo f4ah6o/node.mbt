@@ -1,0 +1,143 @@
+{
+  "schemaVersion": 1,
+  "description": "Case-pinned known differences between f4ah6o/node.mbt and official Node.js v26.15.0. No count thresholds are permitted; every non-PASS entry must match (group, suite, name, expectedStatus) verbatim.",
+  "requiredCommands": [
+    "browser",
+    "moon",
+    "standalone",
+    "official"
+  ],
+  "mustPassCommands": [
+    "browser",
+    "moon"
+  ],
+  "mustPassAudits": [
+    "audit",
+    "semver-audit"
+  ],
+  "mustPassTotalsGroups": [
+    "browser",
+    "node-parent",
+    "landlock",
+    "program-name",
+    "repeated",
+    "webpack-cache",
+    "zip-interop",
+    "standalone-policy",
+    "moon-js"
+  ],
+  "entries": [
+    {
+      "group": "official-addon",
+      "suite": "addon-upstream",
+      "name": "js-native-api/test_string/test.js",
+      "expectedStatus": "FAIL",
+      "docRef": "docs/runtime.md",
+      "reason": "QuickJS inline JSString copies external Latin-1 strings (*copied = true) instead of zero-copy external string backing in TestLatin1External."
+    },
+    {
+      "group": "standalone",
+      "suite": "apps",
+      "name": "protobuf/help",
+      "expectedStatus": "DIFF",
+      "docRef": "tests/apps/README.md",
+      "reason": "yargs prints node-mbt basename instead of proto-loader-gen-types.js; dedicated program-name suite passes 5/5."
+    },
+    {
+      "group": "standalone",
+      "suite": "apps",
+      "name": "protobuf/missing-output",
+      "expectedStatus": "DIFF",
+      "docRef": "tests/apps/README.md",
+      "reason": "yargs prints node-mbt basename instead of proto-loader-gen-types.js; dedicated program-name suite passes 5/5."
+    },
+    {
+      "group": "standalone",
+      "suite": "apps",
+      "name": "mocha/failure",
+      "expectedStatus": "DIFF",
+      "docRef": "tests/apps/README.md",
+      "reason": "Raw stack frame formatting difference in mocha failure output."
+    },
+    {
+      "group": "standalone",
+      "suite": "dsh-compat",
+      "name": "stage6/dsh-package-manifests",
+      "expectedStatus": "SKIP",
+      "docRef": ".github/workflows/verify-dsh-host.yml",
+      "reason": "--dsh is not passed in verify-full-suite; stage6/dsh-package-manifests is executed with --dsh in verify-dsh-host."
+    },
+    {
+      "group": "standalone",
+      "suite": "net",
+      "name": "family-v4",
+      "expectedStatus": "REFERENCE_TIMEOUT",
+      "docRef": "evidence/standalone/net.json",
+      "reason": "Node.js v26.15.0 reference timed out while node.mbt candidate exited 0 cleanly (verified in net.json)."
+    },
+    {
+      "group": "standalone",
+      "suite": "net",
+      "name": "family-v6",
+      "expectedStatus": "REFERENCE_TIMEOUT",
+      "docRef": "evidence/standalone/net.json",
+      "reason": "Node.js v26.15.0 reference timed out while node.mbt candidate exited 0 cleanly (verified in net.json)."
+    },
+    {
+      "group": "official",
+      "suite": "upstream",
+      "name": "test-fs-promises-file-handle-readFile.js",
+      "expectedStatus": "NOT_RUN",
+      "docRef": "tests/upstream/selection.json",
+      "reason": "Upstream test marked NOT_RUN in pinned upstream selection manifest."
+    },
+    {
+      "group": "official",
+      "suite": "upstream",
+      "name": "test-path-win32-normalize-device-names.js",
+      "expectedStatus": "SKIP",
+      "docRef": "tests/upstream/selection.json",
+      "reason": "Upstream Win32 device name test skipped on Linux host per pinned selection manifest."
+    },
+    {
+      "group": "official",
+      "suite": "upstream",
+      "name": "test-sqlite-custom-functions.js",
+      "expectedStatus": "CANDIDATE_SKIP",
+      "docRef": "tests/upstream/selection.json",
+      "reason": "Upstream SQLite custom functions test skipped by candidate per pinned selection manifest."
+    },
+    {
+      "group": "official",
+      "suite": "upstream",
+      "name": "test-worker-execargv.js",
+      "expectedStatus": "DIFF",
+      "docRef": "tests/worker/README.md",
+      "reason": "Internal worker stack frame names/lines differ from Node.js v26.15.0."
+    },
+    {
+      "group": "standalone",
+      "suite": "worker",
+      "name": "worker/broadcast",
+      "expectedStatus": "DIFF",
+      "docRef": "tests/worker/README.md",
+      "reason": "NUL byte in BroadcastChannel name is preserved by node.mbt vs truncated by Node.js v26.15.0."
+    },
+    {
+      "group": "standalone",
+      "suite": "worker",
+      "name": "worker/locks-release",
+      "expectedStatus": "DIFF",
+      "docRef": "tests/worker/README.md",
+      "reason": "node.mbt releases held locks on throw and worker termination vs Node.js v26.15.0 keeping them held/pending."
+    },
+    {
+      "group": "standalone",
+      "suite": "worker",
+      "name": "worker/locks",
+      "expectedStatus": "DIFF",
+      "docRef": "tests/worker/README.md",
+      "reason": "node.mbt preserves AsyncLocalStorage across queued locks.request vs Node.js v26.15.0 returning null."
+    }
+  ]
+}
