@@ -159,7 +159,7 @@ const MAX_DIAGNOSTIC_SAMPLES = 20;
 // token or an application-logged `Error:` with a stack is ambiguous and can
 // be legitimate output, so it is not treated as proof of an unhandled error.
 const CONFIRMED_UNHANDLED_LINE_RE =
-  /^(?:Uncaught(?:\s+\(in promise\))?\b|Unhandled(?:PromiseRejection(?:Warning)?|Rejection|Error)\b|Unhandled\s+rejection\b)/i;
+  /^(?:Uncaught\s+(?:\(in promise\)\s+)?(?:[A-Za-z_$][\w$]*)?(?:Error|Exception)\b\s*(?::|$)|Unhandled(?:PromiseRejection(?:Warning)?|Rejection|Error)\b\s*:|Unhandled\s+rejection\s*:)/i;
 const CONFIRMED_UNHANDLED_INTERNAL_RE =
   /^(?:node:internal\/process\/promises:\d+|triggerUncaughtException\b)/;
 const CONFIRMED_UNHANDLED_ERROR_EVENT_RE = /^throw er;\s*\/\/\s*Unhandled ['"]error['"] event$/;
@@ -623,17 +623,19 @@ function validateDiagnostics(diagnostics, key, errors) {
         if (uv.rc === 0 || typeof uv.error !== 'string' || uv.failures.length === 0) {
           errors.push(`${key}: diagnostics.uvLoopClose reports failures without a first failure`);
         }
-        if (uv.failures.some(entry => entry.rc === 0 || typeof entry.error !== 'string')) {
+        if (samplesValid && uv.failures.some(entry => entry.rc === 0 || typeof entry.error !== 'string')) {
           errors.push(`${key}: diagnostics.uvLoopClose failure samples must be non-zero with error strings`);
         }
-        if (uv.failures.length > 0 && (uv.rc !== uv.failures[0].rc || uv.error !== uv.failures[0].error)) {
+        if (samplesValid && uv.failures.length > 0 &&
+            (uv.rc !== uv.failures[0].rc || uv.error !== uv.failures[0].error)) {
           errors.push(`${key}: diagnostics.uvLoopClose first failure is inconsistent with samples`);
         }
       }
       if ((uv.lastRc === 0 && uv.lastError !== null) || (uv.lastRc !== 0 && typeof uv.lastError !== 'string')) {
         errors.push(`${key}: diagnostics.uvLoopClose last event is inconsistent`);
       }
-      if (uv.rc !== 0 || uv.failureCount > 0 || uv.failures.some(entry => entry.rc !== 0)) {
+      if (uv.rc !== 0 || uv.failureCount > 0 ||
+          (samplesValid && uv.failures.some(entry => entry.rc !== 0))) {
         errors.push(`${key}: uv_loop_close returned non-zero (${uv.rc})`);
       }
     }
