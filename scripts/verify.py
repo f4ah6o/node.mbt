@@ -85,10 +85,14 @@ def main():
     if not (ROOT / 'tests/addon/packages/node_modules').is_dir():
         missing.add('native-npm-packages')
     report['missing'] = sorted(missing)
-    ok = (not missing and summary['same_binary'] and
-          set(summary['binaries'].values()) == {report['binary_sha256'], report['binary_sha256_after']} and
+    ok = (not missing and summary['same_binary'] is True and
+          report['binary_sha256'] == report['binary_sha256_after'] and
+          report['binary_bytes'] > 0 and report['binary_bytes'] == report['binary_bytes_after'] and
+          bool(summary['binaries']) and
+          set(summary['binaries'].values()) == {report['binary_sha256']} and
+          not summary['exceptions'] and
           all(c['exit'] == 0 for c in report['commands']) and
-          all(a['trace'] == a['link'] == 'PASS' and a['zlib'] is True and
+          all(a['trace'] == a['link'] == 'PASS' and a['execs'] == 1 and a['zlib'] is True and
               a['sqlite'] is True and a['wasmtime'] is True and a['node_api'] is True and a['amaro'] is True for a in summary['audits'].values()))
     report['status'] = 'PASS' if ok else 'INCOMPLETE'
     save()

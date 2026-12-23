@@ -2,8 +2,10 @@
 // Conforms to emoon #42 integration_evidence.mjs schemaVersion=1 contract:
 // - repository: "f4ah6o/node.mbt"
 // - checks[].id: "node.host.roundtrip", "node.host.cleanExit", "node.verify"
-// - Enforces binary identity across build, Host, make verify, pre-upload, and post-extract,
-//   including embedded executable_sha256 / binary_sha256 / supplied artifact entries.
+// - Enforces binary identity across build, Host, make verify (including summary.binaries),
+//   pre-upload, and post-extract, including embedded executable_sha256 / binary_sha256 /
+//   binary_bytes / supplied artifact entries.
+// - Shares strict precondition checks across strict PASS and case-pinned known-diff modes.
 // - Separates diagnostic build/run results (diagBuildRc, diagTestRc) from normal adoption binary.
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -12,6 +14,57 @@ import { validateRoundtripSummary } from './dsh_host_roundtrip_lib.mjs';
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const SHA1_RE = /^[0-9a-f]{40}$/;
+const REQUIRED_PROFILE = 'desktop-host-dsh-compat';
+const DEFAULT_REQUIRED_AUDITS = ['audit', 'semver-audit'];
+const DEFAULT_REQUIRED_SUITES = [
+  'addon', 'addon-upstream', 'apps', 'browser', 'buffer', 'cli', 'compare',
+  'diagnostics', 'dsh-compat', 'engine', 'fs', 'fs-apps', 'grpc', 'http',
+  'http-cache', 'http-clients', 'http2', 'https', 'interactive', 'interop',
+  'isolation', 'net', 'npm', 'path', 'program-name', 'semver', 'serialization',
+  'stream', 'stream-apps', 'tls', 'tls-apps', 'upstream', 'utilities', 'wasm',
+  'web', 'webpack-cache', 'worker', 'worker-apps', 'zip-interop', 'zlib',
+];
+const DEFAULT_MUST_PASS_COMMANDS = ['browser', 'moon'];
+const DEFAULT_MUST_PASS_TOTALS_GROUPS = [
+  'browser',
+  'node-parent',
+  'landlock',
+  'program-name',
+  'repeated',
+  'webpack-cache',
+  'zip-interop',
+  'standalone-policy',
+  'moon-js',
+];
+const DEFAULT_REQUIRED_TOTALS_GROUPS = [
+  'browser',
+  'landlock',
+  'moon-js',
+  'node-parent',
+  'official',
+  'official-addon',
+  'program-name',
+  'repeated',
+  'standalone',
+  'standalone-policy',
+  'webpack-cache',
+  'zip-interop',
+];
+// Each suite maps to one aggregate totals group, except zip-interop (one
+// synthetic zip-policy case belongs to standalone-policy) and semver (all
+// duplicate cases belong to repeated). The aggregate check below accounts for
+// both exceptions without needing the raw per-case receipts.
+const DIRECT_SUITE_TOTALS_GROUPS = {
+  'addon-upstream': 'official-addon',
+  browser: 'browser',
+  interop: 'node-parent',
+  isolation: 'landlock',
+  'program-name': 'program-name',
+  'webpack-cache': 'webpack-cache',
+  upstream: 'official',
+};
+const BOOL_AUDIT_FIELDS = ['zlib', 'sqlite', 'wasmtime', 'node_api', 'amaro'];
+const BASH_EVIDENCE_COMMANDS = new Set(['standalone', 'official']);
 
 export function normalizeArch(arch) {
   if (arch === 'amd64' || arch === 'x86_64') return 'x64';
@@ -27,8 +80,71 @@ export function sha256File(filePath) {
   };
 }
 
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 function isPositiveSafeInt(value) {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+function isNonNegativeSafeInt(value) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isNonEmptyString(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isValidSha256(value) {
+  return typeof value === 'string' && SHA256_RE.test(value.toLowerCase());
+}
+
+function countMap(counts) {
+  const out = new Map();
+  if (counts instanceof Map) {
+    for (const [status, count] of counts.entries()) {
+      if (isNonNegativeSafeInt(count) && count !== 0) out.set(status, count);
+    }
+    return out;
+  }
+  if (!isPlainObject(counts)) return out;
+  for (const [status, count] of Object.entries(counts)) {
+    if (isNonNegativeSafeInt(count) && count !== 0) out.set(status, count);
+  }
+  return out;
+}
+
+function addCounts(target, counts) {
+  for (const [status, count] of countMap(counts)) {
+    target.set(status, (target.get(status) || 0) + count);
+  }
+}
+
+function countsDiffer(left, right) {
+  const a = countMap(left);
+  const b = countMap(right);
+  const keys = new Set([...a.keys(), ...b.keys()]);
+  for (const key of keys) {
+    if ((a.get(key) || 0) !== (b.get(key) || 0)) return true;
+  }
+  return false;
+}
+
+function formatCounts(counts) {
+  return JSON.stringify(Object.fromEntries([...countMap(counts).entries()].sort()));
+}
+
+function hasAbnormalRunFlag(obj, label, errors) {
+  if (obj.signal !== undefined && obj.signal !== null) {
+    errors.push(`${label}.signal must be null/absent, got ${JSON.stringify(obj.signal)}`);
+  }
+  if (obj.timedOut === true || obj.timed_out === true || obj.timeout === true) {
+    errors.push(`${label} indicates timeout`);
+  }
+  if (obj.truncated === true) {
+    errors.push(`${label} indicates truncated run`);
+  }
 }
 
 export function loadKnownDifferences(registryPath = new URL('./known_differences.json', import.meta.url)) {
@@ -40,25 +156,404 @@ function exceptionKey(entry) {
   return `${entry.group}\u0000${entry.suite}\u0000${entry.name}\u0000${status}`;
 }
 
+function getRequiredCommands(verifyReport, knownDifferences) {
+  if (verifyReport?.prebuilt === false) {
+    return ['build', 'moon', 'standalone', 'official'];
+  }
+  if (Array.isArray(knownDifferences?.requiredCommands) && knownDifferences.requiredCommands.length > 0) {
+    return knownDifferences.requiredCommands;
+  }
+  return ['browser', 'moon', 'standalone', 'official'];
+}
+
+function getMustPassCommands(verifyReport, knownDifferences) {
+  const base = Array.isArray(knownDifferences?.mustPassCommands) && knownDifferences.mustPassCommands.length > 0
+    ? knownDifferences.mustPassCommands
+    : DEFAULT_MUST_PASS_COMMANDS;
+  if (verifyReport?.prebuilt === false) {
+    return base.map(name => (name === 'browser' ? 'build' : name));
+  }
+  return base;
+}
+
+/**
+ * Shared precondition validator executed identically for both strict PASS (raw rc=0)
+ * and case-pinned known-difference acceptance (raw rc=1).
+ */
+export function validateVerifyPreconditions({
+  verifyReport,
+  knownDifferences = null,
+  expectedBinarySha256 = null,
+  expectedBinaryBytes = null,
+  mode = 'known-diff',
+}) {
+  const errors = [];
+  const commandByName = new Map();
+
+  if (!isPlainObject(verifyReport)) {
+    return {
+      ok: false,
+      errors: ['missing or invalid verifyReport'],
+      commandByName,
+      canonicalVerifySha256: null,
+    };
+  }
+
+  hasAbnormalRunFlag(verifyReport, 'verifyReport', errors);
+
+  if (!Array.isArray(verifyReport.missing) || verifyReport.missing.length > 0) {
+    errors.push(`verifyReport.missing must be an empty array, got ${JSON.stringify(verifyReport.missing)}`);
+  }
+
+  // Binary SHA-256 and byte-size binding on verifyReport itself
+  let canonicalVerifySha256 = null;
+  const shaBefore = isValidSha256(verifyReport.binary_sha256)
+    ? verifyReport.binary_sha256.toLowerCase()
+    : null;
+  const shaAfter = isValidSha256(verifyReport.binary_sha256_after)
+    ? verifyReport.binary_sha256_after.toLowerCase()
+    : null;
+  if (!shaBefore) {
+    errors.push(`missing or invalid verifyReport.binary_sha256: ${JSON.stringify(verifyReport.binary_sha256)}`);
+  }
+  if (!shaAfter) {
+    errors.push(`missing or invalid verifyReport.binary_sha256_after: ${JSON.stringify(verifyReport.binary_sha256_after)}`);
+  }
+  if (shaBefore && shaAfter && shaBefore !== shaAfter) {
+    errors.push(`verifyReport binary SHA-256 changed during verify (${shaBefore} -> ${shaAfter})`);
+  }
+  if (expectedBinarySha256 !== null && expectedBinarySha256 !== undefined && expectedBinarySha256 !== '') {
+    const expSha = isValidSha256(expectedBinarySha256) ? expectedBinarySha256.toLowerCase() : null;
+    if (!expSha) {
+      errors.push(`invalid expectedBinarySha256: ${JSON.stringify(expectedBinarySha256)}`);
+    } else {
+      if (shaBefore && shaBefore !== expSha) {
+        errors.push(`verifyReport.binary_sha256 (${shaBefore}) does not match expected binary SHA-256 (${expSha})`);
+      }
+      if (shaAfter && shaAfter !== expSha) {
+        errors.push(`verifyReport.binary_sha256_after (${shaAfter}) does not match expected binary SHA-256 (${expSha})`);
+      }
+      canonicalVerifySha256 = expSha;
+    }
+  }
+  if (!canonicalVerifySha256 && shaBefore && shaAfter && shaBefore === shaAfter) {
+    canonicalVerifySha256 = shaBefore;
+  }
+
+  const bytesBeforeOk = isPositiveSafeInt(verifyReport.binary_bytes);
+  const bytesAfterOk = isPositiveSafeInt(verifyReport.binary_bytes_after);
+  if (!bytesBeforeOk) {
+    errors.push(`missing or invalid verifyReport.binary_bytes: ${JSON.stringify(verifyReport.binary_bytes)}`);
+  }
+  if (!bytesAfterOk) {
+    errors.push(`missing or invalid verifyReport.binary_bytes_after: ${JSON.stringify(verifyReport.binary_bytes_after)}`);
+  }
+  if (bytesBeforeOk && bytesAfterOk && verifyReport.binary_bytes !== verifyReport.binary_bytes_after) {
+    errors.push(`verifyReport binary size changed during verify (${verifyReport.binary_bytes} -> ${verifyReport.binary_bytes_after})`);
+  }
+  if (expectedBinaryBytes !== null && expectedBinaryBytes !== undefined) {
+    if (!isPositiveSafeInt(expectedBinaryBytes)) {
+      errors.push(`invalid expectedBinaryBytes: ${JSON.stringify(expectedBinaryBytes)}`);
+    } else {
+      if (bytesBeforeOk && verifyReport.binary_bytes !== expectedBinaryBytes) {
+        errors.push(`verifyReport.binary_bytes (${verifyReport.binary_bytes}) does not match expected binary bytes (${expectedBinaryBytes})`);
+      }
+      if (bytesAfterOk && verifyReport.binary_bytes_after !== expectedBinaryBytes) {
+        errors.push(`verifyReport.binary_bytes_after (${verifyReport.binary_bytes_after}) does not match expected binary bytes (${expectedBinaryBytes})`);
+      }
+    }
+  }
+
+  // Commands completeness, uniqueness, integer exit codes, receipts, and no signal/timeout exits
+  if (!Array.isArray(verifyReport.commands) || verifyReport.commands.length === 0) {
+    errors.push('missing or empty verifyReport.commands array');
+  } else {
+    for (let i = 0; i < verifyReport.commands.length; i++) {
+      const cmd = verifyReport.commands[i];
+      if (!isPlainObject(cmd) || !isNonEmptyString(cmd.name)) {
+        errors.push(`verifyReport.commands[${i}] must be an object with non-empty string name`);
+        continue;
+      }
+      if (commandByName.has(cmd.name)) {
+        errors.push(`duplicate verify command entry: ${cmd.name}`);
+        continue;
+      }
+      commandByName.set(cmd.name, cmd);
+      hasAbnormalRunFlag(cmd, `command ${cmd.name}`, errors);
+      if (typeof cmd.exit !== 'number' || !Number.isSafeInteger(cmd.exit)) {
+        errors.push(`command ${cmd.name} missing integer exit code (got ${JSON.stringify(cmd.exit)})`);
+        continue;
+      }
+      // Negative exits come from Python subprocess signals (-SIG); >=124 indicate timeout(124), not-found(127), or 128+SIG.
+      if (cmd.exit < 0 || cmd.exit >= 124) {
+        errors.push(`command ${cmd.name} terminated abnormally (exit=${cmd.exit})`);
+      }
+      if (BASH_EVIDENCE_COMMANDS.has(cmd.name)) {
+        if (!isNonEmptyString(cmd.evidence) || cmd.evidence.trim() !== cmd.name) {
+          errors.push(`command ${cmd.name} missing valid receipt evidence field (expected '${cmd.name}', got ${JSON.stringify(cmd.evidence)})`);
+        }
+      }
+    }
+  }
+
+  const requiredCommands = getRequiredCommands(verifyReport, knownDifferences);
+  for (const cmdName of requiredCommands) {
+    if (!commandByName.has(cmdName)) {
+      errors.push(`missing required verify command: ${cmdName}`);
+    }
+  }
+
+  if (mode === 'strict') {
+    for (const [cmdName, cmd] of commandByName.entries()) {
+      if (typeof cmd.exit === 'number' && Number.isSafeInteger(cmd.exit) && cmd.exit !== 0) {
+        errors.push(`strict mode command ${cmdName} must exit 0, got ${cmd.exit}`);
+      }
+    }
+  } else {
+    const mustPassCommands = getMustPassCommands(verifyReport, knownDifferences);
+    for (const cmdName of mustPassCommands) {
+      const cmd = commandByName.get(cmdName);
+      if (cmd && typeof cmd.exit === 'number' && Number.isSafeInteger(cmd.exit) && cmd.exit !== 0) {
+        errors.push(`must-pass command ${cmdName} exited with ${cmd.exit}`);
+      }
+    }
+    for (const [cmdName, cmd] of commandByName.entries()) {
+      if (typeof cmd.exit !== 'number' || !Number.isSafeInteger(cmd.exit)) continue;
+      if (BASH_EVIDENCE_COMMANDS.has(cmdName) && cmd.exit !== 0 && cmd.exit !== 1) {
+        errors.push(`command ${cmdName} exited with disallowed status ${cmd.exit} (only 0 or explained 1 allowed)`);
+      } else if (!BASH_EVIDENCE_COMMANDS.has(cmdName) && !mustPassCommands.includes(cmdName) && cmd.exit !== 0) {
+        errors.push(`unexpected command ${cmdName} exited with ${cmd.exit}`);
+      }
+    }
+  }
+
+  // Summary structure & summary.binaries binding
+  const summary = verifyReport.summary;
+  if (!isPlainObject(summary)) {
+    errors.push('missing verifyReport.summary object');
+    return { ok: false, errors, commandByName, canonicalVerifySha256 };
+  }
+
+  if (summary.same_binary !== true) {
+    errors.push(`verifyReport.summary.same_binary must be true, got ${JSON.stringify(summary.same_binary)}`);
+  }
+
+  const requiredAudits = Array.isArray(knownDifferences?.mustPassAudits) && knownDifferences.mustPassAudits.length > 0
+    ? knownDifferences.mustPassAudits
+    : DEFAULT_REQUIRED_AUDITS;
+
+  if (!isPlainObject(summary.binaries) || Object.keys(summary.binaries).length === 0) {
+    errors.push('missing or empty verifyReport.summary.binaries object');
+  } else {
+    for (const auditName of requiredAudits) {
+      if (!Object.prototype.hasOwnProperty.call(summary.binaries, auditName)) {
+        errors.push(`verifyReport.summary.binaries missing required entry: ${auditName}`);
+      }
+    }
+    for (const [binKey, binHash] of Object.entries(summary.binaries)) {
+      if (!isValidSha256(binHash)) {
+        errors.push(`verifyReport.summary.binaries.${binKey} is not a valid 64-hex SHA-256: ${JSON.stringify(binHash)}`);
+      } else if (canonicalVerifySha256 && binHash.toLowerCase() !== canonicalVerifySha256) {
+        errors.push(`verifyReport.summary.binaries.${binKey} (${binHash.toLowerCase()}) does not match verified binary SHA-256 (${canonicalVerifySha256})`);
+      }
+    }
+  }
+
+  // Audits (trace, link, execs=1, zlib, sqlite, wasmtime, node_api, amaro)
+  if (!isPlainObject(summary.audits)) {
+    errors.push('missing verifyReport.summary.audits object');
+  } else {
+    for (const auditName of requiredAudits) {
+      const audit = summary.audits[auditName];
+      if (!isPlainObject(audit)) {
+        errors.push(`missing required audit: ${auditName}`);
+        continue;
+      }
+      if (audit.link !== 'PASS') {
+        errors.push(`audit ${auditName}.link must be PASS, got ${JSON.stringify(audit.link)}`);
+      }
+      if (audit.trace !== 'PASS') {
+        errors.push(`audit ${auditName}.trace must be PASS, got ${JSON.stringify(audit.trace)}`);
+      }
+      if (audit.execs !== 1) {
+        errors.push(`audit ${auditName}.execs must be 1, got ${JSON.stringify(audit.execs)}`);
+      }
+      for (const field of BOOL_AUDIT_FIELDS) {
+        if (audit[field] !== true) {
+          errors.push(`audit ${auditName}.${field} must be true, got ${JSON.stringify(audit[field])}`);
+        }
+      }
+    }
+  }
+
+  // Required suites & integer counts
+  const requiredSuites = Array.isArray(knownDifferences?.requiredSuites) && knownDifferences.requiredSuites.length > 0
+    ? knownDifferences.requiredSuites
+    : DEFAULT_REQUIRED_SUITES;
+  if (!isPlainObject(summary.suites) || Object.keys(summary.suites).length === 0) {
+    errors.push('missing or empty verifyReport.summary.suites object');
+  } else {
+    for (const suiteName of requiredSuites) {
+      if (!Object.prototype.hasOwnProperty.call(summary.suites, suiteName)) {
+        errors.push(`missing required summary.suites entry: ${suiteName}`);
+      }
+    }
+    for (const [suiteName, suiteCounts] of Object.entries(summary.suites)) {
+      if (!isPlainObject(suiteCounts)) {
+        errors.push(`summary.suites.${suiteName} must be an object`);
+        continue;
+      }
+      let suiteTotal = 0;
+      for (const [status, count] of Object.entries(suiteCounts)) {
+        if (!isNonNegativeSafeInt(count)) {
+          errors.push(`summary.suites.${suiteName}.${status} must be a non-negative integer, got ${JSON.stringify(count)}`);
+          continue;
+        }
+        suiteTotal += count;
+      }
+      if (suiteTotal === 0) {
+        errors.push(`summary.suites.${suiteName} has zero recorded cases`);
+      }
+      if (requiredSuites.includes(suiteName) && !isPositiveSafeInt(suiteCounts.PASS)) {
+        errors.push(`required summary.suites.${suiteName} has no PASS entries`);
+      }
+    }
+  }
+
+  // Totals groups & integer counts
+  const mustPassTotalsGroups = Array.isArray(knownDifferences?.mustPassTotalsGroups) && knownDifferences.mustPassTotalsGroups.length > 0
+    ? knownDifferences.mustPassTotalsGroups
+    : DEFAULT_MUST_PASS_TOTALS_GROUPS;
+  const requiredTotalsGroups = Array.isArray(knownDifferences?.requiredTotalsGroups) && knownDifferences.requiredTotalsGroups.length > 0
+    ? knownDifferences.requiredTotalsGroups
+    : DEFAULT_REQUIRED_TOTALS_GROUPS;
+  if (!isPlainObject(summary.totals) || Object.keys(summary.totals).length === 0) {
+    errors.push('missing or empty verifyReport.summary.totals object');
+  } else {
+    for (const [groupName, groupCounts] of Object.entries(summary.totals)) {
+      if (!isPlainObject(groupCounts)) {
+        errors.push(`summary.totals.${groupName} must be an object`);
+        continue;
+      }
+      for (const [status, count] of Object.entries(groupCounts)) {
+        if (!isNonNegativeSafeInt(count)) {
+          errors.push(`summary.totals.${groupName}.${status} must be a non-negative integer, got ${JSON.stringify(count)}`);
+        }
+      }
+    }
+    for (const groupName of requiredTotalsGroups) {
+      const groupCounts = summary.totals[groupName];
+      if (!isPlainObject(groupCounts)) {
+        errors.push(`missing required totals group: ${groupName}`);
+      } else if (!isPositiveSafeInt(groupCounts.PASS)) {
+        errors.push(`required totals group ${groupName} has no PASS entries`);
+      }
+    }
+    if (isPlainObject(knownDifferences?.minimumTotalsPass)) {
+      for (const [groupName, minimum] of Object.entries(knownDifferences.minimumTotalsPass)) {
+        const groupCounts = summary.totals[groupName];
+        if (!isPositiveSafeInt(minimum)) {
+          errors.push(`invalid minimumTotalsPass floor for ${groupName}: ${JSON.stringify(minimum)}`);
+        } else if (!isPlainObject(groupCounts) || !isPositiveSafeInt(groupCounts.PASS)) {
+          errors.push(`minimumTotalsPass group ${groupName} has no PASS entries`);
+        } else if (groupCounts.PASS < minimum) {
+          errors.push(`totals group ${groupName} PASS count ${groupCounts.PASS} is below pinned minimum ${minimum}`);
+        }
+      }
+    }
+    for (const groupName of mustPassTotalsGroups) {
+      const groupCounts = summary.totals[groupName];
+      if (!isPlainObject(groupCounts)) {
+        errors.push(`missing required totals group: ${groupName}`);
+        continue;
+      }
+      for (const [status, count] of Object.entries(groupCounts)) {
+        if (status !== 'PASS' && isNonNegativeSafeInt(count) && count > 0) {
+          errors.push(`must-pass group ${groupName} has non-PASS count ${status}=${count}`);
+        }
+      }
+      if (!isPositiveSafeInt(groupCounts.PASS)) {
+        errors.push(`must-pass group ${groupName} has no PASS entries`);
+      }
+    }
+  }
+
+  // Reconcile the complete suite set with aggregate totals so dropping a whole
+  // suite (or shrinking its PASS count) cannot hide inside an unrelated known
+  // difference. Direct groups must match exactly; zip-interop splits one
+  // synthetic case into standalone-policy; every other suite (including
+  // semver, whose duplicates land in repeated) feeds standalone/repeated.
+  if (isPlainObject(summary.suites) && isPlainObject(summary.totals)) {
+    for (const [suiteName, groupName] of Object.entries(DIRECT_SUITE_TOTALS_GROUPS)) {
+      if (isPlainObject(summary.suites[suiteName]) && isPlainObject(summary.totals[groupName]) &&
+          countsDiffer(summary.suites[suiteName], summary.totals[groupName])) {
+        errors.push(`suite/totals mismatch: summary.suites.${suiteName}=${formatCounts(summary.suites[suiteName])} but summary.totals.${groupName}=${formatCounts(summary.totals[groupName])}`);
+      }
+    }
+    if (isPlainObject(summary.suites['zip-interop']) &&
+        isPlainObject(summary.totals['zip-interop']) &&
+        isPlainObject(summary.totals['standalone-policy'])) {
+      const split = new Map();
+      addCounts(split, summary.totals['zip-interop']);
+      addCounts(split, summary.totals['standalone-policy']);
+      if (countsDiffer(summary.suites['zip-interop'], split)) {
+        errors.push(`suite/totals mismatch: summary.suites.zip-interop=${formatCounts(summary.suites['zip-interop'])} but zip-interop + standalone-policy=${formatCounts(split)}`);
+      }
+    }
+    const excluded = new Set([...Object.keys(DIRECT_SUITE_TOTALS_GROUPS), 'zip-interop']);
+    const remainingSuites = new Map();
+    for (const [suiteName, suiteCounts] of Object.entries(summary.suites)) {
+      if (!excluded.has(suiteName)) addCounts(remainingSuites, suiteCounts);
+    }
+    if (isPlainObject(summary.totals.standalone) && isPlainObject(summary.totals.repeated)) {
+      const expected = new Map();
+      addCounts(expected, summary.totals.standalone);
+      addCounts(expected, summary.totals.repeated);
+      if (isPlainObject(summary.totals.supplemental)) addCounts(expected, summary.totals.supplemental);
+      if (countsDiffer(remainingSuites, expected)) {
+        errors.push(`suite/totals mismatch: remaining suites=${formatCounts(remainingSuites)} but standalone + repeated + supplemental=${formatCounts(expected)}`);
+      }
+    }
+    if (isPlainObject(summary.totals.repeated) && isPlainObject(summary.suites.semver)) {
+      for (const [status, count] of countMap(summary.totals.repeated)) {
+        const semverCount = countMap(summary.suites.semver).get(status) || 0;
+        if (count > semverCount) {
+          errors.push(`totals.repeated.${status}=${count} exceeds semver suite count ${semverCount}`);
+        }
+      }
+    }
+  }
+
+  if (!Array.isArray(summary.exceptions)) {
+    errors.push('missing verifyReport.summary.exceptions array');
+  }
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    commandByName,
+    canonicalVerifySha256,
+  };
+}
+
 /**
  * Strictly validate a raw make verify report against the case-pinned known-differences registry.
  * Never uses count thresholds (e.g. DIFF <= 6). Rejects any unregistered exception, any
- * suite/total count mismatch, any missing command or audit, any non-PASS in must-pass groups,
- * or any net REFERENCE_TIMEOUT where the node.mbt candidate did not exit 0 cleanly.
+ * suite/total/exception count mismatch in either direction, any abnormal exit/signal/timeout,
+ * any missing command/suite/audit/receipt, any binary SHA-256/bytes mismatch across summary.binaries
+ * and verifyReport, any non-PASS in must-pass groups, or any unexplained rc=1 exit.
  */
-export function evaluateKnownDifferences({ verifyReport, knownDifferences, netReport = null }) {
+export function evaluateKnownDifferences({
+  verifyReport,
+  knownDifferences,
+  netReport = null,
+  expectedBinarySha256 = null,
+  expectedBinaryBytes = null,
+}) {
   const errors = [];
   const matched = [];
   const unregistered = [];
 
-  if (!verifyReport || typeof verifyReport !== 'object') {
-    return {
-      ok: false,
-      errors: ['missing verifyReport'],
-      matched,
-      unregistered,
-    };
-  }
   if (!knownDifferences || !Array.isArray(knownDifferences.entries)) {
     return {
       ok: false,
@@ -68,171 +563,263 @@ export function evaluateKnownDifferences({ verifyReport, knownDifferences, netRe
     };
   }
 
-  if (!Array.isArray(verifyReport.missing) || verifyReport.missing.length > 0) {
-    errors.push(`verifyReport.missing is non-empty: ${JSON.stringify(verifyReport.missing)}`);
-  }
+  const pre = validateVerifyPreconditions({
+    verifyReport,
+    knownDifferences,
+    expectedBinarySha256,
+    expectedBinaryBytes,
+    mode: 'known-diff',
+  });
+  errors.push(...pre.errors);
 
-  const summary = verifyReport.summary;
-  if (!summary || typeof summary !== 'object') {
-    errors.push('missing verifyReport.summary');
+  const summary = isPlainObject(verifyReport?.summary) ? verifyReport.summary : null;
+  const exceptions = Array.isArray(summary?.exceptions) ? summary.exceptions : null;
+  if (!summary || !exceptions) {
     return { ok: false, errors, matched, unregistered };
   }
 
-  if (summary.same_binary !== true) {
-    errors.push(`verifyReport.summary.same_binary must be true, got ${JSON.stringify(summary.same_binary)}`);
-  }
-
-  // Commands completeness & must-pass commands
-  const commands = Array.isArray(verifyReport.commands) ? verifyReport.commands : [];
-  const commandByName = new Map(commands.map(c => [c?.name, c]));
-  const requiredCommands = knownDifferences.requiredCommands || ['browser', 'moon', 'standalone', 'official'];
-  for (const cmdName of requiredCommands) {
-    if (!commandByName.has(cmdName)) {
-      errors.push(`missing required verify command: ${cmdName}`);
-    }
-  }
-  const mustPassCommands = knownDifferences.mustPassCommands || ['browser', 'moon'];
-  for (const cmdName of mustPassCommands) {
-    const cmd = commandByName.get(cmdName);
-    if (cmd && cmd.exit !== 0) {
-      errors.push(`must-pass command ${cmdName} exited with ${cmd.exit}`);
-    }
-  }
-
-  // Audits (trace, link, zlib, sqlite, wasmtime, node_api, amaro)
-  const audits = summary.audits || {};
-  const requiredAudits = knownDifferences.mustPassAudits || ['audit', 'semver-audit'];
-  const boolAuditFields = ['zlib', 'sqlite', 'wasmtime', 'node_api', 'amaro'];
-  for (const auditName of requiredAudits) {
-    const audit = audits[auditName];
-    if (!audit || typeof audit !== 'object') {
-      errors.push(`missing required audit: ${auditName}`);
-      continue;
-    }
-    if (audit.link !== 'PASS') {
-      errors.push(`audit ${auditName}.link must be PASS, got ${JSON.stringify(audit.link)}`);
-    }
-    if (audit.trace !== 'PASS') {
-      errors.push(`audit ${auditName}.trace must be PASS, got ${JSON.stringify(audit.trace)}`);
-    }
-    for (const field of boolAuditFields) {
-      if (audit[field] !== true) {
-        errors.push(`audit ${auditName}.${field} must be true, got ${JSON.stringify(audit[field])}`);
-      }
-    }
-  }
-
-  // Must-pass totals groups (0 non-PASS entries allowed)
-  const totals = summary.totals || {};
-  const mustPassTotalsGroups = knownDifferences.mustPassTotalsGroups || [
-    'browser',
-    'node-parent',
-    'landlock',
-    'program-name',
-    'repeated',
-    'webpack-cache',
-    'zip-interop',
-    'standalone-policy',
-    'moon-js',
-  ];
-  for (const groupName of mustPassTotalsGroups) {
-    const groupCounts = totals[groupName];
-    if (!groupCounts || typeof groupCounts !== 'object') {
-      errors.push(`missing required totals group: ${groupName}`);
-      continue;
-    }
-    for (const [status, count] of Object.entries(groupCounts)) {
-      if (status !== 'PASS' && Number(count) > 0) {
-        errors.push(`must-pass group ${groupName} has non-PASS count ${status}=${count}`);
-      }
-    }
-    if (!(Number(groupCounts.PASS) > 0)) {
-      errors.push(`must-pass group ${groupName} has no PASS entries`);
-    }
-  }
-
-  // Case-pinned exception matching
   const registryByKey = new Map();
   for (const entry of knownDifferences.entries) {
     registryByKey.set(exceptionKey(entry), entry);
   }
 
-  const exceptions = Array.isArray(summary.exceptions) ? summary.exceptions : null;
-  if (!exceptions) {
-    errors.push('missing verifyReport.summary.exceptions array');
-  } else {
-    const exceptionCountsBySuiteStatus = new Map();
-    const seenKeys = new Set();
-    for (const ex of exceptions) {
-      const key = exceptionKey(ex);
-      if (seenKeys.has(key)) {
-        errors.push(`duplicate exception entry: ${ex.group}/${ex.suite}/${ex.name} (${ex.status})`);
-      }
-      seenKeys.add(key);
-      const suiteStatusKey = `${ex.suite}\u0000${ex.status}`;
-      exceptionCountsBySuiteStatus.set(suiteStatusKey, (exceptionCountsBySuiteStatus.get(suiteStatusKey) || 0) + 1);
+  const exceptionCountsBySuiteStatus = new Map();
+  const exceptionCountsByGroupStatus = new Map();
+  const seenKeys = new Set();
+  let standaloneNonSkipExceptions = 0;
+  let officialNonPassExceptions = 0;
+  let officialNonSkipExceptions = 0;
 
-      const pinned = registryByKey.get(key);
-      if (!pinned) {
-        unregistered.push({
-          group: ex.group,
-          suite: ex.suite,
-          name: ex.name,
-          status: ex.status,
-        });
-        errors.push(`unregistered exception: ${ex.group}/${ex.suite}/${ex.name} (${ex.status})`);
-      } else {
-        matched.push({
-          group: pinned.group,
-          suite: pinned.suite,
-          name: pinned.name,
-          status: pinned.expectedStatus,
-          docRef: pinned.docRef,
-        });
+  for (let i = 0; i < exceptions.length; i++) {
+    const ex = exceptions[i];
+    if (
+      !isPlainObject(ex) ||
+      !isNonEmptyString(ex.group) ||
+      !isNonEmptyString(ex.suite) ||
+      !isNonEmptyString(ex.name) ||
+      !isNonEmptyString(ex.status)
+    ) {
+      errors.push(`invalid exception entry at index ${i}: ${JSON.stringify(ex)}`);
+      continue;
+    }
+    if (ex.status === 'PASS') {
+      errors.push(`invalid PASS entry inside summary.exceptions: ${ex.group}/${ex.suite}/${ex.name}`);
+      continue;
+    }
 
-        // Verify net REFERENCE_TIMEOUT entries directly against standalone/net.json
-        if (ex.suite === 'net' && ex.status === 'REFERENCE_TIMEOUT') {
-          if (!netReport || !Array.isArray(netReport.cases)) {
-            errors.push(`missing netReport (evidence/standalone/net.json) to verify ${ex.name}`);
+    const key = exceptionKey(ex);
+    if (seenKeys.has(key)) {
+      errors.push(`duplicate exception entry: ${ex.group}/${ex.suite}/${ex.name} (${ex.status})`);
+    }
+    seenKeys.add(key);
+
+    const suiteStatusKey = `${ex.suite}\u0000${ex.status}`;
+    exceptionCountsBySuiteStatus.set(suiteStatusKey, (exceptionCountsBySuiteStatus.get(suiteStatusKey) || 0) + 1);
+    const groupStatusKey = `${ex.group}\u0000${ex.status}`;
+    exceptionCountsByGroupStatus.set(groupStatusKey, (exceptionCountsByGroupStatus.get(groupStatusKey) || 0) + 1);
+
+    if (ex.group === 'official') {
+      officialNonPassExceptions++;
+      if (ex.status !== 'SKIP') officialNonSkipExceptions++;
+    } else {
+      if (ex.status !== 'SKIP') standaloneNonSkipExceptions++;
+    }
+
+    const pinned = registryByKey.get(key);
+    if (!pinned) {
+      unregistered.push({
+        group: ex.group,
+        suite: ex.suite,
+        name: ex.name,
+        status: ex.status,
+      });
+      errors.push(`unregistered exception: ${ex.group}/${ex.suite}/${ex.name} (${ex.status})`);
+    } else {
+      matched.push({
+        group: pinned.group,
+        suite: pinned.suite,
+        name: pinned.name,
+        status: pinned.expectedStatus,
+        docRef: pinned.docRef,
+      });
+
+      // Verify net REFERENCE_TIMEOUT entries directly against standalone/net.json
+      if (ex.suite === 'net' && ex.status === 'REFERENCE_TIMEOUT') {
+        if (!netReport || !Array.isArray(netReport.cases)) {
+          errors.push(`missing netReport (evidence/standalone/net.json) to verify ${ex.name}`);
+        } else {
+          const netMatches = netReport.cases.filter(c => c?.name === ex.name);
+          if (netMatches.length !== 1) {
+            errors.push(`net case ${ex.name} expected exactly 1 entry in netReport, got ${netMatches.length}`);
           } else {
-            const netCase = netReport.cases.find(c => c?.name === ex.name);
-            if (!netCase) {
-              errors.push(`net case ${ex.name} not found in netReport`);
-            } else {
-              if (netCase.reference?.timeout !== true) {
-                errors.push(`net case ${ex.name} reference.timeout must be true, got ${JSON.stringify(netCase.reference?.timeout)}`);
-              }
-              if (netCase.native?.exit !== 0) {
-                errors.push(`net case ${ex.name} native.exit must be 0, got ${JSON.stringify(netCase.native?.exit)}`);
-              }
+            const netCase = netMatches[0];
+            if (netCase.reference?.timeout !== true) {
+              errors.push(`net case ${ex.name} reference.timeout must be true, got ${JSON.stringify(netCase.reference?.timeout)}`);
+            }
+            if (netCase.native?.exit !== 0) {
+              errors.push(`net case ${ex.name} native.exit must be 0, got ${JSON.stringify(netCase.native?.exit)}`);
             }
           }
         }
       }
     }
+  }
 
-    // Cross-check summary.suites non-PASS counts against summary.exceptions
-    // so an unregistered failure cannot be hidden by omitting it from exceptions.
-    const suites = summary.suites || {};
-    for (const [suiteName, suiteCounts] of Object.entries(suites)) {
-      if (!suiteCounts || typeof suiteCounts !== 'object') continue;
+  // Bidirectional cross-check: summary.suites <-> summary.exceptions
+  if (isPlainObject(summary.suites)) {
+    const suiteKeysSeen = new Set();
+    for (const [suiteName, suiteCounts] of Object.entries(summary.suites)) {
+      if (!isPlainObject(suiteCounts)) continue;
       for (const [status, count] of Object.entries(suiteCounts)) {
-        if (status === 'PASS') continue;
-        const n = Number(count);
-        if (n <= 0) continue;
-        const recorded = exceptionCountsBySuiteStatus.get(`${suiteName}\u0000${status}`) || 0;
-        if (recorded !== n) {
-          errors.push(`suite count mismatch for ${suiteName}.${status}: suites reports ${n}, exceptions lists ${recorded}`);
+        if (status === 'PASS' || !isNonNegativeSafeInt(count)) continue;
+        if (count === 0) continue;
+        const suiteStatusKey = `${suiteName}\u0000${status}`;
+        suiteKeysSeen.add(suiteStatusKey);
+        const recorded = exceptionCountsBySuiteStatus.get(suiteStatusKey) || 0;
+        if (recorded !== count) {
+          errors.push(`suite count mismatch for ${suiteName}.${status}: suites reports ${count}, exceptions lists ${recorded}`);
         }
       }
     }
+    for (const [suiteStatusKey, recorded] of exceptionCountsBySuiteStatus.entries()) {
+      if (!suiteKeysSeen.has(suiteStatusKey)) {
+        const [suiteName, status] = suiteStatusKey.split('\u0000');
+        const actual = isPlainObject(summary.suites[suiteName]) ? (summary.suites[suiteName][status] ?? 0) : 'missing suite';
+        errors.push(`exception count mismatch for ${suiteName}.${status}: exceptions lists ${recorded}, suites reports ${JSON.stringify(actual)}`);
+      }
+    }
   }
+
+  // Bidirectional cross-check: summary.totals <-> summary.exceptions
+  if (isPlainObject(summary.totals)) {
+    const groupKeysSeen = new Set();
+    for (const [groupName, groupCounts] of Object.entries(summary.totals)) {
+      if (!isPlainObject(groupCounts)) continue;
+      for (const [status, count] of Object.entries(groupCounts)) {
+        if (status === 'PASS' || !isNonNegativeSafeInt(count)) continue;
+        if (count === 0) continue;
+        const groupStatusKey = `${groupName}\u0000${status}`;
+        groupKeysSeen.add(groupStatusKey);
+        const recorded = exceptionCountsByGroupStatus.get(groupStatusKey) || 0;
+        if (recorded !== count) {
+          errors.push(`totals count mismatch for ${groupName}.${status}: totals reports ${count}, exceptions lists ${recorded}`);
+        }
+      }
+    }
+    for (const [groupStatusKey, recorded] of exceptionCountsByGroupStatus.entries()) {
+      if (!groupKeysSeen.has(groupStatusKey)) {
+        const [groupName, status] = groupStatusKey.split('\u0000');
+        const actual = isPlainObject(summary.totals[groupName]) ? (summary.totals[groupName][status] ?? 0) : 'missing group';
+        errors.push(`exception count mismatch for group ${groupName}.${status}: exceptions lists ${recorded}, totals reports ${JSON.stringify(actual)}`);
+      }
+    }
+  }
+
+  // Reconcile per-command rc=1 against explained exceptions (no unexplained failures).
+  const standaloneCmd = pre.commandByName.get('standalone');
+  const officialCmd = pre.commandByName.get('official');
+  if (matched.length === 0) {
+    errors.push('known-diff mode cannot accept raw rc=1 with zero matched known differences');
+  }
+  if (standaloneCmd && standaloneCmd.exit === 1 && standaloneNonSkipExceptions === 0) {
+    errors.push('standalone exited 1 without any matching non-SKIP standalone/addon known-difference exceptions');
+  }
+  if (standaloneCmd && standaloneCmd.exit === 0 && standaloneNonSkipExceptions > 0) {
+    errors.push(`standalone exited 0 but exceptions lists ${standaloneNonSkipExceptions} non-SKIP standalone/addon entries`);
+  }
+  // tests/upstream/run.py returns 1 iff any entry status is not in ('PASS', 'SKIP').
+  if (officialCmd && officialCmd.exit === 1 && officialNonSkipExceptions === 0) {
+    errors.push('official exited 1 without any matching non-SKIP official known-difference exceptions');
+  }
+  if (officialCmd && officialCmd.exit === 0 && officialNonSkipExceptions > 0) {
+    errors.push(`official exited 0 but exceptions lists ${officialNonSkipExceptions} non-SKIP official entries`);
+  }
+  // Both commands may legitimately exit 0 while verify.py still returns rc=1:
+  // summary.exceptions is non-empty for pinned SKIP-only differences.
 
   return {
     ok: errors.length === 0 && unregistered.length === 0,
     errors,
     matched,
     unregistered,
+  };
+}
+
+/**
+ * Unified verifyReport evaluator shared by verify-full-suite CI validation and evaluateNodeMbtEvidence.
+ */
+export function evaluateVerifyReport({
+  verifyRc,
+  verifyReport,
+  knownDifferences = null,
+  netReport = null,
+  expectedBinarySha256 = null,
+  expectedBinaryBytes = null,
+}) {
+  if (verifyRc === 0 && verifyReport?.status === 'PASS') {
+    const pre = validateVerifyPreconditions({
+      verifyReport,
+      knownDifferences,
+      expectedBinarySha256,
+      expectedBinaryBytes,
+      mode: 'strict',
+    });
+    const errors = [...pre.errors];
+    const summary = isPlainObject(verifyReport?.summary) ? verifyReport.summary : null;
+    if (summary) {
+      if (Array.isArray(summary.exceptions) && summary.exceptions.length > 0) {
+        errors.push(`strict PASS report must have empty summary.exceptions, got ${summary.exceptions.length}`);
+      }
+      if (isPlainObject(summary.suites)) {
+        for (const [suiteName, counts] of Object.entries(summary.suites)) {
+          if (!isPlainObject(counts)) continue;
+          for (const [status, count] of Object.entries(counts)) {
+            if (status !== 'PASS' && isNonNegativeSafeInt(count) && count > 0) {
+              errors.push(`strict PASS report has non-PASS suite count ${suiteName}.${status}=${count}`);
+            }
+          }
+        }
+      }
+      if (isPlainObject(summary.totals)) {
+        for (const [groupName, counts] of Object.entries(summary.totals)) {
+          if (!isPlainObject(counts)) continue;
+          for (const [status, count] of Object.entries(counts)) {
+            if (status !== 'PASS' && isNonNegativeSafeInt(count) && count > 0) {
+              errors.push(`strict PASS report has non-PASS totals count ${groupName}.${status}=${count}`);
+            }
+          }
+        }
+      }
+    }
+    return {
+      ok: errors.length === 0,
+      mode: 'strict',
+      errors,
+      knownDiffResult: null,
+    };
+  }
+
+  if (verifyRc === 1 && verifyReport?.status === 'INCOMPLETE' && knownDifferences) {
+    const knownDiffResult = evaluateKnownDifferences({
+      verifyReport,
+      knownDifferences,
+      netReport,
+      expectedBinarySha256,
+      expectedBinaryBytes,
+    });
+    return {
+      ok: knownDiffResult.ok,
+      mode: 'known-diff',
+      errors: knownDiffResult.errors,
+      knownDiffResult,
+    };
+  }
+
+  return {
+    ok: false,
+    mode: 'invalid',
+    errors: [`unexpected make verify result (rc=${JSON.stringify(verifyRc)}, status=${JSON.stringify(verifyReport?.status)})`],
+    knownDiffResult: null,
   };
 }
 
@@ -257,7 +844,10 @@ export function evaluateNodeMbtEvidence(input) {
 
   const osName = input.os === 'darwin' ? 'darwin' : 'linux';
   const archName = normalizeArch(input.arch || 'x64');
-  const profile = String(input.profile || 'desktop-host-dsh-compat');
+  const profile = input.profile === undefined ? REQUIRED_PROFILE : String(input.profile);
+  if (profile !== REQUIRED_PROFILE) {
+    errors.push(`unsupported profile: expected '${REQUIRED_PROFILE}', got '${profile}'`);
+  }
   if (typeof input.measured !== 'boolean') {
     errors.push(`measured must be an explicit boolean, got ${typeof input.measured}`);
   }
@@ -291,30 +881,40 @@ export function evaluateNodeMbtEvidence(input) {
   }
 
   const hostSummary = input.hostSummary || null;
-  if (hostSummary?.executable_sha256 !== undefined && hostSummary.executable_sha256 !== null && hostSummary.executable_sha256 !== '') {
-    const lower = String(hostSummary.executable_sha256).toLowerCase();
-    if (!SHA256_RE.test(lower)) {
-      errors.push(`hostSummary.executable_sha256 is not a valid 64-hex SHA-256: ${hostSummary.executable_sha256}`);
+  if (hostSummary !== null) {
+    if (hostSummary.executable_sha256 === undefined || hostSummary.executable_sha256 === null || hostSummary.executable_sha256 === '') {
+      errors.push('missing required hostSummary.executable_sha256');
     } else {
-      observedHashes.set('hostSummary.executable_sha256', lower);
+      const lower = String(hostSummary.executable_sha256).toLowerCase();
+      if (!SHA256_RE.test(lower)) {
+        errors.push(`hostSummary.executable_sha256 is not a valid 64-hex SHA-256: ${hostSummary.executable_sha256}`);
+      } else {
+        observedHashes.set('hostSummary.executable_sha256', lower);
+      }
     }
   }
 
   const vReportInput = input.verifyReport || null;
-  if (vReportInput?.binary_sha256 !== undefined && vReportInput.binary_sha256 !== null && vReportInput.binary_sha256 !== '') {
-    const lower = String(vReportInput.binary_sha256).toLowerCase();
-    if (!SHA256_RE.test(lower)) {
-      errors.push(`verifyReport.binary_sha256 is not a valid 64-hex SHA-256: ${vReportInput.binary_sha256}`);
+  if (vReportInput !== null) {
+    if (vReportInput.binary_sha256 === undefined || vReportInput.binary_sha256 === null || vReportInput.binary_sha256 === '') {
+      errors.push('missing required verifyReport.binary_sha256');
     } else {
-      observedHashes.set('verifyReport.binary_sha256', lower);
+      const lower = String(vReportInput.binary_sha256).toLowerCase();
+      if (!SHA256_RE.test(lower)) {
+        errors.push(`verifyReport.binary_sha256 is not a valid 64-hex SHA-256: ${vReportInput.binary_sha256}`);
+      } else {
+        observedHashes.set('verifyReport.binary_sha256', lower);
+      }
     }
-  }
-  if (vReportInput?.binary_sha256_after !== undefined && vReportInput.binary_sha256_after !== null && vReportInput.binary_sha256_after !== '') {
-    const lower = String(vReportInput.binary_sha256_after).toLowerCase();
-    if (!SHA256_RE.test(lower)) {
-      errors.push(`verifyReport.binary_sha256_after is not a valid 64-hex SHA-256: ${vReportInput.binary_sha256_after}`);
+    if (vReportInput.binary_sha256_after === undefined || vReportInput.binary_sha256_after === null || vReportInput.binary_sha256_after === '') {
+      errors.push('missing required verifyReport.binary_sha256_after');
     } else {
-      observedHashes.set('verifyReport.binary_sha256_after', lower);
+      const lower = String(vReportInput.binary_sha256_after).toLowerCase();
+      if (!SHA256_RE.test(lower)) {
+        errors.push(`verifyReport.binary_sha256_after is not a valid 64-hex SHA-256: ${vReportInput.binary_sha256_after}`);
+      } else {
+        observedHashes.set('verifyReport.binary_sha256_after', lower);
+      }
     }
   }
 
@@ -329,6 +929,11 @@ export function evaluateNodeMbtEvidence(input) {
   const verifyBytesAfterOk = isPositiveSafeInt(input.verifyBytesAfter);
   if (!verifyBytesAfterOk) {
     errors.push(`missing or invalid verifyBytesAfter: ${JSON.stringify(input.verifyBytesAfter)}`);
+  }
+  if (input.postExtractBytes !== undefined) {
+    if (!isPositiveSafeInt(input.postExtractBytes) || (buildBytesOk && input.postExtractBytes !== input.binaryBytes)) {
+      errors.push(`postExtractBytes mismatch (${JSON.stringify(input.postExtractBytes)} !== ${JSON.stringify(input.binaryBytes)})`);
+    }
   }
 
   if (verifyBytesBeforeOk && verifyBytesAfterOk && input.verifyBytesBefore !== input.verifyBytesAfter) {
@@ -360,15 +965,29 @@ export function evaluateNodeMbtEvidence(input) {
     }
   }
 
+  const hostHashPresent = hostSummary === null || observedHashes.has('hostSummary.executable_sha256');
+  const verifyHashesPresent = vReportInput === null || (
+    observedHashes.has('verifyReport.binary_sha256') &&
+    observedHashes.has('verifyReport.binary_sha256_after')
+  );
+  const summaryBinariesMismatch =
+    isPlainObject(vReportInput?.summary?.binaries) &&
+    canonicalSha256 &&
+    Object.values(vReportInput.summary.binaries).some(
+      h => !isValidSha256(h) || h.toLowerCase() !== canonicalSha256,
+    );
   const binaryIdentityOk =
     requiredHashKeys.every(k => observedHashes.has(k)) &&
+    hostHashPresent &&
+    verifyHashesPresent &&
     distinctHashes.size === 1 &&
+    !summaryBinariesMismatch &&
     buildBytesOk &&
     verifyBytesBeforeOk &&
     verifyBytesAfterOk &&
     input.binaryBytes === input.verifyBytesBefore &&
     input.verifyBytesBefore === input.verifyBytesAfter &&
-    !errors.some(e => e.startsWith('supplied artifact '));
+    !errors.some(e => e.startsWith('supplied artifact ') || e.startsWith('postExtractBytes '));
 
   // 2. Host round-trip & cleanExit checks
   const oracleRc = input.oracleRc;
@@ -432,43 +1051,34 @@ export function evaluateNodeMbtEvidence(input) {
     }
   }
 
-  // 4. make verify check (strict PASS, OR case-pinned known differences only)
+  // 4. make verify check (shared preconditions across strict PASS and case-pinned known differences)
   let verifyStatus = 'NOT_RUN';
   let verifyDetail = 'make verify was not executed';
   let knownDiffResult = null;
   if (vReportInput || input.verifyRc !== undefined) {
-    const strictPass =
-      input.verifyRc === 0 &&
-      vReportInput?.status === 'PASS' &&
-      Array.isArray(vReportInput?.missing) &&
-      vReportInput.missing.length === 0 &&
-      binaryIdentityOk;
-    if (strictPass) {
+    const verifyEval = evaluateVerifyReport({
+      verifyRc: input.verifyRc,
+      verifyReport: vReportInput,
+      knownDifferences: input.knownDifferences ?? null,
+      netReport: input.netReport ?? null,
+      expectedBinarySha256: canonicalSha256 || null,
+      expectedBinaryBytes: buildBytesOk ? input.binaryBytes : null,
+    });
+    knownDiffResult = verifyEval.knownDiffResult;
+    if (verifyEval.ok && binaryIdentityOk) {
       verifyStatus = 'PASS';
-      verifyDetail = 'make verify passed with status=PASS, missing=[], and identical normal binary SHA-256';
-    } else if (
-      input.verifyRc === 1 &&
-      vReportInput?.status === 'INCOMPLETE' &&
-      input.knownDifferences
-    ) {
-      knownDiffResult = evaluateKnownDifferences({
-        verifyReport: vReportInput,
-        knownDifferences: input.knownDifferences,
-        netReport: input.netReport ?? null,
-      });
-      if (knownDiffResult.ok && binaryIdentityOk) {
-        verifyStatus = 'PASS';
-        verifyDetail = `make verify completed (raw rc=1 preserved) with ${knownDiffResult.matched.length} pinned known differences, 0 unregistered exceptions, clean audits, and identical normal binary SHA-256`;
+      if (verifyEval.mode === 'strict') {
+        verifyDetail = 'make verify passed with status=PASS, missing=[], clean audits/commands/suites, and identical normal binary SHA-256 and bytes';
       } else {
-        verifyStatus = 'FAIL';
-        verifyDetail = `make verify failed known-difference gate (raw rc=${input.verifyRc}, matched=${knownDiffResult.matched.length}, unregistered=${knownDiffResult.unregistered.length}, binaryIdentityOk=${binaryIdentityOk}): ${knownDiffResult.errors.join('; ')}`;
-        for (const err of knownDiffResult.errors) {
-          errors.push(`known-diff gate: ${err}`);
-        }
+        verifyDetail = `make verify completed (raw rc=1 preserved) with ${knownDiffResult.matched.length} pinned known differences, 0 unregistered exceptions, clean audits, and identical normal binary SHA-256 and bytes`;
       }
     } else {
       verifyStatus = 'FAIL';
-      verifyDetail = `make verify failed (rc=${input.verifyRc}, status=${vReportInput?.status || 'unknown'}, missing=${JSON.stringify(vReportInput?.missing || [])}, binaryIdentityOk=${binaryIdentityOk})`;
+      const prefix = verifyEval.mode === 'known-diff' ? 'known-diff gate' : 'verify gate';
+      verifyDetail = `make verify failed ${prefix} (raw rc=${input.verifyRc}, mode=${verifyEval.mode}, binaryIdentityOk=${binaryIdentityOk}): ${verifyEval.errors.join('; ')}`;
+      for (const err of verifyEval.errors) {
+        errors.push(`${prefix}: ${err}`);
+      }
     }
   }
 
@@ -591,6 +1201,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   if (spec.binaryPath) {
     const info = sha256File(resolve(spec.binaryPath));
     spec.binaryBytes = spec.binaryBytes ?? info.bytes;
+    spec.postExtractBytes = info.bytes;
     spec.binaryHashes = { ...(spec.binaryHashes || {}), postExtract: info.sha256 };
   }
   const result = evaluateNodeMbtEvidence(spec);

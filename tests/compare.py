@@ -465,14 +465,18 @@ process.once('disconnect',()=>console.log('closed',process.connected))
 import { fork } from 'node:child_process'
 const cp = fork(new URL('./child.mjs',import.meta.url), {silent:true})
 const input='😀漢字'.repeat(60000)
-cp.on('message', msg=>console.log('got', msg.data===input, msg.seq))
+let received=0
+cp.on('message', msg=>{
+  console.log('got', msg.data===input, msg.seq)
+  if(++received===2) cp.send({done:true})
+})
 cp.on('close', (status,signal)=>console.log('closed',status,signal,cp.connected))
 cp.send({seq:1,data:input})
 cp.send({seq:2,data:input})
 """, "child.mjs": """
 process.on('message',msg=>{
-  process.send(msg)
-  if(msg.seq===2) process.disconnect()
+  if(msg.done) process.disconnect()
+  else process.send(msg)
 })
 """},
     "spawn": {"run.cjs": """
@@ -512,6 +516,15 @@ c.on('close', code=>console.log('close',code))
 
 CASES["ipc"]["large-acknowledged"] = {
   **CASES["ipc"]["fragmented"],
+  "run.mjs": """
+import { fork } from 'node:child_process'
+const cp = fork(new URL('./child.mjs',import.meta.url), {silent:true})
+const input='😀漢字'.repeat(60000)
+cp.on('message', msg=>console.log('got', msg.data===input, msg.seq))
+cp.on('close', (status,signal)=>console.log('closed',status,signal,cp.connected))
+cp.send({seq:1,data:input})
+cp.send({seq:2,data:input})
+""",
   "child.mjs": """process.on('message',msg=>{
     process.send(msg,err=>{
       if(err)throw err

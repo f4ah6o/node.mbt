@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   evaluateKnownDifferences,
   evaluateNodeMbtEvidence,
+  evaluateVerifyReport,
   loadKnownDifferences,
 } from './integration_evidence.mjs';
 import { summarizeChildOutput, validateDesktopHostEvent } from './dsh_host_roundtrip_lib.mjs';
@@ -10,8 +11,157 @@ import { summarizeChildOutput, validateDesktopHostEvent } from './dsh_host_round
 const SHA1 = 'd5b3fbd15b1c382791acb154b2ad218257bb338a';
 const NORMAL_SHA256 = '74194971b9574d6b91152a2cc112e36bfb3f4cb2b55ad2f5e1d175dc5ba7ec9b';
 const DIAG_SHA256 = '0aa408369bc089efd34ef2d8920d00058a347f796d133a30cb0c104dad48f442';
+const OTHER_SHA256 = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+const NORMAL_BYTES = 50488152;
 
-function makeValidHostSummary() {
+function makeAllPassSuites() {
+  return {
+    addon: { PASS: 13 },
+    'addon-upstream': { PASS: 47 },
+    apps: { PASS: 164 },
+    browser: { PASS: 21 },
+    buffer: { PASS: 10 },
+    cli: { PASS: 19 },
+    compare: { PASS: 158 },
+    diagnostics: { PASS: 15 },
+    'dsh-compat': { PASS: 6 },
+    engine: { PASS: 7 },
+    fs: { PASS: 43 },
+    'fs-apps': { PASS: 13 },
+    grpc: { PASS: 17 },
+    http: { PASS: 35 },
+    'http-cache': { PASS: 4 },
+    'http-clients': { PASS: 33 },
+    http2: { PASS: 37 },
+    https: { PASS: 6 },
+    interactive: { PASS: 4 },
+    interop: { PASS: 3 },
+    isolation: { PASS: 9 },
+    net: { PASS: 65 },
+    npm: { PASS: 11 },
+    path: { PASS: 1 },
+    'program-name': { PASS: 5 },
+    semver: { PASS: 9 },
+    serialization: { PASS: 25 },
+    stream: { PASS: 64 },
+    'stream-apps': { PASS: 4 },
+    tls: { PASS: 56 },
+    'tls-apps': { PASS: 63 },
+    upstream: { PASS: 1334 },
+    utilities: { PASS: 64 },
+    wasm: { PASS: 16 },
+    web: { PASS: 34 },
+    'webpack-cache': { PASS: 16 },
+    worker: { PASS: 50 },
+    'worker-apps': { PASS: 6 },
+    'zip-interop': { PASS: 4 },
+    zlib: { PASS: 15 },
+  };
+}
+
+function makeAllPassTotals() {
+  return {
+    browser: { PASS: 21 },
+    landlock: { PASS: 9 },
+    'moon-js': { PASS: 262 },
+    'node-parent': { PASS: 3 },
+    official: { PASS: 1334 },
+    'official-addon': { PASS: 47 },
+    'program-name': { PASS: 5 },
+    repeated: { PASS: 9 },
+    standalone: { PASS: 1058 },
+    'standalone-policy': { PASS: 1 },
+    'webpack-cache': { PASS: 16 },
+    'zip-interop': { PASS: 3 },
+  };
+}
+
+function totalsFromSuites(suites, moonPass = 262) {
+  const direct = {
+    'addon-upstream': 'official-addon',
+    browser: 'browser',
+    interop: 'node-parent',
+    isolation: 'landlock',
+    'program-name': 'program-name',
+    'webpack-cache': 'webpack-cache',
+    upstream: 'official',
+  };
+  const totals = {};
+  const add = (target, source) => {
+    for (const [status, count] of Object.entries(source || {})) {
+      if (typeof count === 'number' && count > 0) target[status] = (target[status] || 0) + count;
+    }
+  };
+  for (const [suite, group] of Object.entries(direct)) {
+    totals[group] = { ...(suites[suite] || {}) };
+  }
+  totals['zip-interop'] = { ...(suites['zip-interop'] || {}) };
+  totals['zip-interop'].PASS = (totalsPass(totals['zip-interop']) - 1);
+  if (totals['zip-interop'].PASS === 0) delete totals['zip-interop'].PASS;
+  totals['standalone-policy'] = { PASS: 1 };
+  totals.standalone = {};
+  for (const [suite, counts] of Object.entries(suites)) {
+    if (suite in direct || suite === 'zip-interop' || suite === 'semver') continue;
+    add(totals.standalone, counts);
+  }
+  totals.repeated = { ...(suites.semver || {}) };
+  totals['moon-js'] = { PASS: moonPass };
+  return totals;
+}
+
+function totalsPass(counts) {
+  return counts?.PASS || 0;
+}
+
+function makeAuditPass() {
+  return {
+    link: 'PASS',
+    zlib: true,
+    sqlite: true,
+    node_api: true,
+    amaro: true,
+    wasmtime: true,
+    trace: 'PASS',
+    execs: 1,
+  };
+}
+
+function makeStrictPassVerifyReport(sha = NORMAL_SHA256, bytes = NORMAL_BYTES, { prebuilt = true } = {}) {
+  return {
+    prebuilt,
+    commands: [
+      { name: prebuilt ? 'browser' : 'build', exit: 0 },
+      { name: 'moon', exit: 0 },
+      { name: 'standalone', exit: 0, evidence: 'standalone' },
+      { name: 'official', exit: 0, evidence: 'official' },
+    ],
+    binary_sha256: sha,
+    binary_bytes: bytes,
+    binary_sha256_after: sha,
+    binary_bytes_after: bytes,
+    missing: [],
+    status: 'PASS',
+    summary: {
+      same_binary: true,
+      binaries: {
+        audit: sha,
+        'semver-audit': sha,
+        apps: sha,
+        net: sha,
+        upstream: sha,
+      },
+      audits: {
+        audit: makeAuditPass(),
+        'semver-audit': makeAuditPass(),
+      },
+      suites: makeAllPassSuites(),
+      totals: makeAllPassTotals(),
+      exceptions: [],
+    },
+  };
+}
+
+function makeValidHostSummary(sha = NORMAL_SHA256) {
   const mkRun = n => ({
     events: [
       { type: 'starting', runId: `${n === 1 ? '11111111' : '22222222'}-1111-4111-8111-111111111111` },
@@ -62,6 +212,7 @@ function makeValidHostSummary() {
     newMockTotalRequests: 0,
   };
   return {
+    executable_sha256: sha,
     run1,
     run2,
     mockBeforeRestart: { totalRequests: 2, conversationRequests: 1, titleRequests: 1 },
@@ -79,9 +230,10 @@ function makeBaseInput() {
     toolchain: { moon: '0.1.20261207', node_oracle: 'v26.15.0' },
     profile: 'desktop-host-dsh-compat',
     dependencies: { dsh: '5cbf6b8d614020bb10f4c1343b0f26c61a40767f' },
-    binaryBytes: 50488152,
-    verifyBytesBefore: 50488152,
-    verifyBytesAfter: 50488152,
+    binaryBytes: NORMAL_BYTES,
+    verifyBytesBefore: NORMAL_BYTES,
+    verifyBytesAfter: NORMAL_BYTES,
+    postExtractBytes: NORMAL_BYTES,
     binaryHashes: {
       build: NORMAL_SHA256,
       host: NORMAL_SHA256,
@@ -94,7 +246,7 @@ function makeBaseInput() {
     nodeMbtRc: 0,
     hostSummary: makeValidHostSummary(),
     verifyRc: 0,
-    verifyReport: { status: 'PASS', missing: [] },
+    verifyReport: makeStrictPassVerifyReport(),
     evidencePaths: {
       roundtrip: 'verify-out/host-roundtrip-node-mbt.json',
       cleanExit: 'verify-out/host-roundtrip-node-mbt.json',
@@ -115,6 +267,13 @@ test('path 1 (success): all checks PASS with matching normal binary SHA-256 auth
     ['node.host.cleanExit', 'PASS'],
     ['node.verify', 'PASS'],
   ]);
+});
+
+test('path 1b (success): non-prebuilt strict PASS with build command authorizes adoption', () => {
+  const input = makeBaseInput();
+  input.verifyReport = makeStrictPassVerifyReport(NORMAL_SHA256, NORMAL_BYTES, { prebuilt: false });
+  const res = evaluateNodeMbtEvidence(input);
+  assert.equal(res.adoptionAllowed, true, JSON.stringify(res.errors));
 });
 
 test('path 2 (failure): SIGABRT after shutdown-complete or verify FAIL blocks adoption (diagnostic-only)', () => {
@@ -159,7 +318,12 @@ test('path 4 (hash-mismatch): diagnostic binary overwriting upload path is rejec
 
 for (const [label, change] of [
   ['host hash', x => { x.hostSummary.executable_sha256 = DIAG_SHA256; }],
+  ['missing host executable_sha256', x => { delete x.hostSummary.executable_sha256; }],
   ['verify hash', x => { x.verifyReport.binary_sha256 = DIAG_SHA256; }],
+  ['missing verify binary_sha256', x => { delete x.verifyReport.binary_sha256; }],
+  ['missing verify binary_sha256_after', x => { delete x.verifyReport.binary_sha256_after; }],
+  ['wrong verify binary_bytes', x => { x.verifyReport.binary_bytes = NORMAL_BYTES + 1; }],
+  ['wrong postExtractBytes', x => { x.postExtractBytes = NORMAL_BYTES - 1; }],
   ['missing dirty', x => { delete x.dirty; }],
   ['missing bytes', x => { delete x.binaryBytes; }],
   ['missing extracted hash', x => { delete x.binaryHashes.postExtract; }],
@@ -169,6 +333,18 @@ for (const [label, change] of [
   ['missing measured', x => { delete x.measured; }],
   ['missing verify size', x => { delete x.verifyBytesBefore; }],
   ['whitespace evidence', x => { x.evidencePaths.verify = ' '; }],
+  ['wrong profile dsh-host-release', x => { x.profile = 'dsh-host-release'; }],
+  ['strict PASS missing summary.suites', x => { delete x.verifyReport.summary.suites; }],
+  ['strict PASS missing commands', x => { delete x.verifyReport.commands; }],
+  ['strict PASS wrong summary.binaries', x => {
+    x.verifyReport.summary.binaries = { audit: OTHER_SHA256, 'semver-audit': OTHER_SHA256 };
+  }],
+  ['strict PASS non-empty exceptions', x => {
+    x.verifyReport.summary.exceptions = [{ group: 'standalone', suite: 'apps', name: 'x', status: 'DIFF' }];
+  }],
+  ['strict PASS nonzero command exit', x => {
+    x.verifyReport.commands.find(c => c.name === 'moon').exit = 1;
+  }],
 ]) test('R4 ' + label, () => {
   const x = makeBaseInput();
   change(x);
@@ -177,16 +353,7 @@ for (const [label, change] of [
 
 function makeKnownDiffVerifyReport() {
   const knownDifferences = loadKnownDifferences();
-  const auditPass = {
-    link: 'PASS',
-    zlib: true,
-    sqlite: true,
-    node_api: true,
-    amaro: true,
-    wasmtime: true,
-    trace: 'PASS',
-    execs: 1,
-  };
+  const auditPass = makeAuditPass();
   return {
     knownDifferences,
     netReport: {
@@ -196,6 +363,7 @@ function makeKnownDiffVerifyReport() {
       ],
     },
     verifyReport: {
+      prebuilt: true,
       commands: [
         { name: 'browser', exit: 0 },
         { name: 'moon', exit: 0 },
@@ -203,23 +371,62 @@ function makeKnownDiffVerifyReport() {
         { name: 'official', exit: 1, evidence: 'official' },
       ],
       binary_sha256: NORMAL_SHA256,
-      binary_bytes: 50488152,
+      binary_bytes: NORMAL_BYTES,
       binary_sha256_after: NORMAL_SHA256,
-      binary_bytes_after: 50488152,
+      binary_bytes_after: NORMAL_BYTES,
       missing: [],
       status: 'INCOMPLETE',
       summary: {
         same_binary: true,
+        binaries: {
+          audit: NORMAL_SHA256,
+          'semver-audit': NORMAL_SHA256,
+          apps: NORMAL_SHA256,
+          net: NORMAL_SHA256,
+          upstream: NORMAL_SHA256,
+        },
         audits: { audit: { ...auditPass }, 'semver-audit': { ...auditPass } },
         suites: {
+          addon: { PASS: 13 },
           'addon-upstream': { PASS: 46, FAIL: 1 },
           apps: { PASS: 161, DIFF: 3 },
           browser: { PASS: 21 },
+          buffer: { PASS: 10 },
+          cli: { PASS: 19 },
+          compare: { PASS: 158 },
+          diagnostics: { PASS: 15 },
           'dsh-compat': { PASS: 5, SKIP: 1 },
+          engine: { PASS: 7 },
+          fs: { PASS: 43 },
+          'fs-apps': { PASS: 13 },
+          grpc: { PASS: 17 },
+          http: { PASS: 35 },
+          'http-cache': { PASS: 4 },
+          'http-clients': { PASS: 33 },
+          http2: { PASS: 37 },
+          https: { PASS: 6 },
+          interactive: { PASS: 4 },
+          interop: { PASS: 3 },
+          isolation: { PASS: 9 },
           net: { PASS: 63, REFERENCE_TIMEOUT: 2 },
+          npm: { PASS: 11 },
+          path: { PASS: 1 },
           'program-name': { PASS: 5 },
+          semver: { PASS: 9 },
+          serialization: { PASS: 25 },
+          stream: { PASS: 64 },
+          'stream-apps': { PASS: 4 },
+          tls: { PASS: 56 },
+          'tls-apps': { PASS: 63 },
           upstream: { PASS: 1330, NOT_RUN: 1, SKIP: 1, CANDIDATE_SKIP: 1, DIFF: 1 },
+          utilities: { PASS: 64 },
+          wasm: { PASS: 16 },
+          web: { PASS: 34 },
+          'webpack-cache': { PASS: 16 },
           worker: { PASS: 47, DIFF: 3 },
+          'worker-apps': { PASS: 6 },
+          'zip-interop': { PASS: 4 },
+          zlib: { PASS: 15 },
         },
         totals: {
           standalone: { PASS: 1049, DIFF: 6, SKIP: 1, REFERENCE_TIMEOUT: 2 },
@@ -263,18 +470,206 @@ test('known-diff gate (positive): all 14 pinned exceptions, clean audits, and cl
   assert.equal(res.document.metrics.verifySummaryTotals['moon-js'].PASS, 262);
 });
 
+test('known-diff gate (positive): fewer than 14 pinned exceptions (fixed case turned PASS) is allowed', () => {
+  const scenario = makeKnownDiffVerifyReport();
+  scenario.verifyReport.summary.exceptions = scenario.verifyReport.summary.exceptions.filter(
+    e => !(e.suite === 'worker' && e.name === 'worker/broadcast'),
+  );
+  scenario.verifyReport.summary.suites.worker.DIFF = 2;
+  scenario.verifyReport.summary.suites.worker.PASS = 48;
+  scenario.verifyReport.summary.totals.standalone.DIFF = 5;
+  scenario.verifyReport.summary.totals.standalone.PASS = 1050;
+  const input = makeBaseInput();
+  input.verifyRc = 1;
+  input.verifyReport = scenario.verifyReport;
+  input.knownDifferences = scenario.knownDifferences;
+  input.netReport = scenario.netReport;
+  const res = evaluateNodeMbtEvidence(input);
+  assert.equal(res.adoptionAllowed, true, JSON.stringify(res.errors));
+  assert.equal(res.document.metrics.knownDifferences.matchedCount, 13);
+});
+
+test('known-diff gate (positive): standalone exit 0 with only the pinned dsh-compat SKIP is allowed', () => {
+  const scenario = makeKnownDiffVerifyReport();
+  const summary = scenario.verifyReport.summary;
+  const upstream = summary.suites.upstream;
+  summary.suites = makeAllPassSuites();
+  summary.suites.upstream = { ...upstream };
+  summary.suites['dsh-compat'] = { PASS: 5, SKIP: 1 };
+  summary.totals = totalsFromSuites(summary.suites);
+  summary.exceptions = summary.exceptions.filter(
+    e => e.group === 'official' || (e.suite === 'dsh-compat' && e.status === 'SKIP'),
+  );
+  scenario.verifyReport.commands.find(c => c.name === 'standalone').exit = 0;
+  const input = makeBaseInput();
+  input.verifyRc = 1;
+  input.verifyReport = scenario.verifyReport;
+  input.knownDifferences = scenario.knownDifferences;
+  input.netReport = scenario.netReport;
+  const res = evaluateNodeMbtEvidence(input);
+  assert.equal(res.adoptionAllowed, true, JSON.stringify(res.errors));
+  assert.equal(res.document.metrics.knownDifferences.matchedCount, 5);
+});
+
+test('known-diff gate (positive): SKIP-only exceptions with both commands exit 0 are allowed', () => {
+  const scenario = makeKnownDiffVerifyReport();
+  const summary = scenario.verifyReport.summary;
+  summary.suites = makeAllPassSuites();
+  summary.suites.upstream = { PASS: 1333, SKIP: 1 };
+  summary.suites['dsh-compat'] = { PASS: 5, SKIP: 1 };
+  summary.totals = totalsFromSuites(summary.suites);
+  summary.exceptions = summary.exceptions.filter(e => e.status === 'SKIP');
+  for (const command of scenario.verifyReport.commands) command.exit = 0;
+  scenario.netReport = null;
+  const input = makeBaseInput();
+  input.verifyRc = 1;
+  input.verifyReport = scenario.verifyReport;
+  input.knownDifferences = scenario.knownDifferences;
+  input.netReport = null;
+  const res = evaluateNodeMbtEvidence(input);
+  assert.equal(res.adoptionAllowed, true, JSON.stringify(res.errors));
+  assert.equal(res.document.metrics.knownDifferences.matchedCount, 2);
+});
+
+test('known-diff gate (negative): removing a non-whitelisted suite and its exceptions is rejected', () => {
+  for (const suite of ['worker', 'net', 'dsh-compat', 'tls']) {
+    const scenario = makeKnownDiffVerifyReport();
+    const summary = scenario.verifyReport.summary;
+    const removed = summary.suites[suite];
+    delete summary.suites[suite];
+    summary.exceptions = summary.exceptions.filter(e => e.suite !== suite);
+    for (const [status, count] of Object.entries(removed)) {
+      summary.totals.standalone[status] = (summary.totals.standalone[status] || 0) - count;
+      if (summary.totals.standalone[status] === 0) delete summary.totals.standalone[status];
+    }
+    if (suite === 'net') scenario.netReport = null;
+    const input = makeBaseInput();
+    input.verifyRc = 1;
+    input.verifyReport = scenario.verifyReport;
+    input.knownDifferences = scenario.knownDifferences;
+    input.netReport = scenario.netReport;
+    const res = evaluateNodeMbtEvidence(input);
+    assert.equal(res.adoptionAllowed, false, `${suite} removal unexpectedly authorized adoption`);
+    assert.ok(
+      res.errors.some(e => e.includes(`missing required summary.suites entry: ${suite}`)),
+      `expected missing-suite error for ${suite}, got ${JSON.stringify(res.errors)}`,
+    );
+  }
+});
+
+test('known-diff gate (negative): collapsing every PASS count below pinned coverage floors is rejected', () => {
+  const scenario = makeKnownDiffVerifyReport();
+  const summary = scenario.verifyReport.summary;
+  for (const counts of Object.values(summary.suites)) counts.PASS = 1;
+  summary.totals = totalsFromSuites(summary.suites);
+  const input = makeBaseInput();
+  input.verifyRc = 1;
+  input.verifyReport = scenario.verifyReport;
+  input.knownDifferences = scenario.knownDifferences;
+  input.netReport = scenario.netReport;
+  const res = evaluateNodeMbtEvidence(input);
+  assert.equal(res.adoptionAllowed, false);
+  assert.ok(res.errors.some(e => e.includes('below pinned minimum')));
+});
+
 for (const [label, mutate] of [
+  // 5 required counterexamples from Neon C review
+  ['counterexample 1: standalone exit 137 (signal kill)', s => {
+    s.verifyReport.commands.find(c => c.name === 'standalone').exit = 137;
+  }],
+  ['counterexample 2: missing official exit', s => {
+    delete s.verifyReport.commands.find(c => c.name === 'official').exit;
+  }],
+  ['counterexample 3: same_binary=true with all summary.binaries replaced by another SHA-256', s => {
+    s.verifyReport.summary.same_binary = true;
+    for (const k of Object.keys(s.verifyReport.summary.binaries)) {
+      s.verifyReport.summary.binaries[k] = OTHER_SHA256;
+    }
+  }],
+  ['counterexample 4: missing summary.suites', s => {
+    delete s.verifyReport.summary.suites;
+  }],
+  ['counterexample 5: exceptions=[], suites={}, raw rc=1', s => {
+    s.verifyReport.summary.exceptions = [];
+    s.verifyReport.summary.suites = {};
+  }],
+  // Additional structural & reconciliation negative tests
+  ['duplicate command entry', s => {
+    s.verifyReport.commands.push({ name: 'official', exit: 1, evidence: 'official' });
+  }],
+  ['negative signal exit (-9)', s => {
+    s.verifyReport.commands.find(c => c.name === 'standalone').exit = -9;
+  }],
+  ['timeout exit (124)', s => {
+    s.verifyReport.commands.find(c => c.name === 'official').exit = 124;
+  }],
+  ['truncated command flag', s => {
+    s.verifyReport.commands.find(c => c.name === 'standalone').truncated = true;
+  }],
+  ['missing receipt evidence on standalone', s => {
+    delete s.verifyReport.commands.find(c => c.name === 'standalone').evidence;
+  }],
+  ['missing summary.binaries', s => {
+    delete s.verifyReport.summary.binaries;
+  }],
+  ['missing audit key in summary.binaries', s => {
+    delete s.verifyReport.summary.binaries['semver-audit'];
+  }],
+  ['audit execs !== 1', s => {
+    s.verifyReport.summary.audits.audit.execs = 2;
+  }],
+  ['missing required suite (isolation)', s => {
+    delete s.verifyReport.summary.suites.isolation;
+  }],
+  ['reverse mismatch: exception suite missing from summary.suites', s => {
+    delete s.verifyReport.summary.suites['dsh-compat'];
+  }],
+  ['reverse mismatch: totals non-PASS missing exception', s => {
+    s.verifyReport.summary.totals.standalone.DIFF = 7;
+  }],
+  ['reverse mismatch: exception group missing from totals', s => {
+    s.verifyReport.summary.totals['official-addon'].FAIL = 0;
+  }],
+  ['standalone exit 1 with zero standalone exceptions', s => {
+    s.verifyReport.summary.exceptions = s.verifyReport.summary.exceptions.filter(e => e.group === 'official');
+    for (const suite of ['addon-upstream', 'apps', 'dsh-compat', 'net', 'worker']) {
+      for (const k of Object.keys(s.verifyReport.summary.suites[suite])) {
+        if (k !== 'PASS') delete s.verifyReport.summary.suites[suite][k];
+      }
+    }
+    delete s.verifyReport.summary.totals.standalone.DIFF;
+    delete s.verifyReport.summary.totals.standalone.SKIP;
+    delete s.verifyReport.summary.totals.standalone.REFERENCE_TIMEOUT;
+    delete s.verifyReport.summary.totals['official-addon'].FAIL;
+  }],
+  ['official exit 1 with only SKIP official exception', s => {
+    s.verifyReport.summary.exceptions = s.verifyReport.summary.exceptions.filter(
+      e => !(e.group === 'official' && e.status !== 'SKIP'),
+    );
+    delete s.verifyReport.summary.suites.upstream.NOT_RUN;
+    delete s.verifyReport.summary.suites.upstream.CANDIDATE_SKIP;
+    delete s.verifyReport.summary.suites.upstream.DIFF;
+    delete s.verifyReport.summary.totals.official.NOT_RUN;
+    delete s.verifyReport.summary.totals.official.CANDIDATE_SKIP;
+    delete s.verifyReport.summary.totals.official.DIFF;
+  }],
+  ['duplicate net case in netReport', s => {
+    s.netReport.cases.push({ name: 'family-v4', reference: { timeout: true, exit: -9 }, native: { exit: 0, stderr: '' } });
+  }],
   ['unregistered DIFF', s => {
     s.verifyReport.summary.exceptions.push({ group: 'standalone', suite: 'http', name: 'unexpected/case', status: 'DIFF' });
     s.verifyReport.summary.suites.http = { PASS: 34, DIFF: 1 };
+    s.verifyReport.summary.totals.standalone.DIFF = 7;
   }],
   ['unregistered FAIL', s => {
     s.verifyReport.summary.exceptions.push({ group: 'official-addon', suite: 'addon-upstream', name: 'new/fail.js', status: 'FAIL' });
     s.verifyReport.summary.suites['addon-upstream'].FAIL = 2;
+    s.verifyReport.summary.totals['official-addon'].FAIL = 2;
   }],
   ['unregistered SKIP', s => {
     s.verifyReport.summary.exceptions.push({ group: 'standalone', suite: 'fs', name: 'new/skip', status: 'SKIP' });
     s.verifyReport.summary.suites.fs = { PASS: 42, SKIP: 1 };
+    s.verifyReport.summary.totals.standalone.SKIP = 2;
   }],
   ['hidden suite count mismatch', s => {
     s.verifyReport.summary.suites.apps.DIFF = 4;
@@ -322,7 +717,112 @@ for (const [label, mutate] of [
     assert.equal(res.adoptionAllowed, false);
     assert.equal(res.classification, 'diagnostic-only');
     assert.equal(res.document.checks.find(c => c.id === 'node.verify').status, 'FAIL');
-    const kd = evaluateKnownDifferences(scenario);
+    const kd = evaluateKnownDifferences({
+      ...scenario,
+      expectedBinarySha256: NORMAL_SHA256,
+      expectedBinaryBytes: NORMAL_BYTES,
+    });
     assert.equal(kd.ok, false);
+    const vr = evaluateVerifyReport({
+      verifyRc: 1,
+      verifyReport: scenario.verifyReport,
+      knownDifferences: scenario.knownDifferences,
+      netReport: scenario.netReport,
+      expectedBinarySha256: NORMAL_SHA256,
+      expectedBinaryBytes: NORMAL_BYTES,
+    });
+    assert.equal(vr.ok, false);
+  });
+}
+
+// Per-phase executable identity: each phase must independently match the normal
+// binary SHA-256 and size; no single field (e.g. summary.same_binary) is trusted.
+for (const [label, mutate] of [
+  ['build hash differs from normal binary', x => { x.binaryHashes.build = DIAG_SHA256; }],
+  ['host executable hash differs from normal binary', x => { x.hostSummary.executable_sha256 = DIAG_SHA256; }],
+  ['verifyBefore hash differs from normal binary', x => { x.binaryHashes.verifyBefore = DIAG_SHA256; }],
+  ['verifyAfter hash differs from normal binary', x => { x.binaryHashes.verifyAfter = DIAG_SHA256; }],
+  ['preUpload hash differs from normal binary', x => { x.binaryHashes.preUpload = DIAG_SHA256; }],
+  ['postExtract hash differs from normal binary', x => { x.binaryHashes.postExtract = DIAG_SHA256; }],
+  ['missing build phase hash', x => { delete x.binaryHashes.build; }],
+  ['missing host phase hash', x => { delete x.binaryHashes.host; }],
+  ['missing verifyBefore phase hash', x => { delete x.binaryHashes.verifyBefore; }],
+  ['missing verifyAfter phase hash', x => { delete x.binaryHashes.verifyAfter; }],
+  ['missing preUpload phase hash', x => { delete x.binaryHashes.preUpload; }],
+  ['missing postExtract phase hash', x => { delete x.binaryHashes.postExtract; }],
+  ['verify report hash changed after verification', x => { x.verifyReport.binary_sha256_after = DIAG_SHA256; }],
+  ['verify report bytes changed after verification', x => { x.verifyReport.binary_bytes_after = NORMAL_BYTES + 1; }],
+  ['verify phase bytes differ from build bytes', x => { x.verifyBytesAfter = NORMAL_BYTES + 1; }],
+  ['verify phase bytes before differ from build bytes', x => { x.verifyBytesBefore = NORMAL_BYTES + 1; }],
+  ['missing verifyBytesAfter', x => { delete x.verifyBytesAfter; }],
+  ['host summary absent', x => { x.hostSummary = null; }],
+  ['host summary sha absent', x => { delete x.hostSummary.executable_sha256; }],
+  ['supplied artifact bytes differ from normal binary', x => {
+    x.artifacts = [{ name: 'dist/node-mbt', sha256: NORMAL_SHA256, bytes: NORMAL_BYTES + 1 }];
+  }],
+]) {
+  test('identity matrix: ' + label + ' is diagnostic-only', () => {
+    const x = makeBaseInput();
+    mutate(x);
+    const res = evaluateNodeMbtEvidence(x);
+    assert.equal(res.adoptionAllowed, false, label);
+    assert.equal(res.classification, 'diagnostic-only', label);
+  });
+}
+
+// Strict PASS (raw rc=0, status=PASS) uses the same precondition validator as
+// the known-difference path, so the same malformed reports must be rejected.
+for (const [label, mutate] of [
+  ['abnormal standalone exit 137', x => {
+    x.verifyReport.commands.find(c => c.name === 'standalone').exit = 137;
+  }],
+  ['missing official exit', x => {
+    delete x.verifyReport.commands.find(c => c.name === 'official').exit;
+  }],
+  ['summary.same_binary true with another summary.binaries SHA-256', x => {
+    for (const k of Object.keys(x.verifyReport.summary.binaries)) {
+      x.verifyReport.summary.binaries[k] = OTHER_SHA256;
+    }
+  }],
+  ['missing summary.suites', x => { delete x.verifyReport.summary.suites; }],
+  ['missing summary.audits', x => { delete x.verifyReport.summary.audits; }],
+  ['audit execs !== 1', x => { x.verifyReport.summary.audits.audit.execs = 2; }],
+  ['audit trace FAIL', x => { x.verifyReport.summary.audits.audit.trace = 'FAIL'; }],
+  ['duplicate command entry', x => {
+    x.verifyReport.commands.push({ name: 'moon', exit: 0 });
+  }],
+  ['missing required browser command', x => {
+    x.verifyReport.commands = x.verifyReport.commands.filter(c => c.name !== 'browser');
+  }],
+  ['negative signal exit on standalone', x => {
+    x.verifyReport.commands.find(c => c.name === 'standalone').exit = -9;
+  }],
+  ['timeout exit 124 on official', x => {
+    x.verifyReport.commands.find(c => c.name === 'official').exit = 124;
+  }],
+  ['truncated command flag', x => {
+    x.verifyReport.commands.find(c => c.name === 'official').truncated = true;
+  }],
+  ['report signal field non-null', x => { x.verifyReport.signal = 'SIGTERM'; }],
+  ['report timeout flag', x => { x.verifyReport.timeout = true; }],
+  ['missing suite report entry', x => { x.verifyReport.missing = ['isolation']; }],
+  ['summary.same_binary false', x => { x.verifyReport.summary.same_binary = false; }],
+]) {
+  test('strict PASS gate (negative): ' + label + ' blocks adoption', () => {
+    const x = makeBaseInput();
+    mutate(x);
+    const res = evaluateNodeMbtEvidence(x);
+    assert.equal(res.adoptionAllowed, false, label);
+    assert.equal(res.classification, 'diagnostic-only', label);
+    assert.equal(res.document.checks.find(c => c.id === 'node.verify').status, 'FAIL', label);
+    const vr = evaluateVerifyReport({
+      verifyRc: 0,
+      verifyReport: x.verifyReport,
+      knownDifferences: null,
+      netReport: null,
+      expectedBinarySha256: NORMAL_SHA256,
+      expectedBinaryBytes: NORMAL_BYTES,
+    });
+    assert.equal(vr.ok, false, label);
   });
 }

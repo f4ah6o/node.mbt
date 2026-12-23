@@ -52,6 +52,7 @@ jobs:
           set -o pipefail
           mkdir -p build-out
           "$NODE26" --test tests/integration/dsh_host_roundtrip.test.mjs tests/integration/integration_evidence.test.mjs \
+            tests/integration/moon_build_artifact.test.mjs \
             | tee build-out/unit-tests.log
 
       - name: Cache .deps archives
@@ -211,6 +212,12 @@ jobs:
           echo "host_binary_sha256=$ACTUAL_SHA" | tee verify-out/node-mbt.sha256
           test "$ACTUAL_SHA" = "$EXPECTED_SHA"
           echo "sha256=$ACTUAL_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Run HTTP half-close and REPL history parity regression tests against node-mbt
+        run: |
+          set -o pipefail
+          NODE_MBT_BIN="$PWD/dist/node-mbt" "$NODE26" --test tests/integration/http_readline_parity.test.mjs \
+            | tee verify-out/http-readline-parity.log
 
       - name: Cache .deps archives
         uses: actions/cache@v4
@@ -496,13 +503,17 @@ jobs:
           retention-days: 14
 
       - name: Validate make verify against case-pinned known differences
+        env:
+          EXPECTED_SHA: ${{ needs.build-normal.outputs.binary_sha256 }}
+          EXPECTED_BYTES: ${{ needs.build-normal.outputs.binary_bytes }}
         run: |
           set -euo pipefail
           node - << 'EOF'
           import { existsSync, readFileSync } from 'node:fs';
-          import { evaluateKnownDifferences, loadKnownDifferences } from './tests/integration/integration_evidence.mjs';
+          import { evaluateVerifyReport, loadKnownDifferences } from './tests/integration/integration_evidence.mjs';
 
-          const rawRc = Number(readFileSync('verify-suite-out/make-verify.rc', 'utf8').trim().split('=')[1]);
+          const rawRcText = readFileSync('verify-suite-out/make-verify.rc', 'utf8').trim().split('=')[1];
+          const rawRc = Number(rawRcText);
           const verifyJsonPath = 'verify-suite-out/evidence/verification.json';
           const netJsonPath = 'verify-suite-out/evidence/standalone/net.json';
           if (!existsSync(verifyJsonPath)) {
@@ -511,21 +522,21 @@ jobs:
           }
           const verifyReport = JSON.parse(readFileSync(verifyJsonPath, 'utf8'));
           const netReport = existsSync(netJsonPath) ? JSON.parse(readFileSync(netJsonPath, 'utf8')) : null;
-          if (rawRc === 0 && verifyReport.status === 'PASS' && Array.isArray(verifyReport.missing) && verifyReport.missing.length === 0) {
-            console.log('PASS: make verify exited 0 cleanly with status=PASS');
-            process.exit(0);
-          }
-          if (rawRc !== 1) {
-            console.error(`ERROR: abnormal make verify exit code ${rawRc}`);
-            process.exit(1);
-          }
           const knownDifferences = loadKnownDifferences('./tests/integration/known_differences.json');
-          const res = evaluateKnownDifferences({ verifyReport, knownDifferences, netReport });
+          const res = evaluateVerifyReport({
+            verifyRc: rawRc,
+            verifyReport,
+            knownDifferences,
+            netReport,
+            expectedBinarySha256: process.env.EXPECTED_SHA || null,
+            expectedBinaryBytes: Number(process.env.EXPECTED_BYTES || 0) || null,
+          });
           console.log(JSON.stringify({
             ok: res.ok,
+            mode: res.mode,
             rawRc,
-            matchedCount: res.matched.length,
-            unregisteredCount: res.unregistered.length,
+            matchedCount: res.knownDiffResult ? res.knownDiffResult.matched.length : 0,
+            unregisteredCount: res.knownDiffResult ? res.knownDiffResult.unregistered.length : 0,
             errors: res.errors,
           }, null, 2));
           if (!res.ok) {
@@ -597,7 +608,7 @@ jobs:
 
           const parseRc = val => (val === undefined || val === '' ? undefined : Number(val));
           const res = evaluateNodeMbtEvidence({
-            sourceSha: process.env.GITHUB_SHA,
+            sourceSha: process.env.SOURCE_SHA || process.env.GITHUB_SHA,
             dirty: process.env.GIT_DIRTY === 'true',
             measured: true,
             os: 'linux',
@@ -613,6 +624,8 @@ jobs:
             metrics: {
               runId: Number(process.env.GITHUB_RUN_ID || 0),
               runAttempt: Number(process.env.GITHUB_RUN_ATTEMPT || 1),
+              buildSha: process.env.GITHUB_SHA,
+              ...(process.env.BASE_SHA ? { baseSha: process.env.BASE_SHA } : {}),
             },
             upstreamJobResults: {
               'build-normal': process.env.BUILD_JOB_RESULT || 'unknown',
@@ -622,6 +635,7 @@ jobs:
             binaryBytes: buildBytes,
             verifyBytesBefore: verifyReport?.binary_bytes,
             verifyBytesAfter: verifyReport?.binary_bytes_after,
+            postExtractBytes: extracted?.bytes,
             binaryHashes: {
               build: buildSha,
               host: hostSha,
@@ -649,7 +663,11 @@ jobs:
 
           writeFileSync(join(outDir, 'integration-evidence.json'), JSON.stringify(res.document, null, 2) + '\n');
           console.log(JSON.stringify({ adoptionAllowed: res.adoptionAllowed, classification: res.classification, errors: res.errors }, null, 2));
-          writeFileSync(process.env.GITHUB_OUTPUT, `adoption_allowed=${res.adoptionAllowed}\n`, { flag: 'a' });
+          writeFileSync(
+            process.env.GITHUB_OUTPUT,
+            `adoption_allowed=${res.adoptionAllowed}\nclassification=${res.classification}\n`,
+            { flag: 'a' },
+          );
           EOF
         env:
           BUILD_SHA: ${{ needs.build-normal.outputs.binary_sha256 }}
@@ -667,6 +685,8 @@ jobs:
           HOST_JOB_RESULT: ${{ needs.verify-dsh-host.result }}
           VERIFY_JOB_RESULT: ${{ needs.verify-full-suite.result }}
           GIT_DIRTY: ${{ steps.git_state.outputs.dirty }}
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
 
       - name: Verify repository working tree remained clean
         if: always()
@@ -687,7 +707,7 @@ jobs:
           retention-days: 14
 
       - name: Publish adoption-grade node-mbt-binary (ONLY when all checks PASS and binary SHA-256 matches)
-        if: steps.gate.outputs.adoption_allowed == 'true'
+        if: steps.gate.outputs.adoption_allowed == 'true' && steps.gate.outputs.classification == 'adoption-candidate'
         uses: actions/upload-artifact@v4
         with:
           name: node-mbt-binary
@@ -696,7 +716,7 @@ jobs:
 
       - name: Enforce final adoption gate
         run: |
-          if [ "${{ steps.gate.outputs.adoption_allowed }}" != "true" ]; then
-            echo "Adoption gate FAILED (classification=diagnostic-only); node-mbt-binary was NOT published." >&2
+          if [ "${{ steps.gate.outputs.adoption_allowed }}" != "true" ] || [ "${{ steps.gate.outputs.classification }}" != "adoption-candidate" ]; then
+            echo "Adoption gate FAILED (classification=${{ steps.gate.outputs.classification }}); node-mbt-binary was NOT published." >&2
             exit 1
           fi
