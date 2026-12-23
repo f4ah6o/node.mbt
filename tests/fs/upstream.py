@@ -31,7 +31,9 @@ def comparable(record, key, unordered=False):
 
 
 def skipped(output):
-    return bool(re.search(r'^.*#\s*skip\b|^ℹ skipped [1-9]|^skip(?:ped)?\b', output, re.MULTILINE | re.I))
+    return bool(re.search(
+        r'^.*#\s*skip(?:ped)?\b|^1\.\.0 # Skip|^ℹ skipped [1-9]|^skip(?:ped)?\b',
+        output, re.MULTILINE | re.I))
 
 
 def main(here=HERE, timeout=15):
