@@ -1024,8 +1024,12 @@ export function evaluateNodeMbtEvidence(input) {
   if (hostSummary !== null || nodeMbtRc !== undefined) {
     const r1 = hostSummary?.run1;
     const r2 = hostSummary?.run2;
-    const r1Clean = r1?.code === 0 && r1?.signal === null && !r1?.diagnostics?.stderrHasAssertionFailure;
-    const r2Clean = r2?.code === 0 && r2?.signal === null && !r2?.diagnostics?.stderrHasAssertionFailure;
+    const r1Clean = r1?.code === 0 && r1?.signal === null &&
+      r1?.diagnostics?.stderrHasAssertionFailure === false &&
+      r1?.diagnostics?.stderrHasUnhandledError === false;
+    const r2Clean = r2?.code === 0 && r2?.signal === null &&
+      r2?.diagnostics?.stderrHasAssertionFailure === false &&
+      r2?.diagnostics?.stderrHasUnhandledError === false;
     if (oracleRc === 0 && nodeMbtRc === 0 && r1Clean && r2Clean && hostValidation.ok && binaryIdentityOk) {
       cleanExitStatus = 'PASS';
       cleanExitDetail = 'both run1 and run2 exited cleanly after shutdown-complete (code=0, signal=null, no assertions)';

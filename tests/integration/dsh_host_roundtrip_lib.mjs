@@ -153,6 +153,35 @@ const NM_LEAK_OBJ_RE = /^(?:nm-leak:|\[nm-leak\])\s+obj\s+class=(\d+)\s+\(([^)]+
 const NM_LEAK_SUMMARY_RE = /^(?:nm-leak:|\[nm-leak\])\s+summary\s+total=(\d+)\s+truncated=(\d+)/;
 const NM_RELINK_RE = /^nm-relink:\s+mod_id=(\d+)\s+idx=(-?\d+)\s+old_id=(\d+)\s+old_origin=(\d+)\s+new_id=(\d+)\s+new_origin=(\d+)$/;
 const UV_LOOP_CLOSE_RE = /^node-mbt:\s+uv_loop_close\s+returned\s+(-?\d+)(?:\s+\(([^)]+)\))?/;
+const MAX_DIAGNOSTIC_SAMPLES = 20;
+
+// Only confirmed unhandled-failure markers are fatal here. A bare `ERR_*`
+// token or an application-logged `Error:` with a stack is ambiguous and can
+// be legitimate output, so it is not treated as proof of an unhandled error.
+const CONFIRMED_UNHANDLED_LINE_RE =
+  /^(?:Uncaught(?:\s+\(in promise\))?\b|Unhandled(?:PromiseRejection(?:Warning)?|Rejection|Error)\b|Unhandled\s+rejection\b)/i;
+const CONFIRMED_UNHANDLED_INTERNAL_RE =
+  /^(?:node:internal\/process\/promises:\d+|triggerUncaughtException\b)/;
+const CONFIRMED_UNHANDLED_ERROR_EVENT_RE = /^throw er;\s*\/\/\s*Unhandled ['"]error['"] event$/;
+const STRUCTURED_DIAGNOSTIC_RE = /^(?:nm-leak:|\[nm-leak\]|nm-relink:|node-mbt:\s+uv_loop_close\b)/;
+
+export function classifyUnhandledRuntimeFailure(stderrText) {
+  const text = typeof stderrText === 'string' ? stderrText : '';
+  return text.split(/\r?\n/).some(rawLine => {
+    const trimmed = rawLine.trim();
+    if (!trimmed) return false;
+    // node.mbt's emitWarning prefixes warnings with `(node:<pid>) `, and
+    // Node may add a `[CODE] ` tag. Match the semantic marker after those
+    // runtime prefixes so actual warning output is classified too.
+    const line = trimmed
+      .replace(/^\(node:\d+\)\s+/, '')
+      .replace(/^\[(?:ERR_[A-Z0-9_]+|DEP\d+)\]\s+/, '');
+    if (!line) return false;
+    return CONFIRMED_UNHANDLED_LINE_RE.test(line) ||
+      CONFIRMED_UNHANDLED_INTERNAL_RE.test(line) ||
+      CONFIRMED_UNHANDLED_ERROR_EVENT_RE.test(line);
+  });
+}
 
 /**
  * Summarize child stdout/stderr into safe structured diagnostic fields only.
@@ -167,18 +196,26 @@ export function summarizeChildOutput(stdoutText, stderrText) {
   const allLines = `${out}\n${err}`.split(/\r?\n/);
 
   const quickjsLeaks = [];
-  let quickjsLeakTotal = null;
+  let quickjsLeakTotal = 0;
+  let quickjsLeakSummaryCount = 0;
   let quickjsLeakTruncated = false;
   const quickjsRelinks = [];
   let quickjsRelinkCount = 0;
   let quickjsRelinkTruncated = false;
-  let uvLoopClose = null;
+  let uvLoopCloseObserved = false;
+  let uvLoopCloseEventCount = 0;
+  let uvLoopCloseSuccessCount = 0;
+  let uvLoopCloseFailureCount = 0;
+  let uvLoopCloseFailureTruncated = false;
+  const uvLoopCloseFailures = [];
+  let uvLoopCloseLast = null;
   const stderrAssertionLines = [];
   let assertionLinesTruncated = false;
+  let malformedStructuredDiagnosticLines = 0;
 
   for (const rawLine of allLines) {
     const line = rawLine.trim();
-    if (!line || SENSITIVE_LINE_RE.test(line)) continue;
+    if (!line) continue;
 
     const gcMatch = NM_LEAK_GC_RE.exec(line);
     if (gcMatch) {
@@ -215,7 +252,8 @@ export function summarizeChildOutput(stdoutText, stderrText) {
 
     const sumMatch = NM_LEAK_SUMMARY_RE.exec(line);
     if (sumMatch) {
-      quickjsLeakTotal = Number(sumMatch[1]);
+      quickjsLeakSummaryCount += 1;
+      quickjsLeakTotal += Number(sumMatch[1]);
       if (Number(sumMatch[2]) !== 0) quickjsLeakTruncated = true;
       if (stderrAssertionLines.length < 40) stderrAssertionLines.push(line.slice(0, 200));
       else assertionLinesTruncated = true;
@@ -243,11 +281,35 @@ export function summarizeChildOutput(stdoutText, stderrText) {
     const uvMatch = UV_LOOP_CLOSE_RE.exec(line);
     if (uvMatch) {
       const rc = Number(uvMatch[1]);
-      uvLoopClose = {
-        observed: true,
+      uvLoopCloseObserved = true;
+      uvLoopCloseEventCount += 1;
+      const event = {
         rc,
         error: rc === 0 ? null : (uvMatch[2] || 'unknown').slice(0, 80),
       };
+      uvLoopCloseLast = event;
+      if (rc === 0) {
+        uvLoopCloseSuccessCount += 1;
+      } else {
+        uvLoopCloseFailureCount += 1;
+        if (uvLoopCloseFailures.length < MAX_DIAGNOSTIC_SAMPLES) uvLoopCloseFailures.push(event);
+        else uvLoopCloseFailureTruncated = true;
+      }
+      if (stderrAssertionLines.length < 40) stderrAssertionLines.push(line.slice(0, 200));
+      else assertionLinesTruncated = true;
+      continue;
+    }
+
+    if (SENSITIVE_LINE_RE.test(line)) {
+      // Valid structured diagnostics above use fixed fields and are safe to
+      // aggregate. A malformed structured line is still counted, but its raw
+      // text is never retained when it looks like it may contain a secret.
+      if (STRUCTURED_DIAGNOSTIC_RE.test(line)) malformedStructuredDiagnosticLines += 1;
+      continue;
+    }
+
+    if (STRUCTURED_DIAGNOSTIC_RE.test(line)) {
+      malformedStructuredDiagnosticLines += 1;
       if (stderrAssertionLines.length < 40) stderrAssertionLines.push(line.slice(0, 200));
       else assertionLinesTruncated = true;
       continue;
@@ -269,12 +331,12 @@ export function summarizeChildOutput(stdoutText, stderrText) {
     stderrBytes: Buffer.byteLength(err, 'utf8'),
     stderrLines: countLines(err),
     stderrHasAssertionFailure: /Assertion\s+`.*'\s+failed|SIGABRT|Aborted/i.test(err),
-    stderrHasUnhandledError: /Uncaught|Unhandled|ERR_/i.test(err),
-    ...(quickjsLeaks.length > 0 || quickjsLeakTotal !== null
+    stderrHasUnhandledError: classifyUnhandledRuntimeFailure(err),
+    ...(quickjsLeaks.length > 0 || quickjsLeakSummaryCount > 0
       ? {
           quickjsLeaks: {
             observed: true,
-            count: quickjsLeakTotal ?? quickjsLeaks.length,
+            count: Math.max(quickjsLeakTotal, quickjsLeaks.length),
             truncated: quickjsLeakTruncated,
             entries: quickjsLeaks,
           },
@@ -290,7 +352,26 @@ export function summarizeChildOutput(stdoutText, stderrText) {
           },
         }
       : {}),
-    ...(uvLoopClose !== null ? { uvLoopClose } : {}),
+    ...(uvLoopCloseObserved
+      ? {
+          uvLoopClose: {
+            observed: true,
+            // Preserve the first failure for rc/error compatibility even when a
+            // later teardown event reports success. Full counts/samples remain
+            // available for diagnostics and bounded-memory verification.
+            rc: uvLoopCloseFailureCount > 0 ? uvLoopCloseFailures[0].rc : 0,
+            error: uvLoopCloseFailureCount > 0 ? uvLoopCloseFailures[0].error : null,
+            eventCount: uvLoopCloseEventCount,
+            successCount: uvLoopCloseSuccessCount,
+            failureCount: uvLoopCloseFailureCount,
+            failures: uvLoopCloseFailures,
+            truncated: uvLoopCloseFailureTruncated,
+            lastRc: uvLoopCloseLast?.rc ?? 0,
+            lastError: uvLoopCloseLast?.error ?? null,
+          },
+        }
+      : {}),
+    ...(malformedStructuredDiagnosticLines > 0 ? { malformedStructuredDiagnosticLines } : {}),
     ...(stderrAssertionLines.length > 0 ? { stderrAssertionLines } : {}),
     ...(assertionLinesTruncated ? { stderrAssertionLinesTruncated: true } : {}),
   };
@@ -419,6 +500,146 @@ function validateCountObject(obj, label, errors) {
   return valid;
 }
 
+function validateDiagnostics(diagnostics, key, errors) {
+  if (!isPlainObject(diagnostics)) {
+    errors.push(`${key}: missing or invalid diagnostics object`);
+    return;
+  }
+  for (const field of ['stdoutBytes', 'stdoutLines', 'stderrBytes', 'stderrLines']) {
+    if (!isNonNegativeSafeInt(diagnostics[field])) {
+      errors.push(`${key}: diagnostics.${field} must be a non-negative safe integer, got ${JSON.stringify(diagnostics[field])}`);
+    }
+  }
+  for (const field of ['stderrHasAssertionFailure', 'stderrHasUnhandledError']) {
+    if (typeof diagnostics[field] !== 'boolean') {
+      errors.push(`${key}: diagnostics.${field} must be a boolean, got ${JSON.stringify(diagnostics[field])}`);
+    }
+  }
+  if (diagnostics.stderrHasAssertionFailure === true) {
+    errors.push(`${key}: assertion failure recorded in diagnostics`);
+  }
+  if (diagnostics.stderrHasUnhandledError === true) {
+    errors.push(`${key}: unhandled runtime failure recorded in diagnostics`);
+  }
+  if ('stderrAssertionLines' in diagnostics) {
+    if (!Array.isArray(diagnostics.stderrAssertionLines)) {
+      errors.push(`${key}: diagnostics.stderrAssertionLines must be an array`);
+    } else if (!diagnostics.stderrAssertionLines.every(line => typeof line === 'string')) {
+      errors.push(`${key}: diagnostics.stderrAssertionLines entries must be strings`);
+    }
+  }
+  if ('stderrAssertionLinesTruncated' in diagnostics &&
+      typeof diagnostics.stderrAssertionLinesTruncated !== 'boolean') {
+    errors.push(`${key}: diagnostics.stderrAssertionLinesTruncated must be a boolean`);
+  }
+  if ('malformedStructuredDiagnosticLines' in diagnostics) {
+    if (!isNonNegativeSafeInt(diagnostics.malformedStructuredDiagnosticLines)) {
+      errors.push(`${key}: diagnostics.malformedStructuredDiagnosticLines must be a non-negative safe integer`);
+    } else if (diagnostics.malformedStructuredDiagnosticLines > 0) {
+      errors.push(`${key}: malformed structured diagnostic lines recorded (${diagnostics.malformedStructuredDiagnosticLines})`);
+    }
+  }
+  if ('quickjsLeaks' in diagnostics) {
+    const leaks = diagnostics.quickjsLeaks;
+    const validEntries = isPlainObject(leaks) && Array.isArray(leaks.entries) && leaks.entries.every(entry => {
+      if (!isPlainObject(entry) || !Number.isSafeInteger(entry.refCount)) return false;
+      if (entry.kind === 'gc_type') return Number.isSafeInteger(entry.gcType);
+      if (entry.kind === 'object') {
+        return Number.isSafeInteger(entry.classId) && typeof entry.className === 'string';
+      }
+      return false;
+    });
+    if (!isPlainObject(leaks) || leaks.observed !== true ||
+        !isNonNegativeSafeInt(leaks.count) || typeof leaks.truncated !== 'boolean' ||
+        !Array.isArray(leaks.entries) || !validEntries) {
+      errors.push(`${key}: diagnostics.quickjsLeaks has invalid shape`);
+    } else {
+      if (leaks.count < leaks.entries.length) {
+        errors.push(`${key}: diagnostics.quickjsLeaks count is smaller than its retained entries`);
+      }
+      if (leaks.count === 0 && (leaks.entries.length > 0 || leaks.truncated === true)) {
+        errors.push(`${key}: diagnostics.quickjsLeaks cannot prove zero leaks with retained/truncated data`);
+      }
+      if (leaks.count > 0) {
+        errors.push(`${key}: QuickJS leaks recorded in diagnostics (count=${leaks.count})`);
+      }
+    }
+  }
+  if ('quickjsRelinks' in diagnostics) {
+    const relinks = diagnostics.quickjsRelinks;
+    const validEntries = isPlainObject(relinks) && Array.isArray(relinks.entries) && relinks.entries.every(entry =>
+      isPlainObject(entry) &&
+      ['modId', 'idx', 'oldId', 'oldOrigin', 'newId', 'newOrigin'].every(field => Number.isSafeInteger(entry[field])));
+    if (!isPlainObject(relinks) || relinks.observed !== true ||
+        !isNonNegativeSafeInt(relinks.count) || typeof relinks.truncated !== 'boolean' ||
+        !Array.isArray(relinks.entries) || !validEntries) {
+      errors.push(`${key}: diagnostics.quickjsRelinks has invalid shape`);
+    } else {
+      if (relinks.count < relinks.entries.length) {
+        errors.push(`${key}: diagnostics.quickjsRelinks count is smaller than its retained entries`);
+      }
+      if (relinks.count === 0 && (relinks.entries.length > 0 || relinks.truncated === true)) {
+        errors.push(`${key}: diagnostics.quickjsRelinks cannot be truncated/retained with count 0`);
+      }
+    }
+  }
+  if ('uvLoopClose' in diagnostics) {
+    const uv = diagnostics.uvLoopClose;
+    const validShape = isPlainObject(uv) && uv.observed === true &&
+      Number.isSafeInteger(uv.rc) &&
+      (uv.error === null || typeof uv.error === 'string') &&
+      isNonNegativeSafeInt(uv.eventCount) && isNonNegativeSafeInt(uv.successCount) &&
+      isNonNegativeSafeInt(uv.failureCount) && Array.isArray(uv.failures) &&
+      typeof uv.truncated === 'boolean' && Number.isSafeInteger(uv.lastRc) &&
+      (uv.lastError === null || typeof uv.lastError === 'string');
+    if (!validShape) {
+      errors.push(`${key}: diagnostics.uvLoopClose has invalid shape`);
+    } else {
+      if (uv.eventCount === 0) {
+        errors.push(`${key}: diagnostics.uvLoopClose observed with zero events`);
+      }
+      if (uv.eventCount !== uv.successCount + uv.failureCount) {
+        errors.push(`${key}: diagnostics.uvLoopClose event counts are inconsistent`);
+      }
+      const samplesValid = uv.failures.every(entry =>
+        isPlainObject(entry) && Number.isSafeInteger(entry.rc) &&
+        (entry.error === null || typeof entry.error === 'string'));
+      if (!samplesValid) {
+        errors.push(`${key}: diagnostics.uvLoopClose.failures has invalid entries`);
+      }
+      const expectedSamples = Math.min(uv.failureCount, MAX_DIAGNOSTIC_SAMPLES);
+      if (uv.failures.length !== expectedSamples) {
+        errors.push(`${key}: diagnostics.uvLoopClose retained ${uv.failures.length} failure samples, expected ${expectedSamples}`);
+      }
+      if (uv.truncated !== (uv.failureCount > MAX_DIAGNOSTIC_SAMPLES)) {
+        errors.push(`${key}: diagnostics.uvLoopClose truncated flag is inconsistent with failureCount`);
+      }
+      if (uv.failureCount === 0) {
+        if (uv.rc !== 0 || uv.error !== null || uv.failures.length !== 0 ||
+            uv.lastRc !== 0 || uv.lastError !== null) {
+          errors.push(`${key}: diagnostics.uvLoopClose reports success with failure state`);
+        }
+      } else {
+        if (uv.rc === 0 || typeof uv.error !== 'string' || uv.failures.length === 0) {
+          errors.push(`${key}: diagnostics.uvLoopClose reports failures without a first failure`);
+        }
+        if (uv.failures.some(entry => entry.rc === 0 || typeof entry.error !== 'string')) {
+          errors.push(`${key}: diagnostics.uvLoopClose failure samples must be non-zero with error strings`);
+        }
+        if (uv.failures.length > 0 && (uv.rc !== uv.failures[0].rc || uv.error !== uv.failures[0].error)) {
+          errors.push(`${key}: diagnostics.uvLoopClose first failure is inconsistent with samples`);
+        }
+      }
+      if ((uv.lastRc === 0 && uv.lastError !== null) || (uv.lastRc !== 0 && typeof uv.lastError !== 'string')) {
+        errors.push(`${key}: diagnostics.uvLoopClose last event is inconsistent`);
+      }
+      if (uv.rc !== 0 || uv.failureCount > 0 || uv.failures.some(entry => entry.rc !== 0)) {
+        errors.push(`${key}: uv_loop_close returned non-zero (${uv.rc})`);
+      }
+    }
+  }
+}
+
 /**
  * Full Section 3 / R3 acceptance validation for a DSH Desktop Host round-trip summary.
  * Rejects Run 50625845119-style false passes, missing/unverified Zstd persistence,
@@ -444,21 +665,7 @@ export function validateRoundtripSummary(summary, secrets = []) {
     if ('workError' in run && run.workError !== null) {
       errors.push(`${key}: workError must be null, got ${redactSecrets(run.workError, secrets)}`);
     }
-    if (isPlainObject(run.diagnostics)) {
-      if (run.diagnostics.stderrHasAssertionFailure === true) {
-        errors.push(`${key}: assertion failure recorded in diagnostics`);
-      }
-      if (isPlainObject(run.diagnostics.quickjsLeaks) && run.diagnostics.quickjsLeaks.count > 0) {
-        errors.push(`${key}: QuickJS leaks recorded in diagnostics (count=${run.diagnostics.quickjsLeaks.count})`);
-      }
-      if (
-        isPlainObject(run.diagnostics.uvLoopClose) &&
-        run.diagnostics.uvLoopClose.observed === true &&
-        run.diagnostics.uvLoopClose.rc !== 0
-      ) {
-        errors.push(`${key}: uv_loop_close returned non-zero (${run.diagnostics.uvLoopClose.rc})`);
-      }
-    }
+    validateDiagnostics(run.diagnostics, key, errors);
     const lc = validateHostLifecycle(run.events, run.code, run.signal);
     for (const err of lc.errors) errors.push(`${key}: ${err}`);
     for (const err of validateAuthProbes(run.auth, key)) errors.push(err);
