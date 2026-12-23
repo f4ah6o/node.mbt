@@ -162,13 +162,24 @@ const CONFIRMED_UNHANDLED_LINE_RE =
   /^(?:Uncaught(?:\s+\(in promise\))?\b|Unhandled(?:PromiseRejection(?:Warning)?|Rejection|Error)\b|Unhandled\s+rejection\b|Unhandled ['"]error['"] event\b)/i;
 const CONFIRMED_UNHANDLED_INTERNAL_RE =
   /^(?:node:internal\/process\/promises:\d+|triggerUncaughtException\b)/;
+const CONFIRMED_UNHANDLED_ERROR_EVENT_RE = /\bUnhandled ['"]error['"] event\b/;
+const STRUCTURED_DIAGNOSTIC_RE = /^(?:nm-leak:|\[nm-leak\]|nm-relink:|node-mbt:\s+uv_loop_close\b)/;
 
 export function classifyUnhandledRuntimeFailure(stderrText) {
   const text = typeof stderrText === 'string' ? stderrText : '';
   return text.split(/\r?\n/).some(rawLine => {
-    const line = rawLine.trim();
+    const trimmed = rawLine.trim();
+    if (!trimmed) return false;
+    // node.mbt's emitWarning prefixes warnings with `(node:<pid>) `, and
+    // Node may add a `[CODE] ` tag. Match the semantic marker after those
+    // runtime prefixes so actual warning output is classified too.
+    const line = trimmed
+      .replace(/^\(node:\d+\)\s+/, '')
+      .replace(/^\[[A-Z0-9_]+\]\s+/, '');
     if (!line) return false;
-    return CONFIRMED_UNHANDLED_LINE_RE.test(line) || CONFIRMED_UNHANDLED_INTERNAL_RE.test(line);
+    return CONFIRMED_UNHANDLED_LINE_RE.test(line) ||
+      CONFIRMED_UNHANDLED_INTERNAL_RE.test(line) ||
+      CONFIRMED_UNHANDLED_ERROR_EVENT_RE.test(line);
   });
 }
 
@@ -200,6 +211,7 @@ export function summarizeChildOutput(stdoutText, stderrText) {
   let uvLoopCloseLast = null;
   const stderrAssertionLines = [];
   let assertionLinesTruncated = false;
+  let malformedStructuredDiagnosticLines = 0;
 
   for (const rawLine of allLines) {
     const line = rawLine.trim();
@@ -288,6 +300,13 @@ export function summarizeChildOutput(stdoutText, stderrText) {
       continue;
     }
 
+    if (STRUCTURED_DIAGNOSTIC_RE.test(line)) {
+      malformedStructuredDiagnosticLines += 1;
+      if (stderrAssertionLines.length < 40) stderrAssertionLines.push(line.slice(0, 200));
+      else assertionLinesTruncated = true;
+      continue;
+    }
+
     if (
       /Assertion\s+`.*'\s+failed|JS_FreeRuntime|^(?:nm-leak:|\[nm-leak\])|Object leaks:|Atom leaks:|String leaks:/i.test(
         line,
@@ -344,6 +363,7 @@ export function summarizeChildOutput(stdoutText, stderrText) {
           },
         }
       : {}),
+    ...(malformedStructuredDiagnosticLines > 0 ? { malformedStructuredDiagnosticLines } : {}),
     ...(stderrAssertionLines.length > 0 ? { stderrAssertionLines } : {}),
     ...(assertionLinesTruncated ? { stderrAssertionLinesTruncated: true } : {}),
   };
@@ -504,20 +524,55 @@ function validateDiagnostics(diagnostics, key, errors) {
       typeof diagnostics.stderrAssertionLinesTruncated !== 'boolean') {
     errors.push(`${key}: diagnostics.stderrAssertionLinesTruncated must be a boolean`);
   }
+  if ('malformedStructuredDiagnosticLines' in diagnostics) {
+    if (!isNonNegativeSafeInt(diagnostics.malformedStructuredDiagnosticLines)) {
+      errors.push(`${key}: diagnostics.malformedStructuredDiagnosticLines must be a non-negative safe integer`);
+    } else if (diagnostics.malformedStructuredDiagnosticLines > 0) {
+      errors.push(`${key}: malformed structured diagnostic lines recorded (${diagnostics.malformedStructuredDiagnosticLines})`);
+    }
+  }
   if ('quickjsLeaks' in diagnostics) {
     const leaks = diagnostics.quickjsLeaks;
+    const validEntries = isPlainObject(leaks) && Array.isArray(leaks.entries) && leaks.entries.every(entry => {
+      if (!isPlainObject(entry) || !Number.isSafeInteger(entry.refCount)) return false;
+      if (entry.kind === 'gc_type') return Number.isSafeInteger(entry.gcType);
+      if (entry.kind === 'object') {
+        return Number.isSafeInteger(entry.classId) && typeof entry.className === 'string';
+      }
+      return false;
+    });
     if (!isPlainObject(leaks) || leaks.observed !== true ||
-        !isNonNegativeSafeInt(leaks.count) || typeof leaks.truncated !== 'boolean' || !Array.isArray(leaks.entries)) {
+        !isNonNegativeSafeInt(leaks.count) || typeof leaks.truncated !== 'boolean' ||
+        !Array.isArray(leaks.entries) || !validEntries) {
       errors.push(`${key}: diagnostics.quickjsLeaks has invalid shape`);
-    } else if (leaks.count > 0) {
-      errors.push(`${key}: QuickJS leaks recorded in diagnostics (count=${leaks.count})`);
+    } else {
+      if (leaks.count < leaks.entries.length) {
+        errors.push(`${key}: diagnostics.quickjsLeaks count is smaller than its retained entries`);
+      }
+      if (leaks.count === 0 && (leaks.entries.length > 0 || leaks.truncated === true)) {
+        errors.push(`${key}: diagnostics.quickjsLeaks cannot prove zero leaks with retained/truncated data`);
+      }
+      if (leaks.count > 0) {
+        errors.push(`${key}: QuickJS leaks recorded in diagnostics (count=${leaks.count})`);
+      }
     }
   }
   if ('quickjsRelinks' in diagnostics) {
     const relinks = diagnostics.quickjsRelinks;
+    const validEntries = isPlainObject(relinks) && Array.isArray(relinks.entries) && relinks.entries.every(entry =>
+      isPlainObject(entry) &&
+      ['modId', 'idx', 'oldId', 'oldOrigin', 'newId', 'newOrigin'].every(field => Number.isSafeInteger(entry[field])));
     if (!isPlainObject(relinks) || relinks.observed !== true ||
-        !isNonNegativeSafeInt(relinks.count) || typeof relinks.truncated !== 'boolean' || !Array.isArray(relinks.entries)) {
+        !isNonNegativeSafeInt(relinks.count) || typeof relinks.truncated !== 'boolean' ||
+        !Array.isArray(relinks.entries) || !validEntries) {
       errors.push(`${key}: diagnostics.quickjsRelinks has invalid shape`);
+    } else {
+      if (relinks.count < relinks.entries.length) {
+        errors.push(`${key}: diagnostics.quickjsRelinks count is smaller than its retained entries`);
+      }
+      if (relinks.count === 0 && (relinks.entries.length > 0 || relinks.truncated === true)) {
+        errors.push(`${key}: diagnostics.quickjsRelinks cannot be truncated/retained with count 0`);
+      }
     }
   }
   if ('uvLoopClose' in diagnostics) {
@@ -532,17 +587,43 @@ function validateDiagnostics(diagnostics, key, errors) {
     if (!validShape) {
       errors.push(`${key}: diagnostics.uvLoopClose has invalid shape`);
     } else {
+      if (uv.eventCount === 0) {
+        errors.push(`${key}: diagnostics.uvLoopClose observed with zero events`);
+      }
       if (uv.eventCount !== uv.successCount + uv.failureCount) {
         errors.push(`${key}: diagnostics.uvLoopClose event counts are inconsistent`);
-      }
-      if (uv.failures.length > uv.failureCount) {
-        errors.push(`${key}: diagnostics.uvLoopClose has more samples than failures`);
       }
       const samplesValid = uv.failures.every(entry =>
         isPlainObject(entry) && Number.isSafeInteger(entry.rc) &&
         (entry.error === null || typeof entry.error === 'string'));
       if (!samplesValid) {
         errors.push(`${key}: diagnostics.uvLoopClose.failures has invalid entries`);
+      }
+      const expectedSamples = Math.min(uv.failureCount, MAX_DIAGNOSTIC_SAMPLES);
+      if (uv.failures.length !== expectedSamples) {
+        errors.push(`${key}: diagnostics.uvLoopClose retained ${uv.failures.length} failure samples, expected ${expectedSamples}`);
+      }
+      if (uv.truncated !== (uv.failureCount > MAX_DIAGNOSTIC_SAMPLES)) {
+        errors.push(`${key}: diagnostics.uvLoopClose truncated flag is inconsistent with failureCount`);
+      }
+      if (uv.failureCount === 0) {
+        if (uv.rc !== 0 || uv.error !== null || uv.failures.length !== 0 ||
+            uv.lastRc !== 0 || uv.lastError !== null) {
+          errors.push(`${key}: diagnostics.uvLoopClose reports success with failure state`);
+        }
+      } else {
+        if (uv.rc === 0 || typeof uv.error !== 'string' || uv.failures.length === 0) {
+          errors.push(`${key}: diagnostics.uvLoopClose reports failures without a first failure`);
+        }
+        if (uv.failures.some(entry => entry.rc === 0 || typeof entry.error !== 'string')) {
+          errors.push(`${key}: diagnostics.uvLoopClose failure samples must be non-zero with error strings`);
+        }
+        if (uv.failures.length > 0 && (uv.rc !== uv.failures[0].rc || uv.error !== uv.failures[0].error)) {
+          errors.push(`${key}: diagnostics.uvLoopClose first failure is inconsistent with samples`);
+        }
+      }
+      if ((uv.lastRc === 0 && uv.lastError !== null) || (uv.lastRc !== 0 && typeof uv.lastError !== 'string')) {
+        errors.push(`${key}: diagnostics.uvLoopClose last event is inconsistent`);
       }
       if (uv.rc !== 0 || uv.failureCount > 0 || uv.failures.some(entry => entry.rc !== 0)) {
         errors.push(`${key}: uv_loop_close returned non-zero (${uv.rc})`);
