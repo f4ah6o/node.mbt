@@ -1024,18 +1024,20 @@ export function evaluateNodeMbtEvidence(input) {
   if (hostSummary !== null || nodeMbtRc !== undefined) {
     const r1 = hostSummary?.run1;
     const r2 = hostSummary?.run2;
-    const r1Clean = r1?.code === 0 && r1?.signal === null &&
-      r1?.diagnostics?.stderrHasAssertionFailure === false &&
-      r1?.diagnostics?.stderrHasUnhandledError === false;
-    const r2Clean = r2?.code === 0 && r2?.signal === null &&
-      r2?.diagnostics?.stderrHasAssertionFailure === false &&
-      r2?.diagnostics?.stderrHasUnhandledError === false;
-    if (oracleRc === 0 && nodeMbtRc === 0 && r1Clean && r2Clean && hostValidation.ok && binaryIdentityOk) {
+    const r3 = hostSummary?.run3;
+    const isRunClean = r =>
+      r?.code === 0 && r?.signal === null &&
+      r?.diagnostics?.stderrHasAssertionFailure === false &&
+      r?.diagnostics?.stderrHasUnhandledError === false;
+    const r1Clean = isRunClean(r1);
+    const r2Clean = isRunClean(r2);
+    const r3Clean = isRunClean(r3);
+    if (oracleRc === 0 && nodeMbtRc === 0 && r1Clean && r2Clean && r3Clean && hostValidation.ok && binaryIdentityOk) {
       cleanExitStatus = 'PASS';
-      cleanExitDetail = 'both run1 and run2 exited cleanly after shutdown-complete (code=0, signal=null, no assertions)';
+      cleanExitDetail = 'all three runs (run1, run2, run3) exited cleanly after shutdown-complete (code=0, signal=null, no assertions)';
     } else {
       cleanExitStatus = 'FAIL';
-      cleanExitDetail = `cleanExit failed (run1 code=${r1?.code}/signal=${r1?.signal}, run2 code=${r2?.code}/signal=${r2?.signal}, binaryIdentityOk=${binaryIdentityOk})`;
+      cleanExitDetail = `cleanExit failed (run1 code=${r1?.code}/signal=${r1?.signal}, run2 code=${r2?.code}/signal=${r2?.signal}, run3 code=${r3?.code}/signal=${r3?.signal}, binaryIdentityOk=${binaryIdentityOk})`;
     }
   }
 

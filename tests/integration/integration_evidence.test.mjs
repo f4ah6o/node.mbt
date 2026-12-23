@@ -169,7 +169,7 @@ function makeStrictPassVerifyReport(sha = NORMAL_SHA256, bytes = NORMAL_BYTES, {
 function makeValidHostSummary(sha = NORMAL_SHA256) {
   const mkRun = n => ({
     events: [
-      { type: 'starting', runId: `${n === 1 ? '11111111' : '22222222'}-1111-4111-8111-111111111111` },
+      { type: 'starting', runId: `${String(n).repeat(8)}-1111-4111-8111-111111111111` },
       { type: 'ready', url: `http://127.0.0.1:${40100 + n}/` },
       { type: 'platform-session', session: null },
       { type: 'shutdown-complete' },
@@ -1221,3 +1221,27 @@ for (const stderr of [
     assert.equal(evaluateNodeMbtEvidence(input).adoptionAllowed, false, stderr);
   });
 }
+
+test('R4: evaluateNodeMbtEvidence rejects missing run3 starting.runId and ready.url and reports all 3 runs in cleanExit', () => {
+  for (const [type, field] of [['starting', 'runId'], ['ready', 'url']]) {
+    const i = makeBaseInput();
+    const e = i.hostSummary.run3.events.find(ev => ev.type === type);
+    delete e[field];
+    const res = evaluateNodeMbtEvidence(i);
+    assert.equal(res.adoptionAllowed, false, `run3 missing ${type}.${field} must block adoption`);
+  }
+
+  const okRes = evaluateNodeMbtEvidence(makeBaseInput());
+  assert.equal(okRes.adoptionAllowed, true);
+  const okClean = okRes.document.checks.find(c => c.id === 'node.host.cleanExit');
+  assert.equal(okClean.status, 'PASS');
+  assert.match(okClean.detail, /run1.*run2.*run3/);
+
+  const badRun3 = makeBaseInput();
+  badRun3.hostSummary.run3.code = 1;
+  const badRes = evaluateNodeMbtEvidence(badRun3);
+  assert.equal(badRes.adoptionAllowed, false);
+  const badClean = badRes.document.checks.find(c => c.id === 'node.host.cleanExit');
+  assert.equal(badClean.status, 'FAIL');
+  assert.match(badClean.detail, /run3 code=1\/signal=null/);
+});

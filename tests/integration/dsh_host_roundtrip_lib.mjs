@@ -403,15 +403,21 @@ export function validateHostLifecycle(events, code, signal) {
   }
   if (!Array.isArray(events) || events.length === 0) {
     errors.push('no IPC events recorded');
-    return { ok: false, errors, lifecycleTypes: [], notificationTypes: [] };
+    return { ok: false, errors, lifecycleTypes: [], notificationTypes: [], runId: null };
   }
 
   const lifecycleTypes = [];
   const notificationTypes = [];
+  let runId = null;
   for (let i = 0; i < events.length; i += 1) {
     const ev = events[i];
     if (!isPlainObject(ev) || ev.ok !== true) {
-      errors.push(`invalid IPC event at index ${i}: ${ev?.reason || JSON.stringify(ev)}`);
+      const detail = isPlainObject(ev) && ev.reason ? ev.reason : JSON.stringify(ev);
+      errors.push(`invalid IPC event at index ${i}: ${detail}`);
+      continue;
+    }
+    if (typeof ev.type !== 'string' || ev.type.length === 0) {
+      errors.push(`invalid IPC event at index ${i}: missing string type`);
       continue;
     }
     if (ev.type === 'fatal') {
@@ -419,11 +425,65 @@ export function validateHostLifecycle(events, code, signal) {
       lifecycleTypes.push('fatal');
       continue;
     }
-    if (ev.lifecycle) {
-      lifecycleTypes.push(ev.type);
-    } else {
-      notificationTypes.push(ev.type);
+    if (ev.type === 'starting') {
+      if (ev.lifecycle !== true) {
+        errors.push(`invalid starting event at index ${i}: lifecycle must be true`);
+        continue;
+      }
+      if (!isUuid(ev.runId)) {
+        errors.push(`invalid starting event at index ${i}: starting.runId must be a UUID`);
+        continue;
+      }
+      if (runId === null) runId = ev.runId;
+      lifecycleTypes.push('starting');
+      continue;
     }
+    if (ev.type === 'ready') {
+      if (ev.lifecycle !== true) {
+        errors.push(`invalid ready event at index ${i}: lifecycle must be true`);
+        continue;
+      }
+      if (!isLoopbackHttpUrl(ev.url)) {
+        errors.push(`invalid ready event at index ${i}: ready.url must be a loopback http://127.0.0.1:<port>/ URL`);
+        continue;
+      }
+      lifecycleTypes.push('ready');
+      continue;
+    }
+    if (ev.type === 'shutdown-complete') {
+      if (ev.lifecycle !== true) {
+        errors.push(`invalid shutdown-complete event at index ${i}: lifecycle must be true`);
+        continue;
+      }
+      lifecycleTypes.push('shutdown-complete');
+      continue;
+    }
+    if (ev.type === 'platform-session') {
+      if (ev.lifecycle !== false) {
+        errors.push(`invalid platform-session event at index ${i}: lifecycle must be false`);
+        continue;
+      }
+      if ('session' in ev) {
+        if (!validatePlatformSessionPayload(ev.session)) {
+          errors.push(`invalid platform-session event at index ${i}: invalid platform-session payload`);
+          continue;
+        }
+      } else if (typeof ev.hasSession !== 'boolean') {
+        errors.push(`invalid platform-session event at index ${i}: missing boolean hasSession`);
+        continue;
+      }
+      notificationTypes.push('platform-session');
+      continue;
+    }
+    if (ev.type === 'update-tasks' || ev.type === 'file-drag-resource' || ev.type === 'quit-inspection') {
+      if (ev.lifecycle !== false) {
+        errors.push(`invalid ${ev.type} event at index ${i}: lifecycle must be false`);
+        continue;
+      }
+      notificationTypes.push(ev.type);
+      continue;
+    }
+    errors.push(`invalid IPC event at index ${i}: unknown DesktopHostEvent type: ${ev.type}`);
   }
 
   const expected = ['starting', 'ready', 'shutdown-complete'];
@@ -435,11 +495,12 @@ export function validateHostLifecycle(events, code, signal) {
       `unexpected lifecycle sequence: got [${lifecycleTypes.join(', ')}], expected [${expected.join(', ')}]`,
     );
   }
-  if (events[0]?.type !== 'starting') {
-    errors.push(`first IPC event must be starting, got ${events[0]?.type}`);
+  if (!isPlainObject(events[0]) || events[0].type !== 'starting') {
+    const got = isPlainObject(events[0]) ? events[0].type : JSON.stringify(events[0]);
+    errors.push(`first IPC event must be starting, got ${got}`);
   }
 
-  return { ok: errors.length === 0, errors, lifecycleTypes, notificationTypes };
+  return { ok: errors.length === 0, errors, lifecycleTypes, notificationTypes, runId };
 }
 
 /**
@@ -954,6 +1015,7 @@ export function validateRoundtripSummary(summary, secrets = []) {
     };
   }
 
+  const seenRunIds = new Map();
   for (const key of ['run1', 'run2', 'run3']) {
     const run = summary[key];
     if (!isPlainObject(run)) {
@@ -969,6 +1031,14 @@ export function validateRoundtripSummary(summary, secrets = []) {
     validateDiagnostics(run.diagnostics, key, errors);
     const lc = validateHostLifecycle(run.events, run.code, run.signal);
     for (const err of lc.errors) errors.push(`${key}: ${err}`);
+    if (lc.runId) {
+      const normalizedRunId = lc.runId.toLowerCase();
+      if (seenRunIds.has(normalizedRunId)) {
+        errors.push(`${key}: duplicate starting.runId ${lc.runId} already seen in ${seenRunIds.get(normalizedRunId)}`);
+      } else {
+        seenRunIds.set(normalizedRunId, key);
+      }
+    }
     for (const err of validateAuthProbes(run.auth, key)) errors.push(err);
   }
 
