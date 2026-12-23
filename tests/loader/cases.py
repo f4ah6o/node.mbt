@@ -228,4 +228,37 @@ for (const id of ['#missing','#']) {
 """,
         "plain/node_modules/#found/index.js": "module.exports='hash'"
     },
+    "package-imports-primitive": {
+        "main.mjs": r"""
+for (const id of ['./number/check.mjs','./bool/check.mjs','./null/check.mjs']) await import(id)
+""",
+        "number/package.json": '{"name":"number","imports":5}',
+        "number/check.mjs": r"""
+import {createRequire} from 'node:module'
+const require=createRequire(import.meta.url)
+for (const id of ['#found','#','#missing']) {
+  try { console.log('number-require',id,require(id)) } catch(e) { console.log('number-require',id,e.code) }
+}
+for (const id of ['#missing','#found']) {
+  try { console.log('number-import',id,(await import(id)).default) } catch(e) { console.log('number-import',id,e.code) }
+}
+""",
+        "bool/package.json": '{"name":"bool","imports":true}',
+        "bool/check.mjs": r"""
+import {createRequire} from 'node:module'
+const require=createRequire(import.meta.url)
+for (const id of ['#found','#']) {
+  try { console.log('bool-require',id,require(id)) } catch(e) { console.log('bool-require',id,e.code) }
+}
+""",
+        "null/package.json": '{"name":"null","imports":null}',
+        "null/check.mjs": r"""
+import {createRequire} from 'node:module'
+const require=createRequire(import.meta.url)
+for (const id of ['#found','#']) {
+  try { console.log('null-require',id,require(id)) } catch(e) { console.log('null-require',id,e.code) }
+}
+""",
+        "node_modules/#found/index.js": "module.exports='hash'"
+    },
 })

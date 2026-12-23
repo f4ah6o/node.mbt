@@ -633,7 +633,7 @@ fn Resolver::resolve(
     let imports = match scope_result {
       Some((root, pkg)) =>
         match pkg.get("imports") {
-          Some(mapping) if mapping != @json.null => Some((root, mapping))
+          Some(mapping) if usable_exports(mapping) => Some((root, mapping))
           _ => None
         }
       None => None
