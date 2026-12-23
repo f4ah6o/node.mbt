@@ -30,3 +30,6 @@ for (const source of [null, undefined, 'abc', 42, { a: 1, b: 2, c: 3, [Symbol('e
 }
 show(assignments);
 show([util.isArray([]), util.isArray({}), util.isArray(null)]);
+const target = function named(a) { return a; };
+const bound = target.bind(null, 1);
+show([Function.prototype.toString.call(bound), bound.toString(), bound.name]);
