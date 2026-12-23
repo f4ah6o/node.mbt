@@ -173,6 +173,23 @@ const hold = await new Promise(()=>{})
 })
 
 CASES.update({
+    "package-ancestor-special-path": {
+        "__entry__": "project#1/main.mjs",
+        "project#1/package.json": '{"name":"host","type":"module"}',
+        "project#1/main.mjs": "import sub from 'ext/sub.js'\nconsole.log(sub)\n",
+        "project#1/node_modules/ext/package.json": '{"name":"ext"}',
+        "project#1/node_modules/ext/sub.js": "export default 'ok-js'",
+    },
+    "package-ancestor-question-path": {
+        "__entry__": "project?2/main.mjs",
+        "project?2/package.json": '{"name":"host","type":"module"}',
+        "project?2/main.mjs": "import sub from 'ext/sub.js'\nconsole.log(sub)\n",
+        "project?2/node_modules/ext/package.json": '{"name":"ext"}',
+        "project?2/node_modules/ext/sub.js": "export default 'ok-js'",
+    },
+})
+
+CASES.update({
     "package-resolution-edges": {
         "main.mjs": r"""
 import {createRequire} from 'node:module'
@@ -260,5 +277,218 @@ for (const id of ['#found','#']) {
 }
 """,
         "node_modules/#found/index.js": "module.exports='hash'"
+    },
+})
+
+CASES.update({
+    "package-target-suffixes": {
+        "__entry__": "main.mjs",
+        "package.json": json.dumps({
+            "name": "host", "type": "module", "exports": {
+                "./plain": "./index.mjs",
+                "./q": "./index.mjs?x",
+                "./qsame": "./index.mjs?x",
+                "./q2": "./index.mjs?y",
+                "./frag": "./index.mjs#frag",
+                "./fragsame": "./index.mjs#frag",
+                "./frag2": "./index.mjs#other",
+                "./both": "./index.mjs?x#y",
+                "./space": "./index.mjs?a b",
+                "./spaceenc": "./index.mjs?a%20b",
+                "./pat/*": "./lib/*.mjs?v=1",
+                "./pct": "./name%23part.mjs?x",
+                "./pct2": "./name%3Fpart.mjs#y",
+                "./pct3": "./a%2525.mjs?z",
+                "./pct4": "./a%20b.mjs",
+                "./qempty": "./index.mjs?",
+                "./fempty": "./index.mjs#",
+                "./qemptyf": "./index.mjs?#frag",
+                "./qxhempty": "./index.mjs?x#",
+                "./hashq": "./index.mjs#?",
+                "./hashfrag": "./index.mjs#frag?",
+                "./hashfrag2": "./index.mjs#frag#",
+                "./qx": "./index.mjs?x?",
+                "./qxhash": "./index.mjs?x##",
+                "./bad": "./bad%2Fname.mjs?x",
+                "./missing": "./absent.mjs?x",
+            },
+        }),
+        "main.mjs": r"""
+const a = await import('host/q')
+const b = await import('host/qsame')
+const c = await import('host/q2')
+const f1 = await import('host/frag')
+const f2 = await import('host/fragsame')
+const f3 = await import('host/frag2')
+console.log('identity', a === b, a === c, f1 === f2, f1 === f3)
+const plain = await import('host/plain')
+console.log('empty-identity',
+  (await import('host/qempty')) === plain,
+  (await import('host/fempty')) === plain,
+  (await import('host/qemptyf')) === f1,
+  (await import('host/qxhempty')) === a)
+for (const id of ['host/plain', 'host/q', 'host/q2', 'host/frag', 'host/frag2',
+  'host/both', 'host/space', 'host/spaceenc', 'host/pat/x', 'host/pct', 'host/pct2',
+  'host/pct3', 'host/pct4', 'host/qempty', 'host/fempty', 'host/qemptyf', 'host/qxhempty',
+  'host/hashq', 'host/hashfrag', 'host/hashfrag2', 'host/qx', 'host/qxhash']) {
+  const m = await import(id)
+  console.log(id, JSON.stringify(m.default))
+}
+for (const id of ['host/bad', 'host/missing']) {
+  try { await import(id); console.log(id, 'loaded') } catch (e) { console.log(id, e.code) }
+}
+console.log('resolve', ['host/q', 'host/frag', 'host/pat/x', 'host/pct', 'host/pct2',
+  'host/qempty', 'host/fempty', 'host/qemptyf', 'host/qxhempty']
+  .concat(['host/hashq', 'host/hashfrag', 'host/hashfrag2', 'host/qx', 'host/qxhash'])
+  .map(id => import.meta.resolve(id).split('/').pop()).join(' '))
+""",
+        **{p: "globalThis.loads=(globalThis.loads||0)+1;export default [loads,import.meta.url.split('/').pop(),import.meta.filename.split('/').pop()]"
+           for p in ["index.mjs", "lib/x.mjs", "name#part.mjs", "name?part.mjs", "a%25.mjs", "a b.mjs"]},
+    },
+    "package-imports-target-suffixes": {
+        "__entry__": "main.mjs",
+        "package.json": json.dumps({
+            "name": "host", "type": "module", "imports": {
+                "#q": "./index.mjs?x",
+                "#qsame": "./index.mjs?x",
+                "#q2": "./index.mjs?y",
+                "#frag": "./index.mjs#frag",
+                "#fragsame": "./index.mjs#frag",
+                "#frag2": "./index.mjs#other",
+                "#both": "./index.mjs?x#y",
+                "#space": "./index.mjs?a b",
+                "#spaceenc": "./index.mjs?a%20b",
+                "#star/*": "./lib/*.mjs?v=1",
+                "#plain/*": "./lib/*.mjs",
+                "#pct": "./name%23part.mjs?x",
+                "#pct2": "./name%3Fpart.mjs#y",
+                "#pct3": "./a%2525.mjs?z",
+                "#pct4": "./a%20b.mjs",
+                "#bad": "./bad%2Fname.mjs?x",
+                "#missing": "./absent.mjs?x",
+                "#with?q": "./index.mjs?keyq",
+                "#with#f": "./index.mjs#keyf",
+            },
+        }),
+        "main.mjs": r"""
+const a = await import('#q')
+const b = await import('#qsame')
+const c = await import('#q2')
+const f1 = await import('#frag')
+const f2 = await import('#fragsame')
+const f3 = await import('#frag2')
+console.log('identity', a === b, a === c, f1 === f2, f1 === f3)
+for (const id of ['#q', '#q2', '#frag', '#frag2', '#both', '#space', '#spaceenc',
+  '#star/x', '#plain/y', '#pct', '#pct2', '#pct3', '#pct4', '#with?q', '#with#f']) {
+  const m = await import(id)
+  console.log(id, JSON.stringify(m.default))
+}
+for (const id of ['#q?ignored', '#q#ignored', '#bad', '#missing']) {
+  try { await import(id); console.log(id, 'loaded') } catch (e) { console.log(id, e.code) }
+}
+""",
+        **{p: "globalThis.loads=(globalThis.loads||0)+1;export default [loads,import.meta.url.split('/').pop(),import.meta.filename.split('/').pop()]"
+           for p in ["index.mjs", "lib/x.mjs", "lib/y.mjs", "name#part.mjs", "name?part.mjs", "a%25.mjs", "a b.mjs"]},
+    },
+    "package-target-query-cjs": {
+        "__entry__": "main.mjs",
+        "package.json": json.dumps({
+            "name": "host", "exports": {
+                "./cjs": "./mod.cjs?x",
+                "./cjsfrag": "./mod.cjs#frag",
+                "./esm": "./mod.mjs?z",
+                "./esmfrag": "./mod.mjs#g",
+            }, "imports": {
+                "#cjs": "./local.cjs?x",
+                "#cjsfrag": "./local.cjs#frag",
+                "#esm": "./mod.mjs?y",
+                "#esmfrag": "./mod.mjs#h",
+            },
+        }),
+        "main.mjs": r"""
+import {createRequire} from 'node:module'
+const require = createRequire(import.meta.url)
+for (const id of ['host/cjs', 'host/cjsfrag', 'host/esm', 'host/esmfrag',
+  '#cjs', '#cjsfrag', '#esm', '#esmfrag']) {
+  try { console.log('require', id, JSON.stringify(require(id))) }
+  catch (e) { console.log('require', id, e.code) }
+}
+for (const id of ['host/cjs', 'host/esm', '#cjs', '#esm']) {
+  console.log('resolve', id, require.resolve(id).split('/').pop())
+}
+for (const id of ['host/cjs', 'host/esm', '#cjs', '#esm']) {
+  try { console.log('import', id, JSON.stringify((await import(id)).default)) }
+  catch (e) { console.log('import', id, e.code) }
+}
+""",
+        "mod.cjs": "globalThis.cjsLoads=(globalThis.cjsLoads||0)+1;module.exports=[cjsLoads,__filename.split('/').pop(),module.id.split('/').pop()]",
+        "local.cjs": "globalThis.localLoads=(globalThis.localLoads||0)+1;module.exports=[localLoads,__filename.split('/').pop(),module.id.split('/').pop()]",
+        "mod.mjs": "globalThis.esmLoads=(globalThis.esmLoads||0)+1;export default [esmLoads,import.meta.url.split('/').pop()]",
+    },
+})
+
+CASES.update({
+    "package-imports-cjs-targets": {
+        "__entry__": "main.mjs",
+        "package.json": json.dumps({
+            "name": "host", "imports": {
+                "#ext": "ext",
+                "#extSub": "ext/sub",
+                "#extSubExt": "ext/sub.js",
+                "#scoped": "@scope/pkg/deep/item",
+                "#alias": "#real",
+                "#real": "./real.cjs",
+                "#loopA": "#loopB",
+                "#loopB": "#loopA",
+                "#local": "./local.cjs?q",
+                "#ex2": "ex2/sub",
+                "#cond": "cond",
+                "#condOnlyImport": "condOnlyImport",
+                "#extq": "ext2/sub?q",
+                "#extf": "ext2/sub.js#f",
+                "#extRoot": "ext?q",
+                "#patSub": "pat/sub?q",
+                "#exactSuffix": "exact/sub?q",
+                "#patFixed": "patsuffix/sub?q",
+            },
+        }),
+        "main.mjs": r"""
+import {createRequire} from 'node:module'
+const require = createRequire(import.meta.url)
+for (const id of ['#ext', '#extSub', '#extSubExt', '#scoped', '#alias', '#loopA', '#local', '#ex2',
+  '#cond', '#condOnlyImport', '#extq', '#extf', '#extRoot', '#patSub', '#exactSuffix', '#patFixed']) {
+  try { console.log('require', id, JSON.stringify(require(id))) }
+  catch (e) { console.log('require', id, e.code) }
+}
+for (const id of ['#extSub', '#extSubExt', '#alias', '#loopA', '#ex2',
+  '#cond', '#condOnlyImport', '#extq', '#extf', '#extRoot', '#patSub', '#exactSuffix', '#patFixed']) {
+  try { console.log('import', id, JSON.stringify((await import(id)).default)) }
+  catch (e) { console.log('import', id, e.code) }
+}
+console.log('evaluations', globalThis.aliasLoads || 0, globalThis.localLoads || 0)
+""",
+        "real.cjs": "globalThis.aliasLoads=(globalThis.aliasLoads||0)+1;module.exports=['alias',aliasLoads]",
+        "local.cjs": "globalThis.localLoads=(globalThis.localLoads||0)+1;module.exports=['local',localLoads]",
+        "node_modules/ext/package.json": '{"name":"ext","main":"index.js"}',
+        "node_modules/ext/index.js": "module.exports='ext-index'",
+        "node_modules/ext/sub.js": "module.exports='ext-sub'",
+        "node_modules/@scope/pkg/package.json": '{"name":"@scope/pkg"}',
+        "node_modules/@scope/pkg/deep/item.js": "module.exports='scoped-item'",
+        "node_modules/ex2/package.json": json.dumps({"name": "ex2", "exports": {"./sub": "./lib/sub.js?q"}}),
+        "node_modules/ex2/lib/sub.js": "globalThis.ex2Loads=(globalThis.ex2Loads||0)+1;module.exports=['ex2',ex2Loads]",
+        "node_modules/cond/package.json": json.dumps({"name": "cond", "exports": {".": {"import": "./imp.mjs", "require": "./req.cjs"}}}),
+        "node_modules/cond/imp.mjs": "export default 'cond-import'",
+        "node_modules/cond/req.cjs": "module.exports='cond-require'",
+        "node_modules/condOnlyImport/package.json": json.dumps({"name": "condOnlyImport", "exports": {".": {"import": "./imp.mjs"}}}),
+        "node_modules/condOnlyImport/imp.mjs": "export default 'cond-only-import'",
+        "node_modules/ext2/package.json": '{"name":"ext2"}',
+        "node_modules/ext2/sub": "module.exports='ext2-sub'",
+        "node_modules/ext2/sub.js": "module.exports='ext2-sub-js'",
+        "node_modules/pat/package.json": json.dumps({"name": "pat", "exports": {"./*": "./lib/*.js"}}),
+        "node_modules/pat/lib/sub": "module.exports='pat-sub'",
+        "node_modules/exact/package.json": json.dumps({"name": "exact", "exports": {"./sub?q": "./lib.js"}}),
+        "node_modules/exact/lib.js": "module.exports='exact-lib'",
+        "node_modules/patsuffix/package.json": json.dumps({"name": "patsuffix", "exports": {"./*": "./lib/*.js?fixed"}}),
+        "node_modules/patsuffix/lib/sub": "module.exports='patsuffix-sub'",
     },
 })
