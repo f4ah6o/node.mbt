@@ -1009,7 +1009,7 @@ export function evaluateNodeMbtEvidence(input) {
       roundtripDetail = `oracle failed (oracle_rc=${oracleRc})`;
     } else if (nodeMbtRc === 0 && hostValidation.ok && binaryIdentityOk) {
       roundtripStatus = 'PASS';
-      roundtripDetail = 'oracle and node-mbt passed full DSH Desktop Host round-trip (auth, conversation, Zstd persistence, restart restore with 0 replays)';
+      roundtripDetail = 'oracle and node-mbt passed full DSH Desktop Host round-trip (auth, two turns in one session, Zstd persistence, restart restore with ordered history and 0 replays, additional post-restore turn, streaming cancellation, same-session reuse, final restore with 0 replays)';
     } else if (convOk && restoreOk && !hostValidation.ok) {
       roundtripStatus = 'FAIL';
       roundtripDetail = `conversation/restore succeeded but full validation failed: ${hostValidation.errors.join('; ')}`;

@@ -297,6 +297,6 @@ export NODE26=/path/to/node-v26.15.0-linux-x64/bin/node
 "$NODE26" tests/integration/exit_teardown.mjs "$PWD/dist/node-mbt" --node-mbt-compat=dsh
 ```
 
-- `tests/integration/dsh_host_roundtrip_lib.mjs` は `nm-leak:` 構造化リーク行、`node-mbt: uv_loop_close returned <rc>`（`0` とエラーの両方を未観測と区別）、`signal === null` の明示要求、`workError === null`、アサーション診断共存の拒否、非負安全整数による要求件数検証、および `run1.conversation`・`mockBeforeRestart`・`mockSummary` の 3 時点整合を検査します。
+- `tests/integration/dsh_host_roundtrip_lib.mjs` は `nm-leak:` 構造化リーク行、`node-mbt: uv_loop_close returned <rc>`（`0` とエラーの両方を未観測と区別）、`signal === null` の明示要求、`workError === null`、アサーション診断共存の拒否、非負安全整数による要求件数検証に加え、`schemaVersion: 2` のラウンドトリップ証跡を検査します。同一セッションの 2 ターン目、再起動後の履歴順序と再送ゼロ、復元後の追加入力、ストリーミング中断（中断された部分応答、`turn/end` の `aborted`/`user`、最終トークン不在）、中断後の同一セッション再利用、最終再起動後の全履歴と再送ゼロを、会話・タイトル・合計の要求件数と `mockBeforeRestart`・`mockBeforeFinalRestart`・`mockSummary` の整合まで確認します。旧 v1 形式の要約は合格しません。
 - `tests/integration/integration_evidence.mjs` は 4 担当共通契約 R3（`schemaVersion: 1`、`checks[].id`: `node.host.roundtrip` / `node.host.cleanExit` / `node.verify`）の JSON を生成し、成功・失敗・診断ビルド失敗・ハッシュ不一致の 4 経路で採用可否（`adoptionAllowed`）を判定します。
 - 採用判定を通らない成果物は `classification: "diagnostic-only"` として扱い、`node-mbt-binary` として公開しません。

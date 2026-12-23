@@ -432,20 +432,105 @@ export function validateHostLifecycle(events, code, signal) {
 }
 
 /**
+ * Schema marker for the multi-turn / restart / cancellation round-trip summary.
+ * v1 summaries (the original single-turn round-trip) are no longer accepted:
+ * the gate requires every operation below to be verified.
+ */
+export const ROUNDTRIP_SUMMARY_SCHEMA_VERSION = 2;
+
+/** Prompt identities used by the v2 round-trip harness and history extractor. */
+export const ROUNDTRIP_PROMPT_IDS = Object.freeze({
+  firstTurn: 'turn1',
+  secondTurn: 'turn2',
+  afterRestore: 'turn3',
+  cancelledStream: 'turn4',
+  reuseAfterCancel: 'turn5',
+});
+
+/**
+ * Expected ordered history extracted from `session/events` for each checkpoint.
+ * Only durable user prompts, assistant settlements, and turn endings are
+ * included; injected runtime-context user messages, inbox splices, request
+ * headers, and title events are deliberately ignored.
+ */
+export const ROUNDTRIP_EXPECTED_HISTORY = Object.freeze({
+  afterFirstTurn: Object.freeze([
+    'user:turn1',
+    'assistant:turn1:complete',
+    'turnEnd:1:completed',
+  ]),
+  afterSecondTurn: Object.freeze([
+    'user:turn1',
+    'assistant:turn1:complete',
+    'turnEnd:1:completed',
+    'user:turn2',
+    'assistant:turn2:complete',
+    'turnEnd:2:completed',
+  ]),
+  afterRestoreTurn: Object.freeze([
+    'user:turn1',
+    'assistant:turn1:complete',
+    'turnEnd:1:completed',
+    'user:turn2',
+    'assistant:turn2:complete',
+    'turnEnd:2:completed',
+    'user:turn3',
+    'assistant:turn3:complete',
+    'turnEnd:3:completed',
+  ]),
+  afterCancellation: Object.freeze([
+    'user:turn1',
+    'assistant:turn1:complete',
+    'turnEnd:1:completed',
+    'user:turn2',
+    'assistant:turn2:complete',
+    'turnEnd:2:completed',
+    'user:turn3',
+    'assistant:turn3:complete',
+    'turnEnd:3:completed',
+    'user:turn4',
+    'assistant:turn4:interrupted',
+    'turnEnd:4:aborted:user',
+  ]),
+  afterReuse: Object.freeze([
+    'user:turn1',
+    'assistant:turn1:complete',
+    'turnEnd:1:completed',
+    'user:turn2',
+    'assistant:turn2:complete',
+    'turnEnd:2:completed',
+    'user:turn3',
+    'assistant:turn3:complete',
+    'turnEnd:3:completed',
+    'user:turn4',
+    'assistant:turn4:interrupted',
+    'turnEnd:4:aborted:user',
+    'user:turn5',
+    'assistant:turn5:complete',
+    'turnEnd:5:completed',
+  ]),
+});
+
+function looksLikeTitleGeneration(text) {
+  const lower = text.toLowerCase();
+  return (
+    lower.includes('generate a concise title') ||
+    lower.includes('generate a short title') ||
+    lower.includes('conversation title') ||
+    lower.includes('session title') ||
+    lower.includes('summarize this conversation into a title') ||
+    lower.includes('title for this conversation')
+  );
+}
+
+/**
  * Classify an incoming mock LLM provider request as either the intended
  * conversation turn (contains promptNonce and is not a title-generation call)
  * or an auxiliary request (e.g. session title generation).
  */
 export function classifyMockRequest(bodyText, promptNonce) {
   const text = typeof bodyText === 'string' ? bodyText : '';
-  const lower = text.toLowerCase();
-  const looksLikeTitleGen =
-    lower.includes('generate a concise title') ||
-    lower.includes('generate a short title') ||
-    lower.includes('conversation title') ||
-    lower.includes('session title') ||
-    lower.includes('summarize this conversation into a title') ||
-    lower.includes('title for this conversation');
+  const looksLikeTitleGen = looksLikeTitleGeneration(text);
   const hasNonce = typeof promptNonce === 'string' && promptNonce.length > 0 && text.includes(promptNonce);
   if (hasNonce && !looksLikeTitleGen) {
     return 'conversation';
@@ -454,6 +539,136 @@ export function classifyMockRequest(bodyText, promptNonce) {
     return 'title';
   }
   return 'auxiliary';
+}
+
+function contentBlockText(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map(block => (isPlainObject(block) && typeof block.text === 'string' ? block.text : ''))
+    .join('\n');
+}
+
+function latestUserTextFromRequestBody(text) {
+  let parsed = null;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(parsed) || !Array.isArray(parsed.messages)) return null;
+  for (let i = parsed.messages.length - 1; i >= 0; i -= 1) {
+    const message = parsed.messages[i];
+    if (!isPlainObject(message) || message.role !== 'user') continue;
+    return contentBlockText(message.content);
+  }
+  return null;
+}
+
+/**
+ * Identify which known prompt a mock provider request is answering. A later
+ * turn replays earlier prompts in the request transcript, so the decision is
+ * made from the latest user message, not from "any nonce anywhere in the body".
+ */
+export function findMockPrompt(bodyText, promptSpecs) {
+  const text = typeof bodyText === 'string' ? bodyText : '';
+  if (!Array.isArray(promptSpecs) || promptSpecs.length === 0) return null;
+  if (looksLikeTitleGeneration(text)) return null;
+  const latestUserText = latestUserTextFromRequestBody(text);
+  if (latestUserText !== null) {
+    for (const spec of promptSpecs) {
+      if (typeof spec?.nonce === 'string' && spec.nonce.length > 0 && latestUserText.includes(spec.nonce)) {
+        return spec;
+      }
+    }
+  }
+  // Fallback for providers/tests that do not send an Anthropic-style message
+  // array: prefer the known prompt whose nonce appears last in the body.
+  let best = null;
+  let bestPos = -1;
+  for (const spec of promptSpecs) {
+    if (typeof spec?.nonce !== 'string' || spec.nonce.length === 0) continue;
+    const pos = text.lastIndexOf(spec.nonce);
+    if (pos > bestPos) {
+      best = spec;
+      bestPos = pos;
+    }
+  }
+  return best;
+}
+
+/**
+ * Detailed classifier for the multi-turn mock provider. Returns the prompt
+ * identity as well as the request kind so each turn can stream its own tokens.
+ */
+export function classifyMockRequestDetailed(bodyText, promptSpecs) {
+  const text = typeof bodyText === 'string' ? bodyText : '';
+  if (looksLikeTitleGeneration(text)) return { kind: 'title', promptId: null };
+  const spec = findMockPrompt(text, promptSpecs);
+  if (spec) return { kind: 'conversation', promptId: spec.id };
+  return { kind: 'auxiliary', promptId: null };
+}
+
+/**
+ * Extract a secret-free, ordered durable history from a `session/events` page.
+ * Each prompt spec carries the unique nonces/tokens minted by the harness, so
+ * only this run's own user prompts and assistant settlements are labelled.
+ */
+export function summarizeSessionHistory(eventsPage, promptSpecs) {
+  const order = [];
+  const records = Array.isArray(eventsPage?.records) ? eventsPage.records : [];
+  const specs = Array.isArray(promptSpecs) ? promptSpecs : [];
+  const specById = new Map(specs.map(spec => [spec.id, spec]));
+  const findSpecByText = text => specs.find(spec =>
+    (typeof spec.nonce === 'string' && spec.nonce.length > 0 && text.includes(spec.nonce)) ||
+    (typeof spec.partialToken === 'string' && spec.partialToken.length > 0 && text.includes(spec.partialToken)) ||
+    (typeof spec.finalToken === 'string' && spec.finalToken.length > 0 && text.includes(spec.finalToken)));
+  for (const record of records) {
+    const event = record?.event;
+    if (!isPlainObject(event) || typeof event.type !== 'string') continue;
+    const data = isPlainObject(event.data) ? event.data : {};
+    if (event.type === 'user/message') {
+      if (data.source?.kind !== 'user') continue;
+      const text = contentBlockText(data.content);
+      const spec = findSpecByText(text);
+      order.push(spec ? `user:${spec.id}` : 'user:unrecognized');
+      continue;
+    }
+    if (event.type === 'assistant/message') {
+      const text = contentBlockText(data.message?.content);
+      const spec = findSpecByText(text);
+      if (!spec) {
+        order.push('assistant:unrecognized');
+        continue;
+      }
+      const hasPartial = typeof spec.partialToken === 'string' && text.includes(spec.partialToken);
+      const hasFinal = typeof spec.finalToken === 'string' && text.includes(spec.finalToken);
+      const interrupted = data.interrupted === true;
+      let outcome;
+      if (interrupted) outcome = hasPartial && !hasFinal ? 'interrupted' : 'interrupted-unexpected';
+      else if (hasPartial && hasFinal) outcome = 'complete';
+      else outcome = 'incomplete';
+      order.push(`assistant:${spec.id}:${outcome}`);
+      continue;
+    }
+    if (event.type === 'turn/end') {
+      const turn = data.turn;
+      const kind = data.reason?.kind;
+      let label = `turnEnd:${turn}:${kind}`;
+      if (kind === 'aborted') {
+        const cause = data.reason?.reason?.kind;
+        label += `:${cause}`;
+        if (!isPlainObject(data.reason?.reason) || typeof cause !== 'string') {
+          label = `turnEnd:${turn}:aborted:unrecognized`;
+        }
+      }
+      order.push(label);
+    }
+  }
+  // Keep specById referenced so future extensions can validate assistant turn
+  // ownership without changing the public shape.
+  void specById;
+  return { order };
 }
 
 export function validateAuthProbes(auth, label) {
@@ -640,20 +855,79 @@ function validateDiagnostics(diagnostics, key, errors) {
   }
 }
 
+function stringArraysEqual(actual, expected) {
+  return Array.isArray(actual) &&
+    actual.length === expected.length &&
+    actual.every((value, index) => value === expected[index]);
+}
+
+function validateHistory(history, expected, label, errors) {
+  if (!isPlainObject(history) || !Array.isArray(history.order)) {
+    errors.push(`${label}: missing ordered history`);
+    return;
+  }
+  if (!history.order.every(entry => typeof entry === 'string')) {
+    errors.push(`${label}: history entries must be strings`);
+    return;
+  }
+  if (!stringArraysEqual(history.order, expected)) {
+    errors.push(
+      `${label}: history order mismatch (got [${history.order.join(', ')}], expected [${expected.join(', ')}])`,
+    );
+  }
+}
+
+function validateAssistantTurn(turn, label, errors) {
+  if (!isPlainObject(turn)) {
+    errors.push(`${label}: missing turn evidence`);
+    return false;
+  }
+  let ok = true;
+  if (turn.promptAccepted !== true) {
+    errors.push(`${label}: session/prompt was not accepted`);
+    ok = false;
+  }
+  if (turn.waitReason !== 'idle' || turn.running !== false) {
+    errors.push(`${label}: session did not reach idle (reason=${turn.waitReason}, running=${turn.running})`);
+    ok = false;
+  }
+  for (const field of ['userMessagePresent', 'assistantHasPartial', 'assistantHasFinal']) {
+    if (turn[field] !== true) {
+      errors.push(`${label}: ${field} must be true, got ${JSON.stringify(turn[field])}`);
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 /**
- * Full Section 3 / R3 acceptance validation for a DSH Desktop Host round-trip summary.
- * Rejects Run 50625845119-style false passes, missing/unverified Zstd persistence,
- * post-restart replay (conversation or total requests), final mockSummary mismatch,
- * IPC errors, workError, assertion/leak/uv_loop_close diagnostics, non-integer or
- * negative counts, 3-point count drift, raw stdout/stderr dumps, or secret leakage.
+ * Full acceptance validation for a DSH Desktop Host multi-turn round-trip summary
+ * (schemaVersion 2). Besides the original Section 3 / R3 checks (auth, Zstd
+ * persistence, zero replay on restore, IPC lifecycle, diagnostics, redaction),
+ * it requires verified evidence for:
+ * - a second completed turn in the same session (turn 1 -> turn 2, 2 requests);
+ * - ordered durable history after restart (both turns, no replay);
+ * - an additional user turn after restore (turn 3, cumulative 3 requests);
+ * - streaming cancellation of turn 4 (interrupted partial assistant message,
+ *   turn/end aborted by user, no final token, cumulative 4 requests);
+ * - same-session reuse after cancellation (turn 5 complete, cumulative 5 requests);
+ * - a final restart restoring the complete ordered history with zero replay.
  */
 export function validateRoundtripSummary(summary, secrets = []) {
   const errors = [];
   if (!isPlainObject(summary)) {
     return { ok: false, errors: ['summary must be an object'] };
   }
+  if (summary.schemaVersion !== ROUNDTRIP_SUMMARY_SCHEMA_VERSION) {
+    return {
+      ok: false,
+      errors: [
+        `summary.schemaVersion must be ${ROUNDTRIP_SUMMARY_SCHEMA_VERSION} (multi-turn operations are required), got ${JSON.stringify(summary.schemaVersion)}`,
+      ],
+    };
+  }
 
-  for (const key of ['run1', 'run2']) {
+  for (const key of ['run1', 'run2', 'run3']) {
     const run = summary[key];
     if (!isPlainObject(run)) {
       errors.push(`missing ${key}`);
@@ -682,34 +956,61 @@ export function validateRoundtripSummary(summary, secrets = []) {
     if (typeof conv.sessionId !== 'string' || conv.sessionId.length === 0) {
       errors.push('run1: missing sessionId');
     }
+    // First turn (legacy aliases retained for the evidence report).
     if (conv.promptAccepted !== true) {
-      errors.push('run1: session/prompt was not accepted');
+      errors.push('run1: first-turn session/prompt was not accepted');
     }
     if (conv.waitReason !== 'idle' || conv.running !== false) {
-      errors.push(`run1: session did not reach idle (reason=${conv.waitReason}, running=${conv.running})`);
+      errors.push(`run1: first turn did not reach idle (reason=${conv.waitReason}, running=${conv.running})`);
     }
-    if (!isNonNegativeSafeInt(conv.mockConversationRequests) || conv.mockConversationRequests !== 1) {
+    if (conv.userMessagePresent !== true) {
+      errors.push('run1: persisted events missing unique first user prompt');
+    }
+    if (conv.assistantHasPartial !== true) {
+      errors.push('run1: persisted events missing first-turn partial response token');
+    }
+    if (conv.assistantHasFinal !== true) {
+      errors.push('run1: persisted events missing first-turn final response token');
+    }
+    if (conv.mockConversationRequestsAfterFirstTurn !== 1) {
       errors.push(
-        `run1: expected exactly 1 mock conversation request (excluding title-gen), got ${JSON.stringify(conv.mockConversationRequests)}`,
+        `run1: expected exactly 1 mock conversation request after the first turn, got ${JSON.stringify(conv.mockConversationRequestsAfterFirstTurn)}`,
       );
     }
-    if ('mockTitleRequests' in conv && !isNonNegativeSafeInt(conv.mockTitleRequests)) {
+    if (!isNonNegativeSafeInt(conv.mockConversationRequests) || conv.mockConversationRequests !== 2) {
+      errors.push(
+        `run1: expected exactly 2 mock conversation requests after two turns in the same session, got ${JSON.stringify(conv.mockConversationRequests)}`,
+      );
+    }
+    if (!isNonNegativeSafeInt(conv.mockTitleRequests)) {
       errors.push(
         `run1: mockTitleRequests must be a non-negative safe integer, got ${JSON.stringify(conv.mockTitleRequests)}`,
       );
     }
-    convCountsValid =
-      isNonNegativeSafeInt(conv.mockConversationRequests) &&
+    convCountsValid = isNonNegativeSafeInt(conv.mockConversationRequests) &&
       isNonNegativeSafeInt(conv.mockTitleRequests);
-    if (conv.userMessagePresent !== true) {
-      errors.push('run1: persisted events missing unique user prompt');
+
+    const second = conv.secondTurn;
+    if (!isPlainObject(second)) {
+      errors.push('run1: missing second-turn evidence');
+    } else {
+      if (!conv.sessionId || second.sessionId !== conv.sessionId) {
+        errors.push(`run1.secondTurn: sessionId mismatch (${second.sessionId} !== ${conv.sessionId})`);
+      }
+      validateAssistantTurn(second, 'run1.secondTurn', errors);
+      if (second.mockConversationRequests !== 2) {
+        errors.push(
+          `run1.secondTurn: expected cumulative mock conversation request count 2, got ${JSON.stringify(second.mockConversationRequests)}`,
+        );
+      }
     }
-    if (conv.assistantHasPartial !== true) {
-      errors.push('run1: persisted events missing partial response token');
-    }
-    if (conv.assistantHasFinal !== true) {
-      errors.push('run1: persisted events missing final response token');
-    }
+    validateHistory(
+      conv.historyAfterFirstTurn,
+      ROUNDTRIP_EXPECTED_HISTORY.afterFirstTurn,
+      'run1.conversation.historyAfterFirstTurn',
+      errors,
+    );
+    validateHistory(conv.history, ROUNDTRIP_EXPECTED_HISTORY.afterSecondTurn, 'run1.conversation.history', errors);
   }
 
   const persist = summary.run1?.persistence;
@@ -727,6 +1028,9 @@ export function validateRoundtripSummary(summary, secrets = []) {
     if (persist.zstdContainsPrompt !== true || persist.zstdContainsFinal !== true) {
       errors.push('run1: decompressed Zstd session files missing expected prompt or final response token');
     }
+    if (persist.zstdContainsAllPrompts !== true || persist.zstdContainsAllFinals !== true) {
+      errors.push('run1: decompressed Zstd session files missing one or more persisted prompts/final responses');
+    }
   }
 
   const restore = summary.run2?.restore;
@@ -740,11 +1044,12 @@ export function validateRoundtripSummary(summary, secrets = []) {
       errors.push(`run2: restored sessionId mismatch (${restore.sessionId} !== ${conv?.sessionId})`);
     }
     if (restore.userMessagePresent !== true) {
-      errors.push('run2: restarted session missing unique user prompt');
+      errors.push('run2: restarted session missing unique first user prompt');
     }
     if (restore.assistantHasPartial !== true || restore.assistantHasFinal !== true) {
-      errors.push('run2: restarted session missing assistant partial/final response');
+      errors.push('run2: restarted session missing first-turn assistant partial/final response');
     }
+    validateHistory(restore.history, ROUNDTRIP_EXPECTED_HISTORY.afterSecondTurn, 'run2.restore.history', errors);
     if (restore.newMockConversationRequests !== 0) {
       errors.push(
         `run2: unexpected replay on restart (newMockConversationRequests=${JSON.stringify(restore.newMockConversationRequests)})`,
@@ -757,46 +1062,143 @@ export function validateRoundtripSummary(summary, secrets = []) {
     }
   }
 
+  const postRestore = summary.run2?.postRestore;
+  if (!isPlainObject(postRestore)) {
+    errors.push('run2: missing post-restore additional user message verification');
+  } else {
+    validateAssistantTurn(postRestore, 'run2.postRestore', errors);
+    if (postRestore.mockConversationRequests !== 3) {
+      errors.push(
+        `run2.postRestore: expected cumulative mock conversation request count 3 after the post-restore turn, got ${JSON.stringify(postRestore.mockConversationRequests)}`,
+      );
+    }
+    validateHistory(postRestore.history, ROUNDTRIP_EXPECTED_HISTORY.afterRestoreTurn, 'run2.postRestore.history', errors);
+  }
+
+  const cancellation = summary.run2?.cancellation;
+  if (!isPlainObject(cancellation)) {
+    errors.push('run2: missing streaming cancellation verification');
+  } else {
+    if (cancellation.promptAccepted !== true) {
+      errors.push('run2.cancellation: cancellation prompt was not accepted');
+    }
+    if (cancellation.cancelAccepted !== true) {
+      errors.push('run2.cancellation: session/cancel was not accepted');
+    }
+    if (cancellation.waitReason !== 'idle' || cancellation.running !== false) {
+      errors.push(
+        `run2.cancellation: cancelled session did not reach idle (reason=${cancellation.waitReason}, running=${cancellation.running})`,
+      );
+    }
+    if (cancellation.providerRequestObserved !== true) {
+      errors.push('run2.cancellation: mock provider did not observe the streaming cancellation prompt');
+    }
+    if (cancellation.providerPartialSent !== true) {
+      errors.push('run2.cancellation: mock provider did not flush the partial streaming token before cancel');
+    }
+    if (cancellation.userMessagePresent !== true) {
+      errors.push('run2.cancellation: persisted events missing cancellation user prompt');
+    }
+    if (cancellation.assistantHasPartial !== true) {
+      errors.push('run2.cancellation: persisted events missing interrupted partial assistant response');
+    }
+    if (cancellation.assistantHasFinal !== false) {
+      errors.push('run2.cancellation: cancelled turn unexpectedly contains a final response token');
+    }
+    if (cancellation.mockConversationRequests !== 4) {
+      errors.push(
+        `run2.cancellation: expected cumulative mock conversation request count 4, got ${JSON.stringify(cancellation.mockConversationRequests)}`,
+      );
+    }
+    validateHistory(cancellation.history, ROUNDTRIP_EXPECTED_HISTORY.afterCancellation, 'run2.cancellation.history', errors);
+  }
+
+  const reuse = summary.run2?.reuseAfterCancel;
+  if (!isPlainObject(reuse)) {
+    errors.push('run2: missing same-session reuse after cancellation verification');
+  } else {
+    validateAssistantTurn(reuse, 'run2.reuseAfterCancel', errors);
+    if (reuse.mockConversationRequests !== 5) {
+      errors.push(
+        `run2.reuseAfterCancel: expected cumulative mock conversation request count 5, got ${JSON.stringify(reuse.mockConversationRequests)}`,
+      );
+    }
+    validateHistory(reuse.history, ROUNDTRIP_EXPECTED_HISTORY.afterReuse, 'run2.reuseAfterCancel.history', errors);
+  }
+
+  const finalRestore = summary.run3?.restore;
+  if (!isPlainObject(finalRestore)) {
+    errors.push('run3: missing final restart restore verification');
+  } else {
+    if (finalRestore.sessionListed !== true) {
+      errors.push('run3: sessionId not present in session/list after final restart');
+    }
+    if (!conv?.sessionId || finalRestore.sessionId !== conv.sessionId) {
+      errors.push(`run3: restored sessionId mismatch (${finalRestore.sessionId} !== ${conv?.sessionId})`);
+    }
+    validateHistory(finalRestore.history, ROUNDTRIP_EXPECTED_HISTORY.afterReuse, 'run3.restore.history', errors);
+    if (finalRestore.newMockConversationRequests !== 0) {
+      errors.push(
+        `run3: unexpected replay on final restart (newMockConversationRequests=${JSON.stringify(finalRestore.newMockConversationRequests)})`,
+      );
+    }
+    if (finalRestore.newMockTotalRequests !== 0) {
+      errors.push(
+        `run3: unexpected mock requests on final restart (newMockTotalRequests=${JSON.stringify(finalRestore.newMockTotalRequests)})`,
+      );
+    }
+  }
+
   const mockSummary = summary.mockSummary;
   const mockSummaryValid = validateCountObject(mockSummary, 'mockSummary', errors);
-  if (isPlainObject(mockSummary) && mockSummary.conversationRequests !== 1) {
+  if (isPlainObject(mockSummary) && mockSummary.conversationRequests !== 5) {
     errors.push(
-      `mockSummary: expected final conversationRequests === 1, got ${JSON.stringify(mockSummary.conversationRequests)}`,
+      `mockSummary: expected final conversationRequests === 5, got ${JSON.stringify(mockSummary.conversationRequests)}`,
     );
   }
-  if (mockSummaryValid) {
-    if ('mockBeforeRestart' in summary && summary.mockBeforeRestart !== undefined) {
-      const beforeValid = validateCountObject(summary.mockBeforeRestart, 'mockBeforeRestart', errors);
-      if (beforeValid) {
-        const before = summary.mockBeforeRestart;
-        const deltaTotal = mockSummary.totalRequests - before.totalRequests;
-        const deltaConv = mockSummary.conversationRequests - before.conversationRequests;
-        const deltaTitle = mockSummary.titleRequests - before.titleRequests;
-        if (deltaTotal !== 0 || deltaConv !== 0 || deltaTitle !== 0) {
-          errors.push(
-            `mockSummary: unexpected requests after restart (deltaTotal=${deltaTotal}, deltaConv=${deltaConv}, deltaTitle=${deltaTitle})`,
-          );
-        }
-        if (convCountsValid) {
-          if (
-            before.conversationRequests !== conv.mockConversationRequests ||
-            before.titleRequests !== conv.mockTitleRequests
-          ) {
-            errors.push(
-              `mockBeforeRestart: mismatch with run1.conversation (before conv=${before.conversationRequests}/title=${before.titleRequests}, run1 conv=${conv.mockConversationRequests}/title=${conv.mockTitleRequests})`,
-            );
-          }
-        }
-      }
-    } else if (convCountsValid) {
-      const run1Total = conv.mockConversationRequests + conv.mockTitleRequests;
-      if (
-        mockSummary.totalRequests !== run1Total ||
-        mockSummary.titleRequests !== conv.mockTitleRequests
-      ) {
+  const before = summary.mockBeforeRestart;
+  const beforeValid = validateCountObject(before, 'mockBeforeRestart', errors);
+  if (beforeValid) {
+    if (before.conversationRequests !== 2) {
+      errors.push(
+        `mockBeforeRestart: expected conversationRequests === 2 after two turns, got ${JSON.stringify(before.conversationRequests)}`,
+      );
+    }
+    if (convCountsValid && (before.conversationRequests !== conv.mockConversationRequests ||
+        before.titleRequests !== conv.mockTitleRequests)) {
+      errors.push(
+        `mockBeforeRestart: mismatch with run1.conversation (before conv=${before.conversationRequests}/title=${before.titleRequests}, run1 conv=${conv.mockConversationRequests}/title=${conv.mockTitleRequests})`,
+      );
+    }
+  }
+  const beforeFinal = summary.mockBeforeFinalRestart;
+  const beforeFinalValid = validateCountObject(beforeFinal, 'mockBeforeFinalRestart', errors);
+  if (beforeFinalValid) {
+    if (beforeFinal.conversationRequests !== 5) {
+      errors.push(
+        `mockBeforeFinalRestart: expected conversationRequests === 5 after cancellation and reuse, got ${JSON.stringify(beforeFinal.conversationRequests)}`,
+      );
+    }
+    if (mockSummaryValid && (mockSummary.totalRequests !== beforeFinal.totalRequests ||
+        mockSummary.conversationRequests !== beforeFinal.conversationRequests ||
+        mockSummary.titleRequests !== beforeFinal.titleRequests)) {
+      errors.push(
+        `mockSummary: final counts drifted from mockBeforeFinalRestart (final total=${mockSummary.totalRequests}/conv=${mockSummary.conversationRequests}/title=${mockSummary.titleRequests}, snapshot total=${beforeFinal.totalRequests}/conv=${beforeFinal.conversationRequests}/title=${beforeFinal.titleRequests})`,
+      );
+    }
+    if (beforeValid) {
+      const addedConv = beforeFinal.conversationRequests - before.conversationRequests;
+      const addedTitle = beforeFinal.titleRequests - before.titleRequests;
+      if (addedConv !== 3) {
         errors.push(
-          `mockSummary: unexpected requests between restore and shutdown (final total=${mockSummary.totalRequests}/title=${mockSummary.titleRequests}, run1 total=${run1Total}/title=${conv.mockTitleRequests})`,
+          `mockBeforeFinalRestart: expected 3 new conversation requests after restart (post-restore turn, cancelled turn, reuse turn), got ${addedConv}`,
         );
+      }
+      if (addedTitle < 0) {
+        errors.push(`mockBeforeFinalRestart: title request count decreased after restart (${before.titleRequests} -> ${beforeFinal.titleRequests})`);
+      }
+      if (beforeFinal.totalRequests - before.totalRequests !== addedConv + addedTitle) {
+        errors.push('mockBeforeFinalRestart: request totals are inconsistent with conversation/title deltas');
       }
     }
   }

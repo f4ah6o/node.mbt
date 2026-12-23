@@ -6,7 +6,12 @@ import {
   evaluateVerifyReport,
   loadKnownDifferences,
 } from './integration_evidence.mjs';
-import { summarizeChildOutput, validateDesktopHostEvent } from './dsh_host_roundtrip_lib.mjs';
+import {
+  ROUNDTRIP_EXPECTED_HISTORY,
+  ROUNDTRIP_SUMMARY_SCHEMA_VERSION,
+  summarizeChildOutput,
+  validateDesktopHostEvent,
+} from './dsh_host_roundtrip_lib.mjs';
 
 const SHA1 = 'd5b3fbd15b1c382791acb154b2ad218257bb338a';
 const NORMAL_SHA256 = '74194971b9574d6b91152a2cc112e36bfb3f4cb2b55ad2f5e1d175dc5ba7ec9b';
@@ -182,17 +187,31 @@ function makeValidHostSummary(sha = NORMAL_SHA256) {
   });
   const run1 = mkRun(1);
   const run2 = mkRun(2);
+  const run3 = mkRun(3);
   run1.conversation = {
     workspaceId: 'ws-1',
     sessionId: 'sess-1',
     promptAccepted: true,
     waitReason: 'idle',
     running: false,
-    mockConversationRequests: 1,
+    mockConversationRequestsAfterFirstTurn: 1,
+    mockConversationRequests: 2,
     mockTitleRequests: 1,
     userMessagePresent: true,
     assistantHasPartial: true,
     assistantHasFinal: true,
+    historyAfterFirstTurn: { order: [...ROUNDTRIP_EXPECTED_HISTORY.afterFirstTurn] },
+    secondTurn: {
+      sessionId: 'sess-1',
+      promptAccepted: true,
+      waitReason: 'idle',
+      running: false,
+      mockConversationRequests: 2,
+      userMessagePresent: true,
+      assistantHasPartial: true,
+      assistantHasFinal: true,
+    },
+    history: { order: [...ROUNDTRIP_EXPECTED_HISTORY.afterSecondTurn] },
   };
   run1.persistence = {
     dshHomeFiles: 5,
@@ -201,6 +220,9 @@ function makeValidHostSummary(sha = NORMAL_SHA256) {
     zstdDecompressedCount: 1,
     zstdContainsPrompt: true,
     zstdContainsFinal: true,
+    zstdContainsAllPrompts: true,
+    zstdContainsAllPartials: true,
+    zstdContainsAllFinals: true,
   };
   run2.restore = {
     sessionListed: true,
@@ -208,15 +230,62 @@ function makeValidHostSummary(sha = NORMAL_SHA256) {
     userMessagePresent: true,
     assistantHasPartial: true,
     assistantHasFinal: true,
+    history: { order: [...ROUNDTRIP_EXPECTED_HISTORY.afterSecondTurn] },
+    newMockConversationRequests: 0,
+    newMockTotalRequests: 0,
+  };
+  run2.postRestore = {
+    sessionId: 'sess-1',
+    promptAccepted: true,
+    waitReason: 'idle',
+    running: false,
+    mockConversationRequests: 3,
+    userMessagePresent: true,
+    assistantHasPartial: true,
+    assistantHasFinal: true,
+    history: { order: [...ROUNDTRIP_EXPECTED_HISTORY.afterRestoreTurn] },
+  };
+  run2.cancellation = {
+    promptAccepted: true,
+    cancelAccepted: true,
+    waitReason: 'idle',
+    running: false,
+    mockConversationRequests: 4,
+    providerRequestObserved: true,
+    providerPartialSent: true,
+    providerStreamClosed: true,
+    userMessagePresent: true,
+    assistantHasPartial: true,
+    assistantHasFinal: false,
+    history: { order: [...ROUNDTRIP_EXPECTED_HISTORY.afterCancellation] },
+  };
+  run2.reuseAfterCancel = {
+    sessionId: 'sess-1',
+    promptAccepted: true,
+    waitReason: 'idle',
+    running: false,
+    mockConversationRequests: 5,
+    userMessagePresent: true,
+    assistantHasPartial: true,
+    assistantHasFinal: true,
+    history: { order: [...ROUNDTRIP_EXPECTED_HISTORY.afterReuse] },
+  };
+  run3.restore = {
+    sessionListed: true,
+    sessionId: 'sess-1',
+    history: { order: [...ROUNDTRIP_EXPECTED_HISTORY.afterReuse] },
     newMockConversationRequests: 0,
     newMockTotalRequests: 0,
   };
   return {
+    schemaVersion: ROUNDTRIP_SUMMARY_SCHEMA_VERSION,
     executable_sha256: sha,
     run1,
     run2,
-    mockBeforeRestart: { totalRequests: 2, conversationRequests: 1, titleRequests: 1 },
-    mockSummary: { totalRequests: 2, conversationRequests: 1, titleRequests: 1 },
+    run3,
+    mockBeforeRestart: { totalRequests: 3, conversationRequests: 2, titleRequests: 1 },
+    mockBeforeFinalRestart: { totalRequests: 6, conversationRequests: 5, titleRequests: 1 },
+    mockSummary: { totalRequests: 6, conversationRequests: 5, titleRequests: 1 },
   };
 }
 

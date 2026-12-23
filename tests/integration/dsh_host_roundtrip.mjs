@@ -1,8 +1,14 @@
 // Start the unmodified DSH Desktop Host with the full Desktop profile,
 // official desktop-auth IPC handshake, dsh-desktop-session cookie auth probes,
-// real workspace + session + unique-prompt conversation against a local loopback
-// mock SSE provider, Zstd persistence verification, clean shutdown, and restart
-// with the same DSH_HOME verifying session reload with 0 replays.
+// real workspace + session conversation against a local loopback mock SSE
+// provider, Zstd persistence verification, clean shutdown, restart with the
+// same DSH_HOME verifying session reload with 0 replays, then exercise:
+// - a second completed turn in the same session (turns 1 and 2)
+// - ordered durable history after restart
+// - an additional user message after restore (turn 3)
+// - streaming cancellation while the provider holds the stream open (turn 4)
+// - same-session reuse after cancellation (turn 5)
+// - a final restart restoring the complete ordered history with 0 replays
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -21,15 +27,54 @@ import { join, resolve } from 'node:path';
 import { zstdDecompressSync } from 'node:zlib';
 import {
   DESKTOP_AUTH_COOKIE,
-  classifyMockRequest,
+  ROUNDTRIP_PROMPT_IDS,
+  ROUNDTRIP_SUMMARY_SCHEMA_VERSION,
+  classifyMockRequestDetailed,
   redactSecrets,
   summarizeChildOutput,
+  summarizeSessionHistory,
   validateDesktopHostEvent,
   validateRoundtripSummary,
 } from './dsh_host_roundtrip_lib.mjs';
 
-function startMockProvider(promptNonce, partialToken, finalToken) {
+function delay(ms) {
+  return new Promise(resolvePromise => setTimeout(resolvePromise, ms));
+}
+
+function createSignal() {
+  let resolve;
+  const promise = new Promise(r => {
+    resolve = r;
+  });
+  return { promise, resolve, seen: false };
+}
+
+function startMockProvider(promptSpecs) {
   const requests = [];
+  const partialSignals = new Map();
+  const closeSignals = new Map();
+  const signalFor = (map, id) => {
+    if (!map.has(id)) map.set(id, createSignal());
+    return map.get(id);
+  };
+  const mark = (map, id) => {
+    const signal = signalFor(map, id);
+    if (signal.seen) return;
+    signal.seen = true;
+    signal.resolve();
+  };
+  const waitFor = (map, id, timeoutMs) => {
+    const signal = signalFor(map, id);
+    if (signal.seen) return Promise.resolve(true);
+    return new Promise(resolvePromise => {
+      const timer = setTimeout(() => resolvePromise(false), timeoutMs);
+      signal.promise.then(() => {
+        clearTimeout(timer);
+        resolvePromise(true);
+      });
+    });
+  };
+
   const server = createServer(async (req, res) => {
     let body = '';
     req.setEncoding('utf8');
@@ -40,9 +85,10 @@ function startMockProvider(promptNonce, partialToken, finalToken) {
         return;
       }
     }
-    const kind = classifyMockRequest(body, promptNonce);
+    const detail = classifyMockRequestDetailed(body, promptSpecs);
     requests.push({
-      kind,
+      kind: detail.kind,
+      promptId: detail.promptId,
       method: req.method,
       url: req.url,
       bytes: body.length,
@@ -52,7 +98,7 @@ function startMockProvider(promptNonce, partialToken, finalToken) {
       'Cache-Control': 'no-store',
     });
     const ev = data => `data: ${JSON.stringify(data)}\n\n`;
-    if (kind === 'title') {
+    if (detail.kind === 'title') {
       res.write(ev({
         type: 'message_start',
         message: { id: 'host-rt-title', model: 'mock-model', usage: { input_tokens: 1, output_tokens: 0 } },
@@ -64,15 +110,40 @@ function startMockProvider(promptNonce, partialToken, finalToken) {
       res.end(ev({ type: 'message_stop' }));
       return;
     }
+    const spec = promptSpecs.find(candidate => candidate.id === detail.promptId);
+    if (!spec) {
+      // Unexpected auxiliary request: answer with a tiny complete stream so the
+      // harness cannot hang, and let validation reject the extra request.
+      res.write(ev({
+        type: 'message_start',
+        message: { id: 'host-rt-aux', model: 'mock-model', usage: { input_tokens: 1, output_tokens: 0 } },
+      }));
+      res.write(ev({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }));
+      res.write(ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'auxiliary' } }));
+      res.write(ev({ type: 'content_block_stop', index: 0 }));
+      res.write(ev({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } }));
+      res.end(ev({ type: 'message_stop' }));
+      return;
+    }
     res.write(ev({
       type: 'message_start',
-      message: { id: 'host-rt-conv', model: 'mock-model', usage: { input_tokens: 4, output_tokens: 0 } },
+      message: { id: `host-rt-${spec.id}`, model: 'mock-model', usage: { input_tokens: 4, output_tokens: 0 } },
     }));
     res.write(ev({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }));
-    res.write(ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: `${partialToken} ` } }));
+    if (spec.mode === 'hang') {
+      // Stream a partial delta, then hold the response open. Only cancellation
+      // can bring the turn to an end; the final token is never emitted.
+      res.write(
+        ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: spec.partialToken } }),
+        () => mark(partialSignals, spec.id),
+      );
+      res.once('close', () => mark(closeSignals, spec.id));
+      return;
+    }
+    res.write(ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: `${spec.partialToken} ` } }));
     setTimeout(() => {
       if (res.destroyed) return;
-      res.write(ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: finalToken } }));
+      res.write(ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: spec.finalToken } }));
       res.write(ev({ type: 'content_block_stop', index: 0 }));
       res.write(ev({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 4 } }));
       res.end(ev({ type: 'message_stop' }));
@@ -88,6 +159,15 @@ function startMockProvider(promptNonce, partialToken, finalToken) {
         },
         titleCount() {
           return requests.filter(r => r.kind === 'title').length;
+        },
+        requestCountFor(promptId) {
+          return requests.filter(r => r.promptId === promptId).length;
+        },
+        waitForPartial(promptId, timeoutMs = 15000) {
+          return waitFor(partialSignals, promptId, timeoutMs);
+        },
+        waitForStreamClosed(promptId, timeoutMs = 15000) {
+          return waitFor(closeSignals, promptId, timeoutMs);
         },
         close() {
           server.close();
@@ -238,7 +318,66 @@ async function runAuthProbes(baseUrl, secret) {
   };
 }
 
-function inspectPersistedFiles(dshHome, { promptNonce, partialToken, finalToken }) {
+async function sendPrompt(baseUrl, secret, sessionId, text) {
+  return rpcCall(baseUrl, secret, 'session/prompt', {
+    request: {
+      requestId: randomUUID(),
+      sessionId,
+      mode: 'queue',
+      content: [{ type: 'text', text }],
+    },
+  });
+}
+
+async function waitForIdle(baseUrl, secret, sessionId, timeoutMs = 45000) {
+  let waitRes = null;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    waitRes = await rpcCall(baseUrl, secret, 'session/wait', {
+      request: { sessionId, timeoutMs: 15000 },
+    });
+    if (waitRes?.reason === 'idle' && waitRes?.state?.running === false) break;
+  }
+  return waitRes;
+}
+
+// Read the complete durable session log, following older pages when the first
+// page is truncated so history-order checks never silently inspect a suffix.
+async function readSessionEvents(baseUrl, secret, sessionId) {
+  const bySeq = new Map();
+  let beforeSeq = null;
+  let pageCount = 0;
+  let complete = false;
+  for (; pageCount < 20; pageCount += 1) {
+    const request = {
+      address: { kind: 'session', sessionId },
+      maxMessages: 500,
+    };
+    if (beforeSeq !== null) request.beforeSeq = beforeSeq;
+    const page = await rpcCall(baseUrl, secret, 'session/events', { request });
+    const records = Array.isArray(page?.records) ? page.records : [];
+    for (const record of records) {
+      const seq = record?.event?.seq;
+      if (Number.isSafeInteger(seq)) bySeq.set(seq, record);
+    }
+    if (page?.hasMore !== true) {
+      complete = true;
+      break;
+    }
+    const firstSeq = records[0]?.event?.seq;
+    if (!Number.isSafeInteger(firstSeq) || (beforeSeq !== null && firstSeq >= beforeSeq)) break;
+    beforeSeq = firstSeq;
+  }
+  const records = [...bySeq.values()].sort((a, b) => a.event.seq - b.event.seq);
+  return {
+    cursor: records.length > 0 ? records[records.length - 1].event.seq : null,
+    records,
+    complete,
+    pageCount,
+  };
+}
+
+function inspectPersistedFiles(dshHome, { legacyTokens, requiredSpecs }) {
   let dshHomeFiles = 0;
   let sessionFilesCount = 0;
   let zstdFilesCount = 0;
@@ -246,6 +385,7 @@ function inspectPersistedFiles(dshHome, { promptNonce, partialToken, finalToken 
   let zstdContainsPrompt = false;
   let zstdContainsPartial = false;
   let zstdContainsFinal = false;
+  const found = new Map(requiredSpecs.map(spec => [spec.id, { prompt: false, partial: false, final: false }]));
 
   const walk = cur => {
     for (const ent of readdirSync(cur, { withFileTypes: true })) {
@@ -269,9 +409,15 @@ function inspectPersistedFiles(dshHome, { promptNonce, partialToken, finalToken 
               try {
                 const decoded = zstdDecompressSync(buf).toString('utf8');
                 zstdDecompressedCount += 1;
-                if (decoded.includes(promptNonce)) zstdContainsPrompt = true;
-                if (decoded.includes(partialToken)) zstdContainsPartial = true;
-                if (decoded.includes(finalToken)) zstdContainsFinal = true;
+                if (decoded.includes(legacyTokens.promptNonce)) zstdContainsPrompt = true;
+                if (decoded.includes(legacyTokens.partialToken)) zstdContainsPartial = true;
+                if (decoded.includes(legacyTokens.finalToken)) zstdContainsFinal = true;
+                for (const spec of requiredSpecs) {
+                  const hit = found.get(spec.id);
+                  if (decoded.includes(spec.nonce)) hit.prompt = true;
+                  if (decoded.includes(spec.partialToken)) hit.partial = true;
+                  if (decoded.includes(spec.finalToken)) hit.final = true;
+                }
               } catch {
                 // leave zstdDecompressedCount unincremented on corrupt frame
               }
@@ -296,6 +442,9 @@ function inspectPersistedFiles(dshHome, { promptNonce, partialToken, finalToken 
     zstdContainsPrompt,
     zstdContainsPartial,
     zstdContainsFinal,
+    zstdContainsAllPrompts: requiredSpecs.every(spec => found.get(spec.id).prompt),
+    zstdContainsAllPartials: requiredSpecs.every(spec => found.get(spec.id).partial),
+    zstdContainsAllFinals: requiredSpecs.every(spec => found.get(spec.id).final),
   };
 }
 
@@ -340,7 +489,7 @@ async function runHostSession({
       XDG_STATE_HOME: join(root, 'state'),
     },
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-    timeout: 90000,
+    timeout: 240000,
   });
 
   const events = [];
@@ -420,12 +569,23 @@ for (const sub of ['tmp', 'dsh-home', 'agents', 'config', 'cache', 'data', 'stat
 }
 
 const runNonce = randomBytes(6).toString('hex');
-const promptNonce = `DSH_HOST_RT_PROMPT_${runNonce}`;
-const partialToken = `DSH_HOST_RT_PARTIAL_${runNonce}`;
-const finalToken = `DSH_HOST_RT_FINAL_${runNonce}`;
-const uniquePrompt = `Please reply with token ${promptNonce}`;
+const tokens = id => ({
+  nonce: `DSH_HOST_RT_${id}_PROMPT_${runNonce}`,
+  partialToken: `DSH_HOST_RT_${id}_PARTIAL_${runNonce}`,
+  finalToken: `DSH_HOST_RT_${id}_FINAL_${runNonce}`,
+});
+const promptSpecs = [
+  { id: ROUNDTRIP_PROMPT_IDS.firstTurn, mode: 'complete', ...tokens('T1') },
+  { id: ROUNDTRIP_PROMPT_IDS.secondTurn, mode: 'complete', ...tokens('T2') },
+  { id: ROUNDTRIP_PROMPT_IDS.afterRestore, mode: 'complete', ...tokens('T3') },
+  { id: ROUNDTRIP_PROMPT_IDS.cancelledStream, mode: 'hang', ...tokens('T4') },
+  { id: ROUNDTRIP_PROMPT_IDS.reuseAfterCancel, mode: 'complete', ...tokens('T5') },
+];
+const specById = new Map(promptSpecs.map(spec => [spec.id, spec]));
+const promptText = id => `Please reply with token ${specById.get(id).nonce}`;
+const firstSpec = specById.get(ROUNDTRIP_PROMPT_IDS.firstTurn);
 
-const mock = await startMockProvider(promptNonce, partialToken, finalToken);
+const mock = await startMockProvider(promptSpecs);
 const secrets = [];
 try {
   const project = prepareProject(tree, root);
@@ -451,31 +611,20 @@ try {
       const sessionId = sessRes?.sessionId || '';
       createdSessionId = sessionId;
 
-      const promptRes = await rpcCall(baseUrl, secret, 'session/prompt', {
-        request: {
-          requestId: randomUUID(),
-          sessionId,
-          mode: 'queue',
-          content: [{ type: 'text', text: uniquePrompt }],
-        },
-      });
+      // Turn 1.
+      const promptRes = await sendPrompt(baseUrl, secret, sessionId, promptText(ROUNDTRIP_PROMPT_IDS.firstTurn));
+      const waitRes = await waitForIdle(baseUrl, secret, sessionId);
+      const eventsAfterFirst = await readSessionEvents(baseUrl, secret, sessionId);
+      const serializedFirst = extractEventTexts(eventsAfterFirst);
+      const historyAfterFirstTurn = summarizeSessionHistory(eventsAfterFirst, promptSpecs);
+      const mockConversationRequestsAfterFirstTurn = mock.conversationCount();
 
-      let waitRes = null;
-      const deadline = Date.now() + 45000;
-      while (Date.now() < deadline) {
-        waitRes = await rpcCall(baseUrl, secret, 'session/wait', {
-          request: { sessionId, timeoutMs: 15000 },
-        });
-        if (waitRes?.reason === 'idle' && waitRes?.state?.running === false) break;
-      }
-
-      const eventsPage = await rpcCall(baseUrl, secret, 'session/events', {
-        request: {
-          address: { kind: 'session', sessionId },
-          maxMessages: 50,
-        },
-      });
-      const serialized = extractEventTexts(eventsPage);
+      // Turn 2 in the same session.
+      const secondPromptRes = await sendPrompt(baseUrl, secret, sessionId, promptText(ROUNDTRIP_PROMPT_IDS.secondTurn));
+      const secondWaitRes = await waitForIdle(baseUrl, secret, sessionId);
+      const eventsAfterSecond = await readSessionEvents(baseUrl, secret, sessionId);
+      const serialized = extractEventTexts(eventsAfterSecond);
+      const secondSpec = specById.get(ROUNDTRIP_PROMPT_IDS.secondTurn);
 
       return {
         auth,
@@ -485,20 +634,36 @@ try {
           promptAccepted: promptRes?.accepted === true,
           waitReason: waitRes?.reason ?? null,
           running: waitRes?.state?.running ?? null,
+          mockConversationRequestsAfterFirstTurn,
           mockConversationRequests: mock.conversationCount(),
           mockTitleRequests: mock.titleCount(),
-          userMessagePresent: serialized.includes(promptNonce),
-          assistantHasPartial: serialized.includes(partialToken),
-          assistantHasFinal: serialized.includes(finalToken),
+          userMessagePresent: serializedFirst.includes(firstSpec.nonce),
+          assistantHasPartial: serializedFirst.includes(firstSpec.partialToken),
+          assistantHasFinal: serializedFirst.includes(firstSpec.finalToken),
+          historyAfterFirstTurn,
+          secondTurn: {
+            sessionId,
+            promptAccepted: secondPromptRes?.accepted === true,
+            waitReason: secondWaitRes?.reason ?? null,
+            running: secondWaitRes?.state?.running ?? null,
+            mockConversationRequests: mock.conversationCount(),
+            userMessagePresent: serialized.includes(secondSpec.nonce),
+            assistantHasPartial: serialized.includes(secondSpec.partialToken),
+            assistantHasFinal: serialized.includes(secondSpec.finalToken),
+          },
+          history: summarizeSessionHistory(eventsAfterSecond, promptSpecs),
         },
       };
     },
   });
   secrets.push(run1Out.secret);
   const persistence = inspectPersistedFiles(join(root, 'dsh-home'), {
-    promptNonce,
-    partialToken,
-    finalToken,
+    legacyTokens: {
+      promptNonce: firstSpec.nonce,
+      partialToken: firstSpec.partialToken,
+      finalToken: firstSpec.finalToken,
+    },
+    requiredSpecs: [firstSpec, specById.get(ROUNDTRIP_PROMPT_IDS.secondTurn)],
   });
   run1Out.result.persistence = persistence;
 
@@ -510,6 +675,8 @@ try {
     run1Out.result.conversation.mockTitleRequests = mockTitleBeforeRestart;
   }
 
+  // Run 2: restart, verify ordered history + zero replay, then add a new user
+  // message, cancel a streaming turn, and reuse the same session.
   const run2Out = await runHostSession({
     executable,
     extraArgs,
@@ -526,44 +693,149 @@ try {
       const items = Array.isArray(listRes?.items) ? listRes.items : [];
       const found = items.find(item => item?.sessionId === createdSessionId);
       const restoredSessionId = found?.sessionId || '';
-      const eventsPage = restoredSessionId
-        ? await rpcCall(baseUrl, secret, 'session/events', {
-            request: {
-              address: { kind: 'session', sessionId: restoredSessionId },
-              maxMessages: 50,
-            },
-          })
-        : null;
-      const serialized = extractEventTexts(eventsPage);
+      const eventsAtRestore = restoredSessionId
+        ? await readSessionEvents(baseUrl, secret, restoredSessionId)
+        : { cursor: null, records: [], complete: false, pageCount: 0 };
+      const serialized = extractEventTexts(eventsAtRestore);
+      // Snapshot mock counts before any post-restore prompt: proves the restart
+      // itself replayed nothing. Later operations use absolute cumulative counts.
+      const restore = {
+        sessionListed: Boolean(found),
+        sessionId: restoredSessionId,
+        userMessagePresent: serialized.includes(firstSpec.nonce),
+        assistantHasPartial: serialized.includes(firstSpec.partialToken),
+        assistantHasFinal: serialized.includes(firstSpec.finalToken),
+        history: summarizeSessionHistory(eventsAtRestore, promptSpecs),
+        newMockConversationRequests: mock.conversationCount() - mockConvBeforeRestart,
+        newMockTotalRequests: mock.requests.length - mockTotalBeforeRestart,
+      };
+
+      // Additional user message after restore (turn 3).
+      const thirdSpec = specById.get(ROUNDTRIP_PROMPT_IDS.afterRestore);
+      const thirdPromptRes = await sendPrompt(baseUrl, secret, restoredSessionId, promptText(thirdSpec.id));
+      const thirdWaitRes = await waitForIdle(baseUrl, secret, restoredSessionId);
+      const eventsAfterThird = await readSessionEvents(baseUrl, secret, restoredSessionId);
+      const serializedThird = extractEventTexts(eventsAfterThird);
+      const postRestore = {
+        sessionId: restoredSessionId,
+        promptAccepted: thirdPromptRes?.accepted === true,
+        waitReason: thirdWaitRes?.reason ?? null,
+        running: thirdWaitRes?.state?.running ?? null,
+        mockConversationRequests: mock.conversationCount(),
+        userMessagePresent: serializedThird.includes(thirdSpec.nonce),
+        assistantHasPartial: serializedThird.includes(thirdSpec.partialToken),
+        assistantHasFinal: serializedThird.includes(thirdSpec.finalToken),
+        history: summarizeSessionHistory(eventsAfterThird, promptSpecs),
+      };
+
+      // Streaming cancellation (turn 4): the provider emits a partial delta and
+      // keeps the response open; cancel once that partial has been flushed.
+      const cancelSpec = specById.get(ROUNDTRIP_PROMPT_IDS.cancelledStream);
+      const cancelPromptRes = await sendPrompt(baseUrl, secret, restoredSessionId, promptText(cancelSpec.id));
+      const providerPartialSent = await mock.waitForPartial(cancelSpec.id, 15000);
+      // Give the Host runtime time to parse and persist the streamed delta
+      // before requesting cancellation (the provider never finishes on its own).
+      if (providerPartialSent) await delay(1000);
+      const cancelRes = await rpcCall(baseUrl, secret, 'session/cancel', {
+        request: { sessionId: restoredSessionId },
+      });
+      const providerStreamClosed = await mock.waitForStreamClosed(cancelSpec.id, 5000);
+      const cancelWaitRes = await waitForIdle(baseUrl, secret, restoredSessionId);
+      const eventsAfterCancel = await readSessionEvents(baseUrl, secret, restoredSessionId);
+      const serializedCancel = extractEventTexts(eventsAfterCancel);
+      const cancellation = {
+        promptAccepted: cancelPromptRes?.accepted === true,
+        cancelAccepted: cancelRes?.accepted === true,
+        waitReason: cancelWaitRes?.reason ?? null,
+        running: cancelWaitRes?.state?.running ?? null,
+        mockConversationRequests: mock.conversationCount(),
+        providerRequestObserved: mock.requestCountFor(cancelSpec.id) === 1,
+        providerPartialSent,
+        providerStreamClosed,
+        userMessagePresent: serializedCancel.includes(cancelSpec.nonce),
+        assistantHasPartial: serializedCancel.includes(cancelSpec.partialToken),
+        assistantHasFinal: serializedCancel.includes(cancelSpec.finalToken),
+        history: summarizeSessionHistory(eventsAfterCancel, promptSpecs),
+      };
+
+      // Same-session reuse after cancellation (turn 5).
+      const reuseSpec = specById.get(ROUNDTRIP_PROMPT_IDS.reuseAfterCancel);
+      const reusePromptRes = await sendPrompt(baseUrl, secret, restoredSessionId, promptText(reuseSpec.id));
+      const reuseWaitRes = await waitForIdle(baseUrl, secret, restoredSessionId);
+      const eventsAfterReuse = await readSessionEvents(baseUrl, secret, restoredSessionId);
+      const serializedReuse = extractEventTexts(eventsAfterReuse);
+      const reuseAfterCancel = {
+        sessionId: restoredSessionId,
+        promptAccepted: reusePromptRes?.accepted === true,
+        waitReason: reuseWaitRes?.reason ?? null,
+        running: reuseWaitRes?.state?.running ?? null,
+        mockConversationRequests: mock.conversationCount(),
+        userMessagePresent: serializedReuse.includes(reuseSpec.nonce),
+        assistantHasPartial: serializedReuse.includes(reuseSpec.partialToken),
+        assistantHasFinal: serializedReuse.includes(reuseSpec.finalToken),
+        history: summarizeSessionHistory(eventsAfterReuse, promptSpecs),
+      };
+
+      return { auth, restore, postRestore, cancellation, reuseAfterCancel };
+    },
+  });
+  secrets.push(run2Out.secret);
+
+  const mockBeforeFinalRestart = {
+    totalRequests: mock.requests.length,
+    conversationRequests: mock.conversationCount(),
+    titleRequests: mock.titleCount(),
+  };
+
+  // Run 3: final restart verifies the post-restore, cancelled, and reuse turns
+  // all persisted in order and that restoring them replays nothing.
+  const run3Out = await runHostSession({
+    executable,
+    extraArgs,
+    runtime,
+    project,
+    root,
+    mockUrl: mock.url,
+    label: 'final-restart',
+    async onReady(baseUrl, secret) {
+      const auth = await runAuthProbes(baseUrl, secret);
+      const listRes = await rpcCall(baseUrl, secret, 'session/list', {
+        _request: {},
+      });
+      const items = Array.isArray(listRes?.items) ? listRes.items : [];
+      const found = items.find(item => item?.sessionId === createdSessionId);
+      const restoredSessionId = found?.sessionId || '';
+      const eventsAtRestore = restoredSessionId
+        ? await readSessionEvents(baseUrl, secret, restoredSessionId)
+        : { cursor: null, records: [], complete: false, pageCount: 0 };
       return {
         auth,
         restore: {
           sessionListed: Boolean(found),
           sessionId: restoredSessionId,
-          userMessagePresent: serialized.includes(promptNonce),
-          assistantHasPartial: serialized.includes(partialToken),
-          assistantHasFinal: serialized.includes(finalToken),
+          history: summarizeSessionHistory(eventsAtRestore, promptSpecs),
+          newMockConversationRequests: mock.conversationCount() - mockBeforeFinalRestart.conversationRequests,
+          newMockTotalRequests: mock.requests.length - mockBeforeFinalRestart.totalRequests,
         },
       };
     },
   });
-  secrets.push(run2Out.secret);
-  if (run2Out.result.restore) {
-    run2Out.result.restore.newMockConversationRequests = mock.conversationCount() - mockConvBeforeRestart;
-    run2Out.result.restore.newMockTotalRequests = mock.requests.length - mockTotalBeforeRestart;
-  }
+  secrets.push(run3Out.secret);
 
   const summary = {
+    schemaVersion: ROUNDTRIP_SUMMARY_SCHEMA_VERSION,
     mockBeforeRestart: {
       totalRequests: mockTotalBeforeRestart,
       conversationRequests: mockConvBeforeRestart,
       titleRequests: mockTitleBeforeRestart,
     },
+    mockBeforeFinalRestart,
     executable,
     executable_sha256,
     extraArgs,
     run1: run1Out.result,
     run2: run2Out.result,
+    run3: run3Out.result,
     mockSummary: {
       totalRequests: mock.requests.length,
       conversationRequests: mock.conversationCount(),
@@ -577,11 +849,10 @@ try {
   const output = redactSecrets(JSON.stringify(summary, null, 2), secrets);
   console.log(output);
 
-  if (run1Out.result.workError) {
-    assert.fail(`run1 workError: ${run1Out.result.workError}`);
-  }
-  if (run2Out.result.workError) {
-    assert.fail(`run2 workError: ${run2Out.result.workError}`);
+  for (const key of ['run1', 'run2', 'run3']) {
+    if (summary[key].workError) {
+      assert.fail(`${key} workError: ${summary[key].workError}`);
+    }
   }
   assert.equal(
     validation.ok,

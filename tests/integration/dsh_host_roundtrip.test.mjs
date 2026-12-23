@@ -6,9 +6,15 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import test from 'node:test';
 import {
+  ROUNDTRIP_EXPECTED_HISTORY,
+  ROUNDTRIP_PROMPT_IDS,
+  ROUNDTRIP_SUMMARY_SCHEMA_VERSION,
+  classifyMockRequestDetailed,
   classifyMockRequest,
+  findMockPrompt,
   redactSecrets,
   summarizeChildOutput,
+  summarizeSessionHistory,
   validateDesktopHostEvent,
   validateHostLifecycle,
   validatePlatformSessionPayload,
@@ -17,6 +23,7 @@ import {
 
 const VALID_UUID_1 = '11111111-1111-4111-8111-111111111111';
 const VALID_UUID_2 = '22222222-2222-4222-8222-222222222222';
+const VALID_UUID_3 = '33333333-3333-4333-8333-333333333333';
 
 function makeValidEvents(runId, port) {
   return [
@@ -30,6 +37,17 @@ function makeValidEvents(runId, port) {
 
 function makeValidSummary() {
   return {
+    schemaVersion: ROUNDTRIP_SUMMARY_SCHEMA_VERSION,
+    mockBeforeRestart: {
+      totalRequests: 3,
+      conversationRequests: 2,
+      titleRequests: 1,
+    },
+    mockBeforeFinalRestart: {
+      totalRequests: 6,
+      conversationRequests: 5,
+      titleRequests: 1,
+    },
     run1: {
       code: 0,
       signal: null,
@@ -46,11 +64,24 @@ function makeValidSummary() {
         promptAccepted: true,
         waitReason: 'idle',
         running: false,
-        mockConversationRequests: 1,
-        mockTitleRequests: 0,
+        mockConversationRequestsAfterFirstTurn: 1,
+        mockConversationRequests: 2,
+        mockTitleRequests: 1,
         userMessagePresent: true,
         assistantHasPartial: true,
         assistantHasFinal: true,
+        historyAfterFirstTurn: { order: [...ROUNDTRIP_EXPECTED_HISTORY.afterFirstTurn] },
+        secondTurn: {
+          sessionId: 'sess-1',
+          promptAccepted: true,
+          waitReason: 'idle',
+          running: false,
+          mockConversationRequests: 2,
+          userMessagePresent: true,
+          assistantHasPartial: true,
+          assistantHasFinal: true,
+        },
+        history: { order: [...ROUNDTRIP_EXPECTED_HISTORY.afterSecondTurn] },
       },
       persistence: {
         dshHomeFiles: 5,
@@ -60,6 +91,9 @@ function makeValidSummary() {
         zstdContainsPrompt: true,
         zstdContainsPartial: true,
         zstdContainsFinal: true,
+        zstdContainsAllPrompts: true,
+        zstdContainsAllPartials: true,
+        zstdContainsAllFinals: true,
       },
       diagnostics: summarizeChildOutput('', ''),
     },
@@ -79,15 +113,71 @@ function makeValidSummary() {
         userMessagePresent: true,
         assistantHasPartial: true,
         assistantHasFinal: true,
+        history: { order: [...ROUNDTRIP_EXPECTED_HISTORY.afterSecondTurn] },
+        newMockConversationRequests: 0,
+        newMockTotalRequests: 0,
+      },
+      postRestore: {
+        sessionId: 'sess-1',
+        promptAccepted: true,
+        waitReason: 'idle',
+        running: false,
+        mockConversationRequests: 3,
+        userMessagePresent: true,
+        assistantHasPartial: true,
+        assistantHasFinal: true,
+        history: { order: [...ROUNDTRIP_EXPECTED_HISTORY.afterRestoreTurn] },
+      },
+      cancellation: {
+        promptAccepted: true,
+        cancelAccepted: true,
+        waitReason: 'idle',
+        running: false,
+        mockConversationRequests: 4,
+        providerRequestObserved: true,
+        providerPartialSent: true,
+        providerStreamClosed: true,
+        userMessagePresent: true,
+        assistantHasPartial: true,
+        assistantHasFinal: false,
+        history: { order: [...ROUNDTRIP_EXPECTED_HISTORY.afterCancellation] },
+      },
+      reuseAfterCancel: {
+        sessionId: 'sess-1',
+        promptAccepted: true,
+        waitReason: 'idle',
+        running: false,
+        mockConversationRequests: 5,
+        userMessagePresent: true,
+        assistantHasPartial: true,
+        assistantHasFinal: true,
+        history: { order: [...ROUNDTRIP_EXPECTED_HISTORY.afterReuse] },
+      },
+      diagnostics: summarizeChildOutput('', ''),
+    },
+    run3: {
+      code: 0,
+      signal: null,
+      events: makeValidEvents(VALID_UUID_3, 41236),
+      auth: {
+        unauthenticated: { status: 401, bytes: 12 },
+        wrongCookie: { status: 401, bytes: 12 },
+        unauthenticatedApi: { status: 401, bytes: 12 },
+        authenticated: { status: 200, bytes: 2048 },
+      },
+      restore: {
+        sessionListed: true,
+        sessionId: 'sess-1',
+        history: { order: [...ROUNDTRIP_EXPECTED_HISTORY.afterReuse] },
         newMockConversationRequests: 0,
         newMockTotalRequests: 0,
       },
       diagnostics: summarizeChildOutput('', ''),
     },
     mockSummary: {
-      totalRequests: 1,
-      conversationRequests: 1,
-      titleRequests: 0,
+      totalRequests: 6,
+      conversationRequests: 5,
+      titleRequests: 1,
     },
   };
 }
@@ -130,7 +220,7 @@ test('counterexample: final mockSummary.conversationRequests=2 is rejected', () 
   s.mockSummary.conversationRequests = 2;
   const res = validateRoundtripSummary(s);
   assert.equal(res.ok, false);
-  assert.ok(res.errors.some(e => e.includes('conversationRequests === 1')));
+  assert.ok(res.errors.some(e => e.includes('conversationRequests === 5')));
 });
 
 test('counterexample: raw stdout/stderr fields in summary are rejected', () => {
@@ -285,25 +375,24 @@ test('counterexample: secret leaked into summary is rejected', () => {
   assert.ok(res.errors.some(e => e.includes('secret leaked')));
 });
 
-test('counterexample: delayed title request between restore and shutdown is rejected', () => {
+test('counterexample: delayed title request after the final restart snapshot is rejected', () => {
   const s = makeValidSummary();
-  // Simulate stale onReady snapshot (newMockTotalRequests=0) while a delayed title
-  // request arrives before run2 exits, bumping final mockSummary.titleRequests and totalRequests.
-  s.run2.restore.newMockTotalRequests = 0;
-  s.mockSummary.titleRequests = 1;
-  s.mockSummary.totalRequests = 2;
+  // Simulate a delayed title request arriving after the mockBeforeFinalRestart
+  // snapshot, bumping final mockSummary.titleRequests and totalRequests.
+  s.mockSummary.titleRequests = 2;
+  s.mockSummary.totalRequests = 7;
   const res = validateRoundtripSummary(s);
   assert.equal(res.ok, false);
-  assert.ok(res.errors.some(e => e.includes('unexpected requests between restore and shutdown')));
+  assert.ok(res.errors.some(e => e.includes('final counts drifted from mockBeforeFinalRestart')));
 
-  // Also verify with explicit mockBeforeRestart snapshot
+  // A stale pre-restart snapshot is caught when final counts claim fewer/more
+  // conversation requests than the two initial turns actually made.
   const s2 = makeValidSummary();
-  s2.mockBeforeRestart = { totalRequests: 1, conversationRequests: 1, titleRequests: 0 };
-  s2.mockSummary.titleRequests = 1;
-  s2.mockSummary.totalRequests = 2;
+  s2.mockBeforeRestart = { totalRequests: 2, conversationRequests: 1, titleRequests: 1 };
   const res2 = validateRoundtripSummary(s2);
   assert.equal(res2.ok, false);
-  assert.ok(res2.errors.some(e => e.includes('unexpected requests after restart')));
+  assert.ok(res2.errors.some(e => e.includes('expected conversationRequests === 2 after two turns')));
+  assert.ok(res2.errors.some(e => e.includes('mismatch with run1.conversation')));
 });
 
 test('R3 diagnostics: retain structured QuickJS nm-leak prefix with gcType and refCount', () => {
@@ -437,4 +526,339 @@ test('R4 diagnostics: retain structured QuickJS nm-relink lines without failing 
   const s = makeValidSummary();
   s.run1.diagnostics = diag;
   assert.equal(validateRoundtripSummary(s).ok, true);
+});
+
+test('R5 schema: legacy single-turn v1 summary and unknown schema versions are rejected', () => {
+  for (const version of [undefined, 1, 3, '2']) {
+    const s = makeValidSummary();
+    if (version === undefined) delete s.schemaVersion;
+    else s.schemaVersion = version;
+    const res = validateRoundtripSummary(s);
+    assert.equal(res.ok, false);
+    assert.ok(res.errors.some(e => e.includes('schemaVersion must be 2')));
+  }
+});
+
+test('R5 second turn: missing or mismatched same-session evidence is rejected', () => {
+  const missing = makeValidSummary();
+  delete missing.run1.conversation.secondTurn;
+  const missingRes = validateRoundtripSummary(missing);
+  assert.equal(missingRes.ok, false);
+  assert.ok(missingRes.errors.some(e => e.includes('missing second-turn evidence')));
+
+  const otherSession = makeValidSummary();
+  otherSession.run1.conversation.secondTurn.sessionId = 'sess-other';
+  const otherRes = validateRoundtripSummary(otherSession);
+  assert.equal(otherRes.ok, false);
+  assert.ok(otherRes.errors.some(e => e.includes('run1.secondTurn: sessionId mismatch')));
+
+  const notIdle = makeValidSummary();
+  notIdle.run1.conversation.secondTurn.waitReason = 'timeout';
+  notIdle.run1.conversation.secondTurn.running = true;
+  const idleRes = validateRoundtripSummary(notIdle);
+  assert.equal(idleRes.ok, false);
+  assert.ok(idleRes.errors.some(e => e.includes('run1.secondTurn: session did not reach idle')));
+
+  const missingToken = makeValidSummary();
+  missingToken.run1.conversation.secondTurn.assistantHasFinal = false;
+  const tokenRes = validateRoundtripSummary(missingToken);
+  assert.equal(tokenRes.ok, false);
+  assert.ok(tokenRes.errors.some(e => e.includes('run1.secondTurn: assistantHasFinal must be true')));
+
+  const wrongCount = makeValidSummary();
+  wrongCount.run1.conversation.mockConversationRequests = 1;
+  wrongCount.run1.conversation.secondTurn.mockConversationRequests = 1;
+  const countRes = validateRoundtripSummary(wrongCount);
+  assert.equal(countRes.ok, false);
+  assert.ok(countRes.errors.some(e => e.includes('expected exactly 2 mock conversation requests')));
+  assert.ok(countRes.errors.some(e => e.includes('run1.secondTurn: expected cumulative mock conversation request count 2')));
+
+  const firstCount = makeValidSummary();
+  firstCount.run1.conversation.mockConversationRequestsAfterFirstTurn = 2;
+  const firstRes = validateRoundtripSummary(firstCount);
+  assert.equal(firstRes.ok, false);
+  assert.ok(firstRes.errors.some(e => e.includes('expected exactly 1 mock conversation request after the first turn')));
+});
+
+test('R5 history order: reordered, missing, or extra events after the second turn are rejected', () => {
+  const swapped = makeValidSummary();
+  swapped.run1.conversation.history.order = [
+    'user:turn1',
+    'turnEnd:1:completed',
+    'assistant:turn1:complete',
+    'user:turn2',
+    'assistant:turn2:complete',
+    'turnEnd:2:completed',
+  ];
+  const swappedRes = validateRoundtripSummary(swapped);
+  assert.equal(swappedRes.ok, false);
+  assert.ok(swappedRes.errors.some(e => e.includes('run1.conversation.history: history order mismatch')));
+
+  const missingTurn = makeValidSummary();
+  missingTurn.run1.conversation.history.order = [...ROUNDTRIP_EXPECTED_HISTORY.afterFirstTurn];
+  const missingRes = validateRoundtripSummary(missingTurn);
+  assert.equal(missingRes.ok, false);
+  assert.ok(missingRes.errors.some(e => e.includes('run1.conversation.history: history order mismatch')));
+
+  const firstTurnWrong = makeValidSummary();
+  firstTurnWrong.run1.conversation.historyAfterFirstTurn.order = ['assistant:turn1:complete', 'user:turn1', 'turnEnd:1:completed'];
+  const firstRes = validateRoundtripSummary(firstTurnWrong);
+  assert.equal(firstRes.ok, false);
+  assert.ok(firstRes.errors.some(e => e.includes('run1.conversation.historyAfterFirstTurn: history order mismatch')));
+
+  const notArray = makeValidSummary();
+  notArray.run1.conversation.history = { order: 'user:turn1' };
+  const notArrayRes = validateRoundtripSummary(notArray);
+  assert.equal(notArrayRes.ok, false);
+  assert.ok(notArrayRes.errors.some(e => e.includes('run1.conversation.history: missing ordered history')));
+});
+
+test('R5 Zstd persistence: both initial turns must be present in decompressed session files', () => {
+  const s = makeValidSummary();
+  s.run1.persistence.zstdContainsAllPrompts = false;
+  s.run1.persistence.zstdContainsAllFinals = false;
+  const res = validateRoundtripSummary(s);
+  assert.equal(res.ok, false);
+  assert.ok(res.errors.some(e => e.includes('missing one or more persisted prompts/final responses')));
+});
+
+test('R5 restart: reordered restored history or replayed requests are rejected', () => {
+  const reordered = makeValidSummary();
+  reordered.run2.restore.history.order = [...ROUNDTRIP_EXPECTED_HISTORY.afterSecondTurn].reverse();
+  const reorderedRes = validateRoundtripSummary(reordered);
+  assert.equal(reorderedRes.ok, false);
+  assert.ok(reorderedRes.errors.some(e => e.includes('run2.restore.history: history order mismatch')));
+
+  const replay = makeValidSummary();
+  replay.run2.restore.newMockConversationRequests = 1;
+  replay.run2.restore.newMockTotalRequests = 1;
+  const replayRes = validateRoundtripSummary(replay);
+  assert.equal(replayRes.ok, false);
+  assert.ok(replayRes.errors.some(e => e.includes('unexpected replay on restart')));
+  assert.ok(replayRes.errors.some(e => e.includes('unexpected mock requests on restart')));
+
+  const missing = makeValidSummary();
+  delete missing.run2.restore.history;
+  const missingRes = validateRoundtripSummary(missing);
+  assert.equal(missingRes.ok, false);
+  assert.ok(missingRes.errors.some(e => e.includes('run2.restore.history: missing ordered history')));
+});
+
+test('R5 post-restore turn: missing prompt/response, wrong count, or wrong history is rejected', () => {
+  const missing = makeValidSummary();
+  delete missing.run2.postRestore;
+  const missingRes = validateRoundtripSummary(missing);
+  assert.equal(missingRes.ok, false);
+  assert.ok(missingRes.errors.some(e => e.includes('missing post-restore additional user message verification')));
+
+  const noFinal = makeValidSummary();
+  noFinal.run2.postRestore.assistantHasFinal = false;
+  noFinal.run2.postRestore.running = true;
+  const noFinalRes = validateRoundtripSummary(noFinal);
+  assert.equal(noFinalRes.ok, false);
+  assert.ok(noFinalRes.errors.some(e => e.includes('run2.postRestore: assistantHasFinal must be true')));
+  assert.ok(noFinalRes.errors.some(e => e.includes('run2.postRestore: session did not reach idle')));
+
+  const wrongCount = makeValidSummary();
+  wrongCount.run2.postRestore.mockConversationRequests = 2;
+  const countRes = validateRoundtripSummary(wrongCount);
+  assert.equal(countRes.ok, false);
+  assert.ok(countRes.errors.some(e => e.includes('run2.postRestore: expected cumulative mock conversation request count 3')));
+
+  const wrongHistory = makeValidSummary();
+  wrongHistory.run2.postRestore.history.order = [...ROUNDTRIP_EXPECTED_HISTORY.afterSecondTurn];
+  const historyRes = validateRoundtripSummary(wrongHistory);
+  assert.equal(historyRes.ok, false);
+  assert.ok(historyRes.errors.some(e => e.includes('run2.postRestore.history: history order mismatch')));
+});
+
+test('R5 streaming cancellation: every required abort signal must be verified', () => {
+  const cases = [
+    ['cancelAccepted', false, 'session/cancel was not accepted'],
+    ['promptAccepted', false, 'cancellation prompt was not accepted'],
+    ['providerRequestObserved', false, 'mock provider did not observe'],
+    ['providerPartialSent', false, 'did not flush the partial streaming token'],
+    ['userMessagePresent', false, 'missing cancellation user prompt'],
+    ['assistantHasPartial', false, 'missing interrupted partial assistant response'],
+    ['assistantHasFinal', true, 'unexpectedly contains a final response token'],
+    ['mockConversationRequests', 3, 'expected cumulative mock conversation request count 4'],
+  ];
+  for (const [field, value, expectedError] of cases) {
+    const s = makeValidSummary();
+    s.run2.cancellation[field] = value;
+    const res = validateRoundtripSummary(s);
+    assert.equal(res.ok, false, `${field} mutation must fail`);
+    assert.ok(res.errors.some(e => e.includes(expectedError)), `${field}: ${res.errors.join('; ')}`);
+  }
+  const stuck = makeValidSummary();
+  stuck.run2.cancellation.waitReason = 'timeout';
+  stuck.run2.cancellation.running = true;
+  const stuckRes = validateRoundtripSummary(stuck);
+  assert.equal(stuckRes.ok, false);
+  assert.ok(stuckRes.errors.some(e => e.includes('run2.cancellation: cancelled session did not reach idle')));
+
+  const completedInstead = makeValidSummary();
+  completedInstead.run2.cancellation.history.order = ROUNDTRIP_EXPECTED_HISTORY.afterCancellation.map(label =>
+    label === 'assistant:turn4:interrupted'
+      ? 'assistant:turn4:complete'
+      : label === 'turnEnd:4:aborted:user'
+        ? 'turnEnd:4:completed'
+        : label);
+  const completedRes = validateRoundtripSummary(completedInstead);
+  assert.equal(completedRes.ok, false);
+  assert.ok(completedRes.errors.some(e => e.includes('run2.cancellation.history: history order mismatch')));
+
+  const missing = makeValidSummary();
+  delete missing.run2.cancellation;
+  const missingRes = validateRoundtripSummary(missing);
+  assert.equal(missingRes.ok, false);
+  assert.ok(missingRes.errors.some(e => e.includes('missing streaming cancellation verification')));
+});
+
+test('R5 same-session reuse after cancellation: incomplete reuse or wrong order is rejected', () => {
+  const noFinal = makeValidSummary();
+  noFinal.run2.reuseAfterCancel.assistantHasFinal = false;
+  noFinal.run2.reuseAfterCancel.mockConversationRequests = 4;
+  const noFinalRes = validateRoundtripSummary(noFinal);
+  assert.equal(noFinalRes.ok, false);
+  assert.ok(noFinalRes.errors.some(e => e.includes('run2.reuseAfterCancel: assistantHasFinal must be true')));
+  assert.ok(noFinalRes.errors.some(e => e.includes('run2.reuseAfterCancel: expected cumulative mock conversation request count 5')));
+
+  const wrongOrder = makeValidSummary();
+  wrongOrder.run2.reuseAfterCancel.history.order = [...ROUNDTRIP_EXPECTED_HISTORY.afterCancellation];
+  const orderRes = validateRoundtripSummary(wrongOrder);
+  assert.equal(orderRes.ok, false);
+  assert.ok(orderRes.errors.some(e => e.includes('run2.reuseAfterCancel.history: history order mismatch')));
+
+  const missing = makeValidSummary();
+  delete missing.run2.reuseAfterCancel;
+  const missingRes = validateRoundtripSummary(missing);
+  assert.equal(missingRes.ok, false);
+  assert.ok(missingRes.errors.some(e => e.includes('missing same-session reuse after cancellation verification')));
+});
+
+test('R5 final restart: complete persisted history is required and replay is rejected', () => {
+  const missingRun = makeValidSummary();
+  delete missingRun.run3;
+  const missingRunRes = validateRoundtripSummary(missingRun);
+  assert.equal(missingRunRes.ok, false);
+  assert.ok(missingRunRes.errors.some(e => e.includes('missing run3')));
+
+  const truncated = makeValidSummary();
+  truncated.run3.restore.history.order = [...ROUNDTRIP_EXPECTED_HISTORY.afterCancellation];
+  const truncatedRes = validateRoundtripSummary(truncated);
+  assert.equal(truncatedRes.ok, false);
+  assert.ok(truncatedRes.errors.some(e => e.includes('run3.restore.history: history order mismatch')));
+
+  const replay = makeValidSummary();
+  replay.run3.restore.newMockConversationRequests = 1;
+  replay.run3.restore.newMockTotalRequests = 1;
+  const replayRes = validateRoundtripSummary(replay);
+  assert.equal(replayRes.ok, false);
+  assert.ok(replayRes.errors.some(e => e.includes('unexpected replay on final restart')));
+  assert.ok(replayRes.errors.some(e => e.includes('unexpected mock requests on final restart')));
+
+  const otherSession = makeValidSummary();
+  otherSession.run3.restore.sessionId = 'sess-other';
+  const otherRes = validateRoundtripSummary(otherSession);
+  assert.equal(otherRes.ok, false);
+  assert.ok(otherRes.errors.some(e => e.includes('run3: restored sessionId mismatch')));
+});
+
+test('R5 request accounting: post-restart conversation/title deltas and final drift are rejected', () => {
+  const fewerTitles = makeValidSummary();
+  fewerTitles.mockBeforeFinalRestart = { totalRequests: 5, conversationRequests: 5, titleRequests: 0 };
+  fewerTitles.mockSummary = { totalRequests: 5, conversationRequests: 5, titleRequests: 0 };
+  const fewerRes = validateRoundtripSummary(fewerTitles);
+  assert.equal(fewerRes.ok, false);
+  assert.ok(fewerRes.errors.some(e => e.includes('title request count decreased after restart')));
+
+  const wrongDelta = makeValidSummary();
+  wrongDelta.mockBeforeFinalRestart = { totalRequests: 5, conversationRequests: 4, titleRequests: 1 };
+  wrongDelta.mockSummary = { totalRequests: 5, conversationRequests: 4, titleRequests: 1 };
+  const deltaRes = validateRoundtripSummary(wrongDelta);
+  assert.equal(deltaRes.ok, false);
+  assert.ok(deltaRes.errors.some(e => e.includes('expected conversationRequests === 5 after cancellation and reuse')));
+  assert.ok(deltaRes.errors.some(e => e.includes('expected 3 new conversation requests after restart')));
+  assert.ok(deltaRes.errors.some(e => e.includes('expected final conversationRequests === 5')));
+
+  const inconsistentTotal = makeValidSummary();
+  inconsistentTotal.mockBeforeFinalRestart.totalRequests = 7;
+  const totalRes = validateRoundtripSummary(inconsistentTotal);
+  assert.equal(totalRes.ok, false);
+  assert.ok(totalRes.errors.some(e => e.includes('mockBeforeFinalRestart: totalRequests (7) !== conversationRequests + titleRequests (6)')));
+});
+
+test('R5 mock classification: a later turn picks the latest user prompt, not an earlier transcript nonce', () => {
+  const specs = [
+    { id: ROUNDTRIP_PROMPT_IDS.firstTurn, nonce: 'NONCE_TURN_ONE' },
+    { id: ROUNDTRIP_PROMPT_IDS.secondTurn, nonce: 'NONCE_TURN_TWO' },
+    { id: ROUNDTRIP_PROMPT_IDS.afterRestore, nonce: 'NONCE_TURN_THREE' },
+  ];
+  const secondTurnBody = JSON.stringify({
+    messages: [
+      { role: 'user', content: [{ type: 'text', text: 'Please reply with token NONCE_TURN_ONE' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'answer one' }] },
+      { role: 'user', content: [{ type: 'text', text: 'Please reply with token NONCE_TURN_TWO' }] },
+    ],
+  });
+  assert.equal(findMockPrompt(secondTurnBody, specs)?.id, ROUNDTRIP_PROMPT_IDS.secondTurn);
+  assert.deepEqual(classifyMockRequestDetailed(secondTurnBody, specs), {
+    kind: 'conversation',
+    promptId: ROUNDTRIP_PROMPT_IDS.secondTurn,
+  });
+
+  const thirdTurnBody = JSON.stringify({
+    messages: [
+      { role: 'user', content: 'Please reply with token NONCE_TURN_ONE' },
+      { role: 'assistant', content: 'answer one' },
+      { role: 'user', content: 'Please reply with token NONCE_TURN_TWO' },
+      { role: 'assistant', content: 'answer two' },
+      { role: 'user', content: [{ type: 'text', text: 'Please reply with token NONCE_TURN_THREE' }] },
+    ],
+  });
+  assert.equal(findMockPrompt(thirdTurnBody, specs)?.id, ROUNDTRIP_PROMPT_IDS.afterRestore);
+
+  const titleBody = JSON.stringify({
+    messages: [{ role: 'user', content: 'Generate a concise title for: NONCE_TURN_TWO' }],
+  });
+  assert.deepEqual(classifyMockRequestDetailed(titleBody, specs), { kind: 'title', promptId: null });
+  assert.deepEqual(classifyMockRequestDetailed('{"messages":[]}', specs), { kind: 'auxiliary', promptId: null });
+});
+
+test('R5 history extraction: labels durable user/assistant/turn-end events and ignores injected context', () => {
+  const specs = [
+    { id: 'turn1', nonce: 'P1', partialToken: 'PA1', finalToken: 'FA1' },
+    { id: 'turn4', nonce: 'P4', partialToken: 'PA4', finalToken: 'FA4' },
+    { id: 'turn5', nonce: 'P5', partialToken: 'PA5', finalToken: 'FA5' },
+  ];
+  const eventsPage = {
+    records: [
+      { type: 'event', event: { type: 'turn/start', seq: 0, data: { turn: 1 } } },
+      { type: 'event', event: { type: 'user/message', seq: 1, data: { role: 'user', source: { kind: 'runtime-context' }, content: [{ type: 'text', text: 'Current working directory: /tmp' }] } } },
+      { type: 'event', event: { type: 'user/message', seq: 2, data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Please reply with token P1' }] } } },
+      { type: 'event', event: { type: 'assistant/message', seq: 3, data: { turn: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'PA1 FA1' }] } } } },
+      { type: 'event', event: { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } } },
+      { type: 'event', event: { type: 'user/message', seq: 5, data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Please reply with token P4' }] } } },
+      { type: 'event', event: { type: 'assistant/message', seq: 6, data: { turn: 4, interrupted: true, message: { role: 'assistant', content: [{ type: 'text', text: 'PA4' }] } } } },
+      { type: 'event', event: { type: 'turn/end', seq: 7, data: { turn: 4, reason: { kind: 'aborted', reason: { kind: 'user' } } } } },
+      { type: 'event', event: { type: 'user/message', seq: 8, data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Please reply with token P5' }] } } },
+      { type: 'event', event: { type: 'assistant/message', seq: 9, data: { turn: 5, message: { role: 'assistant', content: [{ type: 'text', text: 'PA5 FA5' }] } } } },
+      { type: 'event', event: { type: 'turn/end', seq: 10, data: { turn: 5, reason: { kind: 'completed' } } } },
+    ],
+  };
+  const history = summarizeSessionHistory(eventsPage, specs);
+  assert.deepEqual(history.order, [
+    'user:turn1',
+    'assistant:turn1:complete',
+    'turnEnd:1:completed',
+    'user:turn4',
+    'assistant:turn4:interrupted',
+    'turnEnd:4:aborted:user',
+    'user:turn5',
+    'assistant:turn5:complete',
+    'turnEnd:5:completed',
+  ]);
+  assert.deepEqual(summarizeSessionHistory({ records: [] }, specs), { order: [] });
+  assert.deepEqual(summarizeSessionHistory(null, specs), { order: [] });
 });
