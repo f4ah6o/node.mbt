@@ -3535,6 +3535,10 @@
     "group": "sqlite",
     "sha256": "e3f2b3c8a4046b1541936637cf48f86458221428f7f07522d7535a6b7c152525"
   },
+  "test-sqlite-diagnostic-channel-exit.js": {
+    "group": "sqlite",
+    "sha256": "a4f6d9116ac4a4bda07e1ad41ccf5cfaa4feb5061546b37937f8a40aca8c0c49"
+  },
   "test-sqlite-diagnostic-channel.js": {
     "group": "sqlite",
     "sha256": "406e2f80e45f50edcc37ec82191afc14aa171751b7506e87dafa6638dc444473"
@@ -3551,6 +3555,10 @@
     "group": "sqlite",
     "sha256": "ea8ad5270487609496160db0d2669a69d4ef5a8245ca29d4a886fd9925f1a857"
   },
+  "test-sqlite-statement-binding-reentry.js": {
+    "group": "sqlite",
+    "sha256": "efae99966124705733dc70e2f25882745d13aca7ba6a3cdd8e8e04de6c034a7c"
+  },
   "test-sqlite-statement-columns.js": {
     "group": "sqlite",
     "sha256": "3665e78f393348df305ffef0bf97a6f65ec18472aaed7c89de2a8fdb306c6b14"
@@ -3566,6 +3574,10 @@
   "test-sqlite-typed-array-and-data-view.js": {
     "group": "sqlite",
     "sha256": "2ccb0a7bb0460ce1144bb188212ce5be02165aba8419256310f5fe5ddbfb7a80"
+  },
+  "test-sqlite-udf-close.js": {
+    "group": "sqlite",
+    "sha256": "0645120acd98a3264a96944c77050c4783c9be34cbb9580c6710b3d5707cc328"
   },
   "test-stream-auto-destroy.js": {
     "group": "stream",

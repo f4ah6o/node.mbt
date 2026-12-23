@@ -218,3 +218,34 @@ console.log(result.prepare('SELECT length(data) AS n FROM images WHERE id=?').ge
 result.close()
 db.close()
 """}
+
+case('scalar_functions', r"""
+db.exec("CREATE TABLE items(id INTEGER, label TEXT, raw BLOB); INSERT INTO items VALUES (1, 'one', X'0102'), (2, NULL, X'030405')")
+db.function('arity2', (a, b) => `${a}:${b}`)
+db.function('sum_varargs', { varargs: true }, (...xs) => xs.reduce((acc, x) => acc + (x ?? 0), 0))
+db.function('echo_null', (x) => x === null ? null : x)
+db.function('big_add', { useBigIntArguments: true }, (a, b) => a + b)
+db.function('blob_len', (b) => b instanceof Uint8Array ? b.byteLength : -1)
+db.function('make_blob', () => new Uint8Array([9, 8, 7]))
+db.function('make_view', () => new DataView(new Uint8Array([4, 5, 6, 7]).buffer, 1, 2))
+db.function('boom', () => { throw new TypeError('udf-boom') })
+db.function('helper_lookup', (id) => {
+  const helper = db.prepare('SELECT label FROM items WHERE id = ?')
+  const row = helper.get(id)
+  helper.close()
+  return row ? row.label : null
+})
+rows(db.prepare("SELECT arity2('a', 'b') AS a2, sum_varargs(1, 2, 3, 4) AS sv, echo_null(NULL) AS en").get())
+{
+  const st = db.prepare('SELECT big_add(9007199254740993, 2) AS b')
+  st.setReadBigInts(true)
+  const r = st.get()
+  console.log(typeof r.b, String(r.b))
+}
+rows(db.prepare('SELECT blob_len(raw) AS bl, make_blob() AS mb, make_view() AS mv FROM items ORDER BY id').all())
+rows(db.prepare('SELECT helper_lookup(id) AS lbl FROM items ORDER BY id').all())
+outcome(() => db.prepare('SELECT arity2(1)').get())
+outcome(() => db.prepare('SELECT boom()').get())
+db.close()
+outcome(() => db.function('after_close', () => 1))
+""")
