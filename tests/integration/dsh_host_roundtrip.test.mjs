@@ -332,6 +332,13 @@ test('R3 diagnostics: retain uv_loop_close rc for both error (-16) and explicit 
     observed: true,
     rc: -16,
     error: 'resource busy or locked',
+    eventCount: 1,
+    successCount: 0,
+    failureCount: 1,
+    failures: [{ rc: -16, error: 'resource busy or locked' }],
+    truncated: false,
+    lastRc: -16,
+    lastError: 'resource busy or locked',
   });
 
   const s = makeValidSummary();
@@ -342,7 +349,18 @@ test('R3 diagnostics: retain uv_loop_close rc for both error (-16) and explicit 
 
   // Explicit rc=0 in diagnostic build is distinguishable from unobserved stderr
   const okDiag = summarizeChildOutput('', 'node-mbt: uv_loop_close returned 0 (OK)');
-  assert.deepEqual(okDiag.uvLoopClose, { observed: true, rc: 0, error: null });
+  assert.deepEqual(okDiag.uvLoopClose, {
+    observed: true,
+    rc: 0,
+    error: null,
+    eventCount: 1,
+    successCount: 1,
+    failureCount: 0,
+    failures: [],
+    truncated: false,
+    lastRc: 0,
+    lastError: null,
+  });
   assert.equal(summarizeChildOutput('', '').uvLoopClose, undefined);
 });
 

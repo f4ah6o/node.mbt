@@ -735,6 +735,154 @@ for (const [label, mutate] of [
   });
 }
 
+// Round 2 A1: diagnostics are mandatory evidence, not optional decoration.
+for (const [label, mutate] of [
+  ['missing run1 diagnostics', x => { delete x.hostSummary.run1.diagnostics; }],
+  ['missing run2 diagnostics', x => { delete x.hostSummary.run2.diagnostics; }],
+  ['null run1 diagnostics', x => { x.hostSummary.run1.diagnostics = null; }],
+  ['empty diagnostics object', x => { x.hostSummary.run1.diagnostics = {}; }],
+  ['array diagnostics', x => { x.hostSummary.run2.diagnostics = []; }],
+  ['string boolean flag', x => { x.hostSummary.run1.diagnostics.stderrHasUnhandledError = 'false'; }],
+  ['missing required stdoutBytes', x => { delete x.hostSummary.run1.diagnostics.stdoutBytes; }],
+  ['missing required stderrLines', x => { delete x.hostSummary.run2.diagnostics.stderrLines; }],
+  ['invalid quickjsLeaks shape', x => { x.hostSummary.run1.diagnostics.quickjsLeaks = { observed: true, count: 0 }; }],
+]) {
+  test('A1 diagnostics: ' + label + ' blocks adoption', () => {
+    const input = makeBaseInput();
+    mutate(input);
+    const res = evaluateNodeMbtEvidence(input);
+    assert.equal(res.adoptionAllowed, false, label);
+    assert.equal(res.classification, 'diagnostic-only', label);
+  });
+}
+
+test('A1 diagnostics: valid normal-build and diagnostic-build diagnostics are accepted', () => {
+  const normal = makeBaseInput();
+  normal.hostSummary.run1.diagnostics = summarizeChildOutput('', '');
+  normal.hostSummary.run2.diagnostics = summarizeChildOutput('', '');
+  assert.equal(evaluateNodeMbtEvidence(normal).adoptionAllowed, true);
+
+  const diagBuild = makeBaseInput();
+  const diag = summarizeChildOutput(
+    '',
+    'nm-relink: mod_id=9 idx=40 old_id=682 old_origin=8 new_id=900 new_origin=3\n' +
+      'node-mbt: uv_loop_close returned 0 (OK)\n',
+  );
+  diagBuild.hostSummary.run1.diagnostics = diag;
+  diagBuild.hostSummary.run2.diagnostics = diag;
+  assert.equal(evaluateNodeMbtEvidence(diagBuild).adoptionAllowed, true);
+});
+
+// Round 2 A2: any native teardown failure must survive later success events.
+test('A2 uv_loop_close: failure followed by success still blocks adoption', () => {
+  const input = makeBaseInput();
+  input.hostSummary.run1.diagnostics = summarizeChildOutput(
+    '',
+    'node-mbt: uv_loop_close returned -16 (busy)\n' +
+      'node-mbt: uv_loop_close returned 0 (OK)',
+  );
+  assert.equal(input.hostSummary.run1.diagnostics.uvLoopClose.rc, -16);
+  assert.equal(input.hostSummary.run1.diagnostics.uvLoopClose.failureCount, 1);
+  assert.equal(input.hostSummary.run1.diagnostics.uvLoopClose.successCount, 1);
+  const res = evaluateNodeMbtEvidence(input);
+  assert.equal(res.adoptionAllowed, false);
+  assert.equal(res.document.checks.find(c => c.id === 'node.host.cleanExit').status, 'FAIL');
+});
+
+test('A2 uv_loop_close: success followed by failure, multiple failures, and run2-only failure are rejected', () => {
+  const cases = [
+    'node-mbt: uv_loop_close returned 0 (OK)\nnode-mbt: uv_loop_close returned -16 (busy)',
+    'node-mbt: uv_loop_close returned -16 (busy)\nnode-mbt: uv_loop_close returned -16 (busy)',
+  ];
+  for (const stderr of cases) {
+    const input = makeBaseInput();
+    input.hostSummary.run2.diagnostics = summarizeChildOutput('', stderr);
+    const res = evaluateNodeMbtEvidence(input);
+    assert.equal(res.adoptionAllowed, false, stderr);
+    assert.equal(res.classification, 'diagnostic-only');
+  }
+});
+
+test('A2 uv_loop_close: multiple successes remain clean; failures beyond the sample limit stay fatal', () => {
+  const clean = makeBaseInput();
+  clean.hostSummary.run1.diagnostics = summarizeChildOutput(
+    '',
+    'node-mbt: uv_loop_close returned 0 (OK)\n'.repeat(25),
+  );
+  assert.equal(clean.hostSummary.run1.diagnostics.uvLoopClose.failureCount, 0);
+  assert.equal(clean.hostSummary.run1.diagnostics.uvLoopClose.eventCount, 25);
+  assert.equal(evaluateNodeMbtEvidence(clean).adoptionAllowed, true);
+
+  const many = makeBaseInput();
+  many.hostSummary.run2.diagnostics = summarizeChildOutput(
+    '',
+    'node-mbt: uv_loop_close returned -16 (busy)\n'.repeat(25),
+  );
+  const uv = many.hostSummary.run2.diagnostics.uvLoopClose;
+  assert.equal(uv.failureCount, 25);
+  assert.equal(uv.failures.length, 20);
+  assert.equal(uv.truncated, true);
+  assert.equal(uv.rc, -16);
+  assert.equal(evaluateNodeMbtEvidence(many).adoptionAllowed, false);
+
+  const late = makeBaseInput();
+  late.hostSummary.run1.diagnostics = summarizeChildOutput(
+    '',
+    'node-mbt: uv_loop_close returned 0 (OK)\n'.repeat(25) +
+      'node-mbt: uv_loop_close returned -16 (busy)\n',
+  );
+  assert.equal(late.hostSummary.run1.diagnostics.uvLoopClose.failureCount, 1);
+  assert.equal(evaluateNodeMbtEvidence(late).adoptionAllowed, false);
+});
+
+test('A2 QuickJS leak totals aggregate across repeated summaries instead of taking the last value', () => {
+  const diag = summarizeChildOutput(
+    '',
+    'nm-leak: summary total=2 truncated=0\nnm-leak: summary total=0 truncated=0\n',
+  );
+  assert.equal(diag.quickjsLeaks.count, 2);
+  const input = makeBaseInput();
+  input.hostSummary.run1.diagnostics = diag;
+  assert.equal(evaluateNodeMbtEvidence(input).adoptionAllowed, false);
+});
+
+// Round 2 A3: reject confirmed unhandled failures, preserve handled/benign logs.
+for (const stderr of [
+  'Uncaught Error: crash',
+  'Uncaught TypeError: bad',
+  'UnhandledPromiseRejection: Error: boom',
+  'UnhandledPromiseRejectionWarning: Error: boom',
+  'Unhandled rejection: Error: boom',
+  "Unhandled 'error' event",
+  'node:internal/process/promises:123',
+]) {
+  test('A3 unhandled diagnostics: ' + JSON.stringify(stderr) + ' blocks adoption', () => {
+    const input = makeBaseInput();
+    input.hostSummary.run1.diagnostics = summarizeChildOutput('', stderr);
+    assert.equal(input.hostSummary.run1.diagnostics.stderrHasUnhandledError, true);
+    const res = evaluateNodeMbtEvidence(input);
+    assert.equal(res.adoptionAllowed, false);
+    assert.equal(res.document.checks.find(c => c.id === 'node.host.cleanExit').status, 'FAIL');
+    assert.match(res.document.checks.find(c => c.id === 'node.host.roundtrip').detail, /unhandled runtime failure/);
+  });
+}
+
+for (const stderr of [
+  'Error: handled failure\n    at app.js:1:1',
+  'ERR_FAKE_BENIGN_VALUE',
+  'console.error("ERR_FAKE_BENIGN")',
+  '(node:1) Warning: application warning mentions ERR_FAKE',
+  'node-mbt: uv_loop_close returned 0 (OK)',
+  'nm-relink: mod_id=1 idx=2 old_id=3 old_origin=4 new_id=5 new_origin=6',
+]) {
+  test('A3 unhandled diagnostics: benign/handled output is preserved: ' + JSON.stringify(stderr), () => {
+    const input = makeBaseInput();
+    input.hostSummary.run1.diagnostics = summarizeChildOutput('', stderr);
+    assert.equal(input.hostSummary.run1.diagnostics.stderrHasUnhandledError, false);
+    assert.equal(evaluateNodeMbtEvidence(input).adoptionAllowed, true);
+  });
+}
+
 // Per-phase executable identity: each phase must independently match the normal
 // binary SHA-256 and size; no single field (e.g. summary.same_binary) is trusted.
 for (const [label, mutate] of [
