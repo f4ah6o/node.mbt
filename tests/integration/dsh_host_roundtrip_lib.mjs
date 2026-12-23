@@ -159,10 +159,10 @@ const MAX_DIAGNOSTIC_SAMPLES = 20;
 // token or an application-logged `Error:` with a stack is ambiguous and can
 // be legitimate output, so it is not treated as proof of an unhandled error.
 const CONFIRMED_UNHANDLED_LINE_RE =
-  /^(?:Uncaught(?:\s+\(in promise\))?\b|Unhandled(?:PromiseRejection(?:Warning)?|Rejection|Error)\b|Unhandled\s+rejection\b|Unhandled ['"]error['"] event\b)/i;
+  /^(?:Uncaught(?:\s+\(in promise\))?\b|Unhandled(?:PromiseRejection(?:Warning)?|Rejection|Error)\b|Unhandled\s+rejection\b)/i;
 const CONFIRMED_UNHANDLED_INTERNAL_RE =
   /^(?:node:internal\/process\/promises:\d+|triggerUncaughtException\b)/;
-const CONFIRMED_UNHANDLED_ERROR_EVENT_RE = /\bUnhandled ['"]error['"] event\b/;
+const CONFIRMED_UNHANDLED_ERROR_EVENT_RE = /^throw er;\s*\/\/\s*Unhandled ['"]error['"] event$/;
 const STRUCTURED_DIAGNOSTIC_RE = /^(?:nm-leak:|\[nm-leak\]|nm-relink:|node-mbt:\s+uv_loop_close\b)/;
 
 export function classifyUnhandledRuntimeFailure(stderrText) {
@@ -175,7 +175,7 @@ export function classifyUnhandledRuntimeFailure(stderrText) {
     // runtime prefixes so actual warning output is classified too.
     const line = trimmed
       .replace(/^\(node:\d+\)\s+/, '')
-      .replace(/^\[[A-Z0-9_]+\]\s+/, '');
+      .replace(/^\[(?:ERR_[A-Z0-9_]+|DEP\d+)\]\s+/, '');
     if (!line) return false;
     return CONFIRMED_UNHANDLED_LINE_RE.test(line) ||
       CONFIRMED_UNHANDLED_INTERNAL_RE.test(line) ||
@@ -215,7 +215,7 @@ export function summarizeChildOutput(stdoutText, stderrText) {
 
   for (const rawLine of allLines) {
     const line = rawLine.trim();
-    if (!line || SENSITIVE_LINE_RE.test(line)) continue;
+    if (!line) continue;
 
     const gcMatch = NM_LEAK_GC_RE.exec(line);
     if (gcMatch) {
@@ -297,6 +297,14 @@ export function summarizeChildOutput(stdoutText, stderrText) {
       }
       if (stderrAssertionLines.length < 40) stderrAssertionLines.push(line.slice(0, 200));
       else assertionLinesTruncated = true;
+      continue;
+    }
+
+    if (SENSITIVE_LINE_RE.test(line)) {
+      // Valid structured diagnostics above use fixed fields and are safe to
+      // aggregate. A malformed structured line is still counted, but its raw
+      // text is never retained when it looks like it may contain a secret.
+      if (STRUCTURED_DIAGNOSTIC_RE.test(line)) malformedStructuredDiagnosticLines += 1;
       continue;
     }
 

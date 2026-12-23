@@ -906,6 +906,18 @@ test('A2 malformed structured diagnostic lines are preserved as failures', () =>
   const uvInput = makeBaseInput();
   uvInput.hostSummary.run2.diagnostics = uv;
   assert.equal(evaluateNodeMbtEvidence(uvInput).adoptionAllowed, false);
+
+  for (const line of [
+    'nm-leak: this-is-not-a-valid-record cookie',
+    'node-mbt: uv_loop_close returned nonsense https://example.test/x',
+  ]) {
+    const sensitive = summarizeChildOutput('', line + '\n');
+    assert.equal(sensitive.malformedStructuredDiagnosticLines, 1, line);
+    assert.equal(sensitive.stderrAssertionLines, undefined, 'sensitive raw line must not be retained');
+    const sensitiveInput = makeBaseInput();
+    sensitiveInput.hostSummary.run1.diagnostics = sensitive;
+    assert.equal(evaluateNodeMbtEvidence(sensitiveInput).adoptionAllowed, false, line);
+  }
 });
 
 // Round 2 A3: reject confirmed unhandled failures, preserve handled/benign logs.
@@ -915,7 +927,6 @@ for (const stderr of [
   'UnhandledPromiseRejection: Error: boom',
   'UnhandledPromiseRejectionWarning: Error: boom',
   'Unhandled rejection: Error: boom',
-  "Unhandled 'error' event",
   'node:internal/process/promises:123',
   '(node:1234) UnhandledPromiseRejectionWarning: Error: boom',
   '(node:1234) [ERR_UNHANDLED_REJECTION] UnhandledPromiseRejection: Error: boom',
@@ -937,6 +948,10 @@ for (const stderr of [
   'ERR_FAKE_BENIGN_VALUE',
   'console.error("ERR_FAKE_BENIGN")',
   '(node:1) Warning: application warning mentions ERR_FAKE',
+  "Unhandled 'error' event recovered by application handler",
+  "(node:1) Warning: application warning mentions Unhandled 'error' event handling",
+  "(node:1) [DEP0123] DeprecationWarning: docs mention Unhandled 'error' event",
+  '[WARN] Uncaught exception recovered by fallback',
   'node-mbt: uv_loop_close returned 0 (OK)',
   'nm-relink: mod_id=1 idx=2 old_id=3 old_origin=4 new_id=5 new_origin=6',
 ]) {
