@@ -21,3 +21,22 @@ for (const args of [
     } catch (e) { console.log(JSON.stringify([e.name, e.code, e.message])); }
   }
 }
+// allowNegative applies to strict parsing as well, and a valueless --no-X
+// token is stored as X: false even when an option named no-X exists.
+for (const [args, optionSet, config] of [
+  [['--no-color'], { color: { type: 'boolean' }, 'no-color': { type: 'boolean' } },
+    { allowNegative: true, tokens: true }],
+  [['--no-color'], { 'no-color': { type: 'boolean' } }, { allowNegative: true }],
+  [['--no-color'], { 'no-color': { type: 'boolean' } }, { strict: false, allowNegative: true }],
+  [['--no-color'], { 'no-color': { type: 'boolean' } }, { allowNegative: true, tokens: true }],
+  [['-c'], { 'no-cache': { type: 'boolean', short: 'c' } }, { allowNegative: true, tokens: true }],
+  [['--no-color=red'], { 'no-color': { type: 'boolean' }, color: { type: 'boolean' } },
+    { allowNegative: true }],
+  [['--no-color'], { 'no-color': { type: 'string' } }, { allowNegative: true }],
+  [['--no-__proto__'], {}, { strict: false, allowNegative: true }],
+  [['--a"b'], {}, { allowPositionals: true }]
+]) {
+  try {
+    console.log(JSON.stringify(parseArgs({ args, options: optionSet, ...config })));
+  } catch (e) { console.log(JSON.stringify([e.name, e.code, e.message])); }
+}
