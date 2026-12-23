@@ -12,6 +12,7 @@ import {
   classifyMockRequestDetailed,
   classifyMockRequest,
   findMockPrompt,
+  openSessionFollowObserver,
   redactSecrets,
   summarizeChildOutput,
   summarizeSessionHistory,
@@ -136,6 +137,7 @@ function makeValidSummary() {
         mockConversationRequests: 4,
         providerRequestObserved: true,
         providerPartialSent: true,
+        hostPartialObserved: true,
         providerStreamClosed: true,
         userMessagePresent: true,
         assistantHasPartial: true,
@@ -173,6 +175,45 @@ function makeValidSummary() {
         newMockTotalRequests: 0,
       },
       diagnostics: summarizeChildOutput('', ''),
+    },
+    concurrentScenario: {
+      label: 'concurrent-two-sessions',
+      code: 0,
+      signal: null,
+      workError: null,
+      events: [
+        { ok: true, type: 'starting', runId: '44444444-4444-4444-8444-444444444444' },
+        { ok: true, type: 'ready', url: 'http://127.0.0.1:41237' },
+      ],
+      scenario: {
+        workspaceId: 'ws-c1',
+        sessionA: 'sess-a',
+        sessionB: 'sess-b',
+        bothSessionsListed: true,
+        mockConversationRequests: 2,
+        cancelled: {
+          promptAccepted: true,
+          cancelAccepted: true,
+          waitReason: 'idle',
+          running: false,
+          providerPartialSent: true,
+          hostPartialObserved: true,
+          providerStreamClosed: true,
+          userMessagePresent: true,
+          assistantHasPartial: true,
+          assistantHasFinal: false,
+          otherSessionLeaked: false,
+        },
+        completed: {
+          promptAccepted: true,
+          waitReason: 'idle',
+          running: false,
+          userMessagePresent: true,
+          assistantHasPartial: true,
+          assistantHasFinal: true,
+          otherSessionLeaked: false,
+        },
+      },
     },
     mockSummary: {
       totalRequests: 6,
@@ -686,6 +727,7 @@ test('R5 streaming cancellation: every required abort signal must be verified', 
     ['promptAccepted', false, 'cancellation prompt was not accepted'],
     ['providerRequestObserved', false, 'mock provider did not observe'],
     ['providerPartialSent', false, 'did not flush the partial streaming token'],
+    ['hostPartialObserved', false, 'DSH Host did not observe the streamed partial delta'],
     ['providerStreamClosed', false, 'stream was not closed after cancellation'],
     ['userMessagePresent', false, 'missing cancellation user prompt'],
     ['assistantHasPartial', false, 'missing interrupted partial assistant response'],
@@ -886,4 +928,158 @@ test('R5 history extraction: labels durable user/assistant/turn-end events and i
   ]);
   assert.deepEqual(summarizeSessionHistory({ records: [] }, specs), { order: [] });
   assert.deepEqual(summarizeSessionHistory(null, specs), { order: [] });
+});
+
+test('openSessionFollowObserver: deterministically observes partial deltas across varied intervals', async () => {
+  for (const delayMs of [0, 30, 120]) {
+    let sentOpen = null;
+    class FakeWebSocket extends EventTarget {
+      constructor(url, opts) {
+        super();
+        this.url = url;
+        this.opts = opts;
+        this.readyState = 0;
+        queueMicrotask(() => {
+          this.readyState = 1;
+          this.dispatchEvent(new Event('open'));
+        });
+      }
+      send(raw) {
+        const msg = JSON.parse(raw);
+        if (msg.type === 'open') {
+          sentOpen = msg;
+          queueMicrotask(() => {
+            this.dispatchEvent(new MessageEvent('message', {
+              data: JSON.stringify({
+                type: 'item',
+                streamId: msg.streamId,
+                value: { type: 'snapshot', cursor: 1, records: [], hasMore: false, projections: {} },
+              }),
+            }));
+          });
+          setTimeout(() => {
+            if (this.readyState !== 1) return;
+            this.dispatchEvent(new MessageEvent('message', {
+              data: JSON.stringify({
+                type: 'item',
+                streamId: msg.streamId,
+                value: {
+                  type: 'assistant-stream',
+                  frame: { type: 'chunk', chunk: { text: `PARTIAL_TOKEN_${delayMs}` } },
+                },
+              }),
+            }));
+          }, delayMs);
+        }
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+
+    const obs = await openSessionFollowObserver('http://127.0.0.1:41234', 'sec123', 'sess-1', {
+      readyTimeoutMs: 2000,
+      WebSocketImpl: FakeWebSocket,
+    });
+    assert.equal(sentOpen.endpoint, 'session/follow');
+    assert.equal(sentOpen.payload.args.request.assistantStream, true);
+    const res = await obs.waitForToken(`PARTIAL_TOKEN_${delayMs}`, 2000);
+    obs.close();
+    assert.equal(res.observed, true);
+    assert.equal(res.source, 'assistant-stream');
+    assert.equal(res.reason, null);
+  }
+});
+
+test('openSessionFollowObserver: returns explicit failure reasons on timeout, stream error, and premature end', async () => {
+  const makeFakeWs = onOpenMsg => class FakeWebSocket extends EventTarget {
+    constructor() {
+      super();
+      this.readyState = 0;
+      queueMicrotask(() => {
+        this.readyState = 1;
+        this.dispatchEvent(new Event('open'));
+      });
+    }
+    send(raw) {
+      const msg = JSON.parse(raw);
+      if (msg.type === 'open') {
+        queueMicrotask(() => {
+          this.dispatchEvent(new MessageEvent('message', {
+            data: JSON.stringify({
+              type: 'item',
+              streamId: msg.streamId,
+              value: { type: 'snapshot', cursor: 1, records: [], hasMore: false, projections: {} },
+            }),
+          }));
+          onOpenMsg(this, msg.streamId);
+        });
+      }
+    }
+    close() { this.readyState = 3; }
+  };
+
+  const obsTimeout = await openSessionFollowObserver('http://127.0.0.1:41234', 'sec', 's1', {
+    WebSocketImpl: makeFakeWs(() => {}),
+  });
+  const timeoutRes = await obsTimeout.waitForToken('NEVER_ARRIVES', 40);
+  obsTimeout.close();
+  assert.equal(timeoutRes.observed, false);
+  assert.equal(timeoutRes.reason, 'timeout-after-40ms');
+
+  const obsErr = await openSessionFollowObserver('http://127.0.0.1:41234', 'sec', 's1', {
+    WebSocketImpl: makeFakeWs((ws, streamId) => {
+      setTimeout(() => {
+        ws.dispatchEvent(new MessageEvent('message', {
+          data: JSON.stringify({
+            type: 'error',
+            streamId,
+            error: { code: 'session/not-found', message: 'gone', details: {} },
+          }),
+        }));
+      }, 10);
+    }),
+  });
+  const errRes = await obsErr.waitForToken('TOKEN', 1000);
+  obsErr.close();
+  assert.equal(errRes.observed, false);
+  assert.equal(errRes.reason, 'stream-error:session/not-found:gone');
+
+  const obsEnd = await openSessionFollowObserver('http://127.0.0.1:41234', 'sec', 's1', {
+    WebSocketImpl: makeFakeWs((ws, streamId) => {
+      setTimeout(() => {
+        ws.dispatchEvent(new MessageEvent('message', {
+          data: JSON.stringify({ type: 'end', streamId }),
+        }));
+      }, 10);
+    }),
+  });
+  const endRes = await obsEnd.waitForToken('TOKEN', 1000);
+  obsEnd.close();
+  assert.equal(endRes.observed, false);
+  assert.equal(endRes.reason, 'stream-ended');
+});
+
+test('validateRoundtripSummary: rejects concurrentScenario failures and cross-session leakage', () => {
+  const missing = makeValidSummary();
+  delete missing.concurrentScenario;
+  assert.equal(validateRoundtripSummary(missing).ok, false);
+
+  const sameId = makeValidSummary();
+  sameId.concurrentScenario.scenario.sessionB = sameId.concurrentScenario.scenario.sessionA;
+  const sameRes = validateRoundtripSummary(sameId);
+  assert.equal(sameRes.ok, false);
+  assert.ok(sameRes.errors.some(e => e.includes('distinct sessions')));
+
+  const leaked = makeValidSummary();
+  leaked.concurrentScenario.scenario.cancelled.otherSessionLeaked = true;
+  const leakedRes = validateRoundtripSummary(leaked);
+  assert.equal(leakedRes.ok, false);
+  assert.ok(leakedRes.errors.some(e => e.includes('leaked tokens from sibling session')));
+
+  const unobs = makeValidSummary();
+  unobs.concurrentScenario.scenario.cancelled.hostPartialObserved = false;
+  const unobsRes = validateRoundtripSummary(unobs);
+  assert.equal(unobsRes.ok, false);
+  assert.ok(unobsRes.errors.some(e => e.includes('did not observe partial delta')));
 });
