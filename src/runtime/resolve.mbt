@@ -636,16 +636,21 @@ fn Resolver::try_node_modules(
     if (self.kind)(root) != 2 {
       return None
     }
+    // Derive any URL suffix from the package-relative subpath, never from the
+    // absolute filesystem prefix (which may itself contain '?' or '#').
+    let (sub_path, suffix) = target_parts(sub)
+    let lookup_id = if sub_path == "." {
+      name
+    } else {
+      name + sub_path[1:].to_owned()
+    }
+    let lookup_path = below(modules, lookup_id)
     if sub == "." {
-      match self.as_directory(path) {
+      match self.as_directory(lookup_path) {
         Found(file) => return Some((self.real)(file))
         _ => return Some(Resolver::missing(id, parent, true, cjs_error=cjs_error))
       }
     }
-    // ESM-style package subpaths may carry a URL suffix. Node keeps the
-    // suffix for package-name/exports matching, but filesystem lookup uses
-    // the path before the first '?'/'#'; CJS error mode strips the suffix.
-    let (lookup_path, suffix) = target_parts(path)
     let resolved = self.exact(lookup_path, parent, true, meta, cjs_error=cjs_error)
     return Some(if !cjs_error && !suffix.is_empty() && !resolved.has_prefix("node:") {
       resolved + "\u0000" + suffix

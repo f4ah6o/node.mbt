@@ -173,6 +173,23 @@ const hold = await new Promise(()=>{})
 })
 
 CASES.update({
+    "package-ancestor-special-path": {
+        "__entry__": "project#1/main.mjs",
+        "project#1/package.json": '{"name":"host","type":"module"}',
+        "project#1/main.mjs": "import sub from 'ext/sub.js'\nconsole.log(sub)\n",
+        "project#1/node_modules/ext/package.json": '{"name":"ext"}',
+        "project#1/node_modules/ext/sub.js": "export default 'ok-js'",
+    },
+    "package-ancestor-question-path": {
+        "__entry__": "project?2/main.mjs",
+        "project?2/package.json": '{"name":"host","type":"module"}',
+        "project?2/main.mjs": "import sub from 'ext/sub.js'\nconsole.log(sub)\n",
+        "project?2/node_modules/ext/package.json": '{"name":"ext"}',
+        "project?2/node_modules/ext/sub.js": "export default 'ok-js'",
+    },
+})
+
+CASES.update({
     "package-resolution-edges": {
         "main.mjs": r"""
 import {createRequire} from 'node:module'
