@@ -30,6 +30,17 @@ for (const source of [null, undefined, 'abc', 42, { a: 1, b: 2, c: 3, [Symbol('e
 }
 show(assignments);
 show([util.isArray([]), util.isArray({}), util.isArray(null)]);
-const target = function named(a) { return a; };
-const bound = target.bind(null, 1);
-show([Function.prototype.toString.call(bound), bound.toString(), bound.name]);
+const boundTarget = function named(a) { return a; };
+const bound = boundTarget.bind(null, 1);
+const boundAsync = (async function asyncNamed() {}).bind(null);
+const boundGenerator = (function* generatorNamed() {}).bind(null);
+const boundClass = class ClassNamed {}.bind(null);
+const renamedBound = boundTarget.bind(null);
+Object.defineProperty(renamedBound, 'name', { value: 'custom' });
+show([
+  Function.prototype.toString.call(bound), bound.toString(), bound.name,
+  Function.prototype.toString.call(boundAsync),
+  Function.prototype.toString.call(boundGenerator),
+  Function.prototype.toString.call(boundClass),
+  Function.prototype.toString.call(renamedBound), renamedBound.name,
+]);
