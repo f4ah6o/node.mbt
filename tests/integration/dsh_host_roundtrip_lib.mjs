@@ -158,8 +158,19 @@ const MAX_DIAGNOSTIC_SAMPLES = 20;
 // Only confirmed unhandled-failure markers are fatal here. A bare `ERR_*`
 // token or an application-logged `Error:` with a stack is ambiguous and can
 // be legitimate output, so it is not treated as proof of an unhandled error.
-const CONFIRMED_UNHANDLED_LINE_RE =
-  /^(?:Uncaught\s+(?:\(in promise\)\s+)?(?:[A-Za-z_$][\w$]*)?(?:Error|Exception)\b\s*(?::|$)|Unhandled(?:PromiseRejection(?:Warning)?|Rejection|Error)\b\s*:|Unhandled\s+rejection\s*:)/i;
+const CONFIRMED_UNHANDLED_LINE_RE = new RegExp([
+  // Typed uncaught errors; case-sensitive so aggregate logs such as
+  // "Uncaught exception: 0" are not mistaken for runtime failures. A
+  // formatted coded error can carry an [ERR_*] tag before the colon.
+  '^Uncaught\\s+(?:\\(in promise\\)\\s+)?(?:[A-Z][A-Za-z0-9_$]*)?(?:Error|Exception)\\b(?:\\s+\\[[A-Z0-9_]+\\])?\\s*:',
+  // Exact native fallback in native/host.c when the thrown value cannot be stringified.
+  '^Uncaught JavaScript exception$',
+  // Runtime warning/error names, optionally carrying a code tag.
+  '^Unhandled(?:PromiseRejection(?:Warning)?|Rejection|Error)\\b(?:\\s+\\[[A-Z0-9_]+\\])?\\s*:',
+  // Generic "Unhandled rejection:" is only confirmed when its payload is
+  // error-shaped; aggregate counters such as "Unhandled rejection: 0" remain benign.
+  '^Unhandled\\s+rejection\\s*:\\s*(?:[A-Za-z_$][\\w$]*)?(?:Error|Exception)\\b',
+].join('|'));
 const CONFIRMED_UNHANDLED_INTERNAL_RE =
   /^(?:node:internal\/process\/promises:\d+|triggerUncaughtException\b)/;
 const CONFIRMED_UNHANDLED_ERROR_EVENT_RE = /^throw er;\s*\/\/\s*Unhandled ['"]error['"] event$/;
@@ -601,9 +612,19 @@ function validateDiagnostics(diagnostics, key, errors) {
       if (uv.eventCount !== uv.successCount + uv.failureCount) {
         errors.push(`${key}: diagnostics.uvLoopClose event counts are inconsistent`);
       }
-      const samplesValid = uv.failures.every(entry =>
-        isPlainObject(entry) && Number.isSafeInteger(entry.rc) &&
-        (entry.error === null || typeof entry.error === 'string'));
+      let samplesValid = true;
+      for (let i = 0; i < uv.failures.length; i += 1) {
+        if (!Object.hasOwn(uv.failures, i)) {
+          samplesValid = false;
+          break;
+        }
+        const entry = uv.failures[i];
+        if (!isPlainObject(entry) || !Number.isSafeInteger(entry.rc) ||
+            !(entry.error === null || typeof entry.error === 'string')) {
+          samplesValid = false;
+          break;
+        }
+      }
       if (!samplesValid) {
         errors.push(`${key}: diagnostics.uvLoopClose.failures has invalid entries`);
       }

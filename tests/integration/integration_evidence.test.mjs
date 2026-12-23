@@ -1084,6 +1084,10 @@ for (const [label, mutate] of [
     d.uvLoopClose.lastError = 'busy';
   }],
   ['non-object failure sample', d => { d.uvLoopClose.failures[0] = 'busy'; }],
+  ['sparse first failure sample', d => {
+    d.uvLoopClose.failures.length = 2;
+    delete d.uvLoopClose.failures[0];
+  }],
 ]) {
   test('C uv_loop_close malformed sample: ' + label + ' fails closed without throwing', () => {
     const input = makeBaseInput();
@@ -1117,6 +1121,9 @@ for (const stderr of [
   'Uncaught exceptions handled: 0',
   'Uncaught exception handled: 0',
   'Unhandled rejection counter reset',
+  'Unhandled rejection: 0',
+  'Uncaught exception: 0',
+  'Uncaught exception: handled by caller',
 ]) {
   test('C benign aggregate log is preserved: ' + JSON.stringify(stderr), () => {
     const input = makeBaseInput();
@@ -1130,7 +1137,10 @@ for (const stderr of [
   'Uncaught Error: crash',
   'Uncaught TypeError: bad',
   'Uncaught (in promise) Error: boom',
+  'Uncaught Error [ERR_TEST]: boom',
+  'Uncaught JavaScript exception',
   '(node:1234) UnhandledPromiseRejectionWarning: Error: boom',
+  '(node:1234) UnhandledPromiseRejection [ERR_UNHANDLED_REJECTION]: boom',
   'Unhandled rejection: Error: boom',
   "node:events:497\nthrow er; // Unhandled 'error' event",
   'node:internal/process/promises:123',
