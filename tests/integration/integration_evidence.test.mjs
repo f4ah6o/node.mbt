@@ -418,7 +418,7 @@ function makeKnownDiffVerifyReport() {
           'stream-apps': { PASS: 4 },
           tls: { PASS: 56 },
           'tls-apps': { PASS: 63 },
-          upstream: { PASS: 1330, NOT_RUN: 1, SKIP: 1, CANDIDATE_SKIP: 1, DIFF: 1 },
+          upstream: { PASS: 1351, SKIP: 1, CANDIDATE_SKIP: 1, DIFF: 1 },
           utilities: { PASS: 64 },
           wasm: { PASS: 16 },
           web: { PASS: 34 },
@@ -436,7 +436,7 @@ function makeKnownDiffVerifyReport() {
           landlock: { PASS: 9 },
           'program-name': { PASS: 5 },
           repeated: { PASS: 9 },
-          official: { PASS: 1330, NOT_RUN: 1, SKIP: 1, CANDIDATE_SKIP: 1, DIFF: 1 },
+          official: { PASS: 1351, SKIP: 1, CANDIDATE_SKIP: 1, DIFF: 1 },
           'webpack-cache': { PASS: 16 },
           'zip-interop': { PASS: 3 },
           'standalone-policy': { PASS: 1 },
@@ -453,7 +453,7 @@ function makeKnownDiffVerifyReport() {
   };
 }
 
-test('known-diff gate (positive): all 14 pinned exceptions, clean audits, and clean net candidates authorize adoption', () => {
+test('known-diff gate (positive): all 13 pinned exceptions, clean audits, and clean net candidates authorize adoption', () => {
   const { verifyReport, knownDifferences, netReport } = makeKnownDiffVerifyReport();
   const input = makeBaseInput();
   input.verifyRc = 1;
@@ -465,12 +465,12 @@ test('known-diff gate (positive): all 14 pinned exceptions, clean audits, and cl
   assert.equal(res.classification, 'adoption-candidate');
   assert.equal(res.document.checks.find(c => c.id === 'node.verify').status, 'PASS');
   assert.equal(res.document.metrics.verifyRawRc, 1);
-  assert.equal(res.document.metrics.knownDifferences.matchedCount, 14);
+  assert.equal(res.document.metrics.knownDifferences.matchedCount, 13);
   assert.equal(res.document.metrics.knownDifferences.unregisteredCount, 0);
   assert.equal(res.document.metrics.verifySummaryTotals['moon-js'].PASS, 262);
 });
 
-test('known-diff gate (positive): fewer than 14 pinned exceptions (fixed case turned PASS) is allowed', () => {
+test('known-diff gate (positive): fewer than 13 pinned exceptions (fixed case turned PASS) is allowed', () => {
   const scenario = makeKnownDiffVerifyReport();
   scenario.verifyReport.summary.exceptions = scenario.verifyReport.summary.exceptions.filter(
     e => !(e.suite === 'worker' && e.name === 'worker/broadcast'),
@@ -486,7 +486,7 @@ test('known-diff gate (positive): fewer than 14 pinned exceptions (fixed case tu
   input.netReport = scenario.netReport;
   const res = evaluateNodeMbtEvidence(input);
   assert.equal(res.adoptionAllowed, true, JSON.stringify(res.errors));
-  assert.equal(res.document.metrics.knownDifferences.matchedCount, 13);
+  assert.equal(res.document.metrics.knownDifferences.matchedCount, 12);
 });
 
 test('known-diff gate (positive): standalone exit 0 with only the pinned dsh-compat SKIP is allowed', () => {
@@ -508,14 +508,14 @@ test('known-diff gate (positive): standalone exit 0 with only the pinned dsh-com
   input.netReport = scenario.netReport;
   const res = evaluateNodeMbtEvidence(input);
   assert.equal(res.adoptionAllowed, true, JSON.stringify(res.errors));
-  assert.equal(res.document.metrics.knownDifferences.matchedCount, 5);
+  assert.equal(res.document.metrics.knownDifferences.matchedCount, 4);
 });
 
 test('known-diff gate (positive): SKIP-only exceptions with both commands exit 0 are allowed', () => {
   const scenario = makeKnownDiffVerifyReport();
   const summary = scenario.verifyReport.summary;
   summary.suites = makeAllPassSuites();
-  summary.suites.upstream = { PASS: 1333, SKIP: 1 };
+  summary.suites.upstream = { PASS: 1353, SKIP: 1 };
   summary.suites['dsh-compat'] = { PASS: 5, SKIP: 1 };
   summary.totals = totalsFromSuites(summary.suites);
   summary.exceptions = summary.exceptions.filter(e => e.status === 'SKIP');

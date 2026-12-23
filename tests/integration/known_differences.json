@@ -87,7 +87,7 @@
     "landlock": 9,
     "moon-js": 262,
     "node-parent": 3,
-    "official": 1330,
+    "official": 1351,
     "official-addon": 46,
     "program-name": 5,
     "repeated": 9,
@@ -156,14 +156,6 @@
     {
       "group": "official",
       "suite": "upstream",
-      "name": "test-fs-promises-file-handle-readFile.js",
-      "expectedStatus": "NOT_RUN",
-      "docRef": "tests/upstream/selection.json",
-      "reason": "Upstream test marked NOT_RUN in pinned upstream selection manifest."
-    },
-    {
-      "group": "official",
-      "suite": "upstream",
       "name": "test-path-win32-normalize-device-names.js",
       "expectedStatus": "SKIP",
       "docRef": "tests/upstream/selection.json",
@@ -175,7 +167,7 @@
       "name": "test-sqlite-custom-functions.js",
       "expectedStatus": "CANDIDATE_SKIP",
       "docRef": "tests/upstream/selection.json",
-      "reason": "Upstream SQLite custom functions test skipped by candidate per pinned selection manifest."
+      "reason": "Pinned QuickJS rejects ArrayBuffer lengths above INT32_MAX, so the test's 2 GiB allocation throws and its catch calls t.skip('insufficient memory'); Database.prototype.function() itself passes the other 31 subtests, including callbacks, BigInt, varargs, errors and return types."
     },
     {
       "group": "official",

@@ -59,10 +59,6 @@ FIXTURES = {
     "test-runner/node_modules/reporter-cjs/package.json", "test-runner/node_modules/reporter-cjs/index.js",
     "test-runner/node_modules/reporter-esm/package.json", "test-runner/node_modules/reporter-esm/index.mjs",
 }
-EXCLUDED = {
-    "test-fs-promises-file-handle-readFile.js":
-        "This upstream file reads the host's /proc/sys/kernel/hostname outside the test directory."
-}
 
 
 def sha(file):
@@ -249,8 +245,6 @@ def classify(a, b, diff):
 def exercise(source, spec, opts):
     name = source.name
     row = dict(name=name, **spec)
-    if name in EXCLUDED:
-        return dict(row, status="NOT_RUN", reason=EXCLUDED[name])
     flags = [arg for line in source.read_text().splitlines() if line.startswith("// Flags:")
              for arg in line.split()[2:]]
     if set(flags) - {"--expose-gc", "--expose_gc", "--expose-internals", "--no-warnings", "--zero-fill-buffers",
