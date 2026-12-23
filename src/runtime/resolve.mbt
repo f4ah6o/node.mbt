@@ -176,6 +176,22 @@ fn trailing_path(id : String) -> Bool {
 }
 
 ///|
+/// A package target is a URL reference relative to package.json. Its query
+/// and fragment identify the module but never name a filesystem entry.
+fn target_parts(target : String) -> (String, String) {
+  let mut cut = target.length()
+  match target.find("?") {
+    Some(index) if index < cut => cut = index
+    _ => ()
+  }
+  match target.find("#") {
+    Some(index) if index < cut => cut = index
+    _ => ()
+  }
+  (target[:cut].to_owned(), target[cut:].to_owned())
+}
+
+///|
 fn invalid_main(dest : String) -> String {
   loader_error(
     "MODULE_NOT_FOUND",
@@ -302,11 +318,25 @@ extern "js" fn decode_package_path(path : String) -> String =
   #| }
 
 ///|
+/// Package target segments are validated before URL parsing. Malformed or
+/// non-segment percent escapes in a query are not decoded as path separators.
+extern "js" fn decode_target_segment(segment : String) -> String =
+  #| segment => {
+  #|   if (!segment.includes("%")) return segment;
+  #|   try { return decodeURIComponent(segment); } catch { return segment; }
+  #| }
+
+///|
 fn forbidden_segment(path : String) -> Bool {
   for segment in path.replace_all(old="\\", new="/").split("/") {
     let part = segment.to_owned()
-    let part = if part.contains("%") { decode_package_path(part) } else { part }
-    if part == "." || part == ".." || part.to_lower() == "node_modules" {
+    let decoded = decode_target_segment(part)
+    if part == "." ||
+      part == ".." ||
+      part.to_lower() == "node_modules" ||
+      decoded == "." ||
+      decoded == ".." ||
+      decoded.to_lower() == "node_modules" {
       return true
     }
   }
@@ -443,8 +473,13 @@ fn find_target(
 }
 
 ///|
-fn Resolver::missing(id : String, parent : String, esm : Bool) -> String {
-  if esm {
+fn Resolver::missing(
+  id : String,
+  parent : String,
+  esm : Bool,
+  cjs_error? : Bool = false,
+) -> String {
+  if esm && !cjs_error {
     loader_error(
       "ERR_MODULE_NOT_FOUND",
       "Cannot find module '" + id + "' imported from " + parent,
@@ -461,16 +496,17 @@ fn Resolver::exact(
   parent : String,
   esm : Bool,
   meta : Bool,
+  cjs_error? : Bool = false,
 ) -> String {
   match (self.kind)(path) {
     1 => (self.real)(path)
     _ if meta => path
-    2 if esm =>
+    2 if esm && !cjs_error =>
       loader_error(
         "ERR_UNSUPPORTED_DIR_IMPORT",
         "Directory import '" + path + "' is not supported",
       )
-    _ => Resolver::missing(path, parent, esm)
+    _ => Resolver::missing(path, parent, esm, cjs_error=cjs_error)
   }
 }
 
@@ -484,6 +520,7 @@ fn Resolver::mapped(
   esm : Bool,
   depth : Int32,
   meta : Bool,
+  cjs_error? : Bool = false,
 ) -> String {
   let internal = sub.has_prefix("#")
   let target = match find_target(mapping, sub, esm, self.conditions) {
@@ -512,20 +549,48 @@ fn Resolver::mapped(
       }
   }
   if internal && !target.has_prefix("./") {
+    if target.has_prefix("#") {
+      // Node does not recursively apply "imports" to a "#..." target; its
+      // package lookup for such a name fails instead of aliasing.
+      return Resolver::missing(
+        target,
+        below(root, "package.json"),
+        esm,
+        cjs_error=cjs_error,
+      )
+    }
+    // External "imports" targets use the ESM package resolver even when
+    // required from CommonJS, so subpaths get no extension probing or
+    // directory index and failures keep the CommonJS error code.
     return self.resolve(
       target,
       below(root, "package.json"),
-      esm,
+      true,
       depth + 1,
       meta,
+      cjs_error=!esm || cjs_error,
     )
   }
-  let file = if target.contains("%") {
-    decode_package_path(target)
+  let (path, suffix) = target_parts(target)
+  let file = if path.contains("%") {
+    decode_package_path(path)
   } else {
-    target
+    path
   }
-  self.exact(absolute(root, file), parent, esm, meta)
+  let resolved = self.exact(
+    absolute(root, file),
+    parent,
+    esm,
+    meta,
+    cjs_error=cjs_error,
+  )
+  if esm && !cjs_error && !suffix.is_empty() {
+    // NUL cannot occur in a filesystem path. The JS loader splits it back
+    // into the file path and the URL suffix before constructing the URL.
+    resolved + "\u0000" + suffix
+  } else {
+    resolved
+  }
 }
 
 ///|
@@ -539,12 +604,15 @@ fn Resolver::try_node_modules(
   esm : Bool,
   depth : Int32,
   meta : Bool,
+  cjs_error? : Bool = false,
 ) -> String? {
   let root = below(modules, name)
   if self.manifest(root) is Some(pkg) &&
     pkg.get("exports") is Some(exports_) &&
     usable_exports(exports_) {
-    return Some(self.mapped(root, exports_, sub, parent, esm, depth, meta))
+    return Some(
+      self.mapped(root, exports_, sub, parent, esm, depth, meta, cjs_error=cjs_error),
+    )
   }
   let path = below(modules, id)
   if esm {
@@ -557,10 +625,10 @@ fn Resolver::try_node_modules(
     if sub == "." {
       match self.as_directory(path) {
         Found(file) => return Some((self.real)(file))
-        _ => return Some(Resolver::missing(id, parent, true))
+        _ => return Some(Resolver::missing(id, parent, true, cjs_error=cjs_error))
       }
     }
-    return Some(self.exact(path, parent, true, meta))
+    return Some(self.exact(path, parent, true, meta, cjs_error=cjs_error))
   }
   if self.file(path) is Some(file) {
     return Some((self.real)(file))
@@ -584,6 +652,7 @@ fn Resolver::resolve(
   depth : Int32,
   meta : Bool,
   search_paths? : Array[String]? = None,
+  cjs_error? : Bool = false,
 ) -> String {
   if depth > 32 {
     return loader_error("ERR_INVALID_PACKAGE_TARGET", "Circular import map")
@@ -609,7 +678,7 @@ fn Resolver::resolve(
           "Directory import '" + path + "' is not supported",
         )
       }
-      return self.exact(path, parent, true, meta)
+      return self.exact(path, parent, true, meta, cjs_error=cjs_error)
     }
     if trailing {
       match self.as_directory(path) {
@@ -649,7 +718,16 @@ fn Resolver::resolve(
             parent,
           )
         }
-        return self.mapped(root, mapping, id, parent, esm, depth, meta)
+        return self.mapped(
+          root,
+          mapping,
+          id,
+          parent,
+          esm,
+          depth,
+          meta,
+          cjs_error=cjs_error,
+        )
       }
       None => {
         if esm {
@@ -689,12 +767,31 @@ fn Resolver::resolve(
       own == name &&
       pkg.get("exports") is Some(exports_) &&
       usable_exports(exports_) {
-      return self.mapped(root, exports_, sub, parent, esm, depth, meta)
+      return self.mapped(
+        root,
+        exports_,
+        sub,
+        parent,
+        esm,
+        depth,
+        meta,
+        cjs_error=cjs_error,
+      )
     }
   }
   if search_paths is Some(dirs) {
     for modules in dirs {
-      if self.try_node_modules(modules, id, name, sub, parent, esm, depth, meta) is Some(found) {
+      if self.try_node_modules(
+        modules,
+        id,
+        name,
+        sub,
+        parent,
+        esm,
+        depth,
+        meta,
+        cjs_error=cjs_error,
+      ) is Some(found) {
         return found
       }
     }
@@ -702,7 +799,17 @@ fn Resolver::resolve(
     let mut dir = base
     while true {
       let modules = below(dir, "node_modules")
-      if self.try_node_modules(modules, id, name, sub, parent, esm, depth, meta) is Some(found) {
+      if self.try_node_modules(
+        modules,
+        id,
+        name,
+        sub,
+        parent,
+        esm,
+        depth,
+        meta,
+        cjs_error=cjs_error,
+      ) is Some(found) {
         return found
       }
       if dir == "/" {
@@ -711,7 +818,7 @@ fn Resolver::resolve(
       dir = directory(dir)
     }
   }
-  Resolver::missing(id, parent, esm)
+  Resolver::missing(id, parent, esm, cjs_error=cjs_error)
 }
 
 ///|
@@ -855,4 +962,122 @@ test "package resolution helpers follow Node manifest and path rules" {
   assert_eq(esm_package_parts(".hidden"), None)
   assert_eq(esm_package_parts("pkg%2f/x"), None)
   assert_true(forbidden_segment("dir\\..\\outside"))
+  assert_true(forbidden_segment("%2e%2e/outside.js"))
+  assert_true(forbidden_segment("lib/NODE_MODULES/x.js"))
+  assert_false(forbidden_segment("index.js?x=..%2F.."))
+  assert_false(forbidden_segment("name%23part.js?x"))
+}
+
+///|
+test "package targets separate URL suffixes from filesystem paths" {
+  assert_eq(target_parts("./index.js?x"), ("./index.js", "?x"))
+  assert_eq(target_parts("./index.js#frag"), ("./index.js", "#frag"))
+  assert_eq(target_parts("./index.js?x#frag"), ("./index.js", "?x#frag"))
+  assert_eq(target_parts("./index.js#frag?x"), ("./index.js", "#frag?x"))
+  assert_eq(target_parts("./index.js?"), ("./index.js", "?"))
+  assert_eq(target_parts("./index.js#"), ("./index.js", "#"))
+  assert_eq(target_parts("./index.js"), ("./index.js", ""))
+  assert_eq(target_parts("./name%23part.js?x"), ("./name%23part.js", "?x"))
+  assert_eq(target_parts("./name%3Fpart.js#y"), ("./name%3Fpart.js", "#y"))
+}
+
+///|
+test "mapped targets keep suffixes for ESM identity and strip them for CJS" {
+  let files : Map[String, String] = {
+    "/pkg/package.json": "{}",
+    "/pkg/index.js": "",
+    "/pkg/name#part.js": "",
+    "/pkg/name?part.js": "",
+  }
+  let resolver : Resolver = {
+    kind: path => {
+      if files.contains(path) {
+        1
+      } else if path == "/pkg" {
+        2
+      } else {
+        0
+      }
+    },
+    read: path => files.get(path).unwrap_or(""),
+    real: path => path,
+    packages: {},
+    conditions: { "node": true },
+    override_pkg: _ => "",
+  }
+  let mapping = @json.parse(
+    (
+      #|{"./q":"./index.js?x","./f":"./index.js#frag","./b":"./index.js?x#y","./p":"./index.js","./h":"./name%23part.js?x","./m":"./name%3Fpart.js#y"}
+    ),
+  )
+  let parent = "/pkg/main.mjs"
+  assert_eq(resolver.mapped("/pkg", mapping, "./q", parent, true, 0, false), "/pkg/index.js\u0000?x")
+  assert_eq(resolver.mapped("/pkg", mapping, "./f", parent, true, 0, false), "/pkg/index.js\u0000#frag")
+  assert_eq(resolver.mapped("/pkg", mapping, "./b", parent, true, 0, false), "/pkg/index.js\u0000?x#y")
+  assert_eq(resolver.mapped("/pkg", mapping, "./p", parent, true, 0, false), "/pkg/index.js")
+  assert_eq(resolver.mapped("/pkg", mapping, "./q", parent, true, 0, true), "/pkg/index.js\u0000?x")
+  assert_eq(resolver.mapped("/pkg", mapping, "./q", parent, false, 0, false), "/pkg/index.js")
+  assert_eq(resolver.mapped("/pkg", mapping, "./h", parent, true, 0, false), "/pkg/name#part.js\u0000?x")
+  assert_eq(resolver.mapped("/pkg", mapping, "./m", parent, true, 0, false), "/pkg/name?part.js\u0000#y")
+  assert_eq(resolver.mapped("/pkg", mapping, "./m", parent, false, 0, false), "/pkg/name?part.js")
+}
+
+///|
+extern "js" fn resolver_test_error_code(f : () -> String) -> String =
+  #| f => {
+  #|   try { return f(); } catch (e) { return "!" + (e.code || e.name); }
+  #| }
+
+///|
+test "imports external targets use ESM resolution and aliases do not recurse" {
+  let files : Map[String, String] = {
+    "/host/package.json": "{\"name\":\"host\"}",
+    "/host/local.cjs": "",
+    "/host/real.cjs": "",
+    "/host/node_modules/ext/package.json": "{\"name\":\"ext\",\"main\":\"index.js\"}",
+    "/host/node_modules/ext/index.js": "",
+    "/host/node_modules/ext/sub.js": "",
+    "/host/node_modules/@scope/pkg/package.json": "{\"name\":\"@scope/pkg\"}",
+    "/host/node_modules/@scope/pkg/deep/item.js": "",
+    "/host/node_modules/ex2/package.json": "{\"name\":\"ex2\",\"exports\":{\"./sub\":\"./lib/sub.js?q\"}}",
+    "/host/node_modules/ex2/lib/sub.js": "",
+  }
+  let dirs = [
+    "/host", "/host/node_modules", "/host/node_modules/ext",
+    "/host/node_modules/@scope", "/host/node_modules/@scope/pkg",
+    "/host/node_modules/ex2", "/host/node_modules/ex2/lib",
+  ]
+  let resolver : Resolver = {
+    kind: path => {
+      if files.contains(path) {
+        1
+      } else if dirs.contains(path) {
+        2
+      } else {
+        0
+      }
+    },
+    read: path => files.get(path).unwrap_or(""),
+    real: path => path,
+    packages: {},
+    conditions: { "node": true },
+    override_pkg: _ => "",
+  }
+  let imports = @json.parse(
+    (
+      #|{"#ext":"ext","#extSub":"ext/sub","#extSubExt":"ext/sub.js","#scoped":"@scope/pkg/deep/item","#alias":"#real","#real":"./real.cjs","#loopA":"#loopB","#loopB":"#loopA","#local":"./local.cjs?q","#ex2":"ex2/sub"}
+    ),
+  )
+  let parent = "/host/main.mjs"
+  assert_eq(resolver.mapped("/host", imports, "#ext", parent, false, 0, false), "/host/node_modules/ext/index.js")
+  assert_eq(resolver.mapped("/host", imports, "#extSubExt", parent, false, 0, false), "/host/node_modules/ext/sub.js")
+  assert_eq(resolver.mapped("/host", imports, "#local", parent, false, 0, false), "/host/local.cjs")
+  assert_eq(resolver.mapped("/host", imports, "#local", parent, true, 0, false), "/host/local.cjs\u0000?q")
+  for id in ["#extSub", "#scoped", "#alias", "#loopA"] {
+    assert_eq(resolver_test_error_code(() => resolver.mapped("/host", imports, id, parent, false, 0, false)), "!MODULE_NOT_FOUND")
+    assert_eq(resolver_test_error_code(() => resolver.mapped("/host", imports, id, parent, true, 0, false)), "!ERR_MODULE_NOT_FOUND")
+  }
+  assert_eq(resolver.mapped("/host", imports, "#extSubExt", parent, true, 0, false), "/host/node_modules/ext/sub.js")
+  assert_eq(resolver.mapped("/host", imports, "#ex2", parent, false, 0, false), "/host/node_modules/ex2/lib/sub.js")
+  assert_eq(resolver.mapped("/host", imports, "#ex2", parent, true, 0, false), "/host/node_modules/ex2/lib/sub.js\u0000?q")
 }
