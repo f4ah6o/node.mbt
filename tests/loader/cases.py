@@ -171,3 +171,94 @@ const hold = await new Promise(()=>{})
 """, "__code__": 13
     },
 })
+
+CASES.update({
+    "package-resolution-edges": {
+        "main.mjs": r"""
+import {createRequire} from 'node:module'
+const require=createRequire(import.meta.url)
+for (const id of ['./file.js/','./file.js/.','./dir/','./dir/.']) {
+  try { console.log('require',id,require(id)) } catch(e) { console.log('require',id,e.code) }
+}
+console.log('meta',import.meta.resolve('./file.js/').endsWith('/file.js/'),
+  import.meta.resolve('./dir/').endsWith('/dir/'))
+console.log('legacy',require('legacy'),(await import('legacy')).default)
+try { console.log('missing-main',(await import('missing-main')).default) }
+catch(e) { console.log('missing-main',e.code) }
+console.log('fallback-index',(await import('fallback-index')).default)
+for (const id of ['./sub/entry.cjs','./sub/probe.mjs']) await import(id)
+""",
+        "file.js": "module.exports='file'",
+        "dir/index.js": "module.exports='dir'",
+        "node_modules/legacy/package.json": '{"exports":5,"main":"./index.js"}',
+        "node_modules/legacy/index.js": "module.exports='legacy'",
+        "node_modules/missing-main/package.json": '{"main":"missing.js"}',
+        "node_modules/fallback-index/package.json": '{"main":"missing.js"}',
+        "node_modules/fallback-index/index.js": "module.exports='fallback'",
+        "node_modules/shadow/package.json": '{"main":"index.js"}',
+        "node_modules/shadow/index.js": "module.exports='outer'",
+        "node_modules/shadow/x.js": "module.exports='outer-x'",
+        "sub/entry.cjs": "try { console.log('shadow-require',require('shadow')) } catch(e) { console.log('shadow-require',e.code) }",
+        "sub/probe.mjs": "try { console.log('shadow-import',(await import('shadow/x')).default) } catch(e) { console.log('shadow-import',e.code) }",
+        "sub/node_modules/shadow/package.json": '{"main":"missing.js"}'
+    },
+    "package-imports-specifiers": {
+        "main.mjs": r"""
+import {createRequire} from 'node:module'
+const require=createRequire(import.meta.url)
+for (const id of ['#','#local/']) {
+  try { await import(id); console.log('import',id,'loaded') } catch(e) { console.log('import',id,e.code) }
+  try { require(id); console.log('require',id,'loaded') } catch(e) { console.log('require',id,e.code) }
+}
+console.log('local',require('#local'),(await import('#local')).default)
+await import('./plain/check.mjs')
+""",
+        "package.json": json.dumps({"name":"host","imports":{"#local":"./local.cjs"}}),
+        "local.cjs": "module.exports='local'",
+        "plain/package.json": '{"name":"plain"}',
+        "plain/check.mjs": r"""
+import {createRequire} from 'node:module'
+const require=createRequire(import.meta.url)
+for (const id of ['#missing','#found','#','#found/']) {
+  try { console.log('plain-require',id,require(id)) } catch(e) { console.log('plain-require',id,e.code) }
+}
+for (const id of ['#missing','#']) {
+  try { console.log('plain-import',id,(await import(id)).default) } catch(e) { console.log('plain-import',id,e.code) }
+}
+""",
+        "plain/node_modules/#found/index.js": "module.exports='hash'"
+    },
+    "package-imports-primitive": {
+        "main.mjs": r"""
+for (const id of ['./number/check.mjs','./bool/check.mjs','./null/check.mjs']) await import(id)
+""",
+        "number/package.json": '{"name":"number","imports":5}',
+        "number/check.mjs": r"""
+import {createRequire} from 'node:module'
+const require=createRequire(import.meta.url)
+for (const id of ['#found','#','#missing']) {
+  try { console.log('number-require',id,require(id)) } catch(e) { console.log('number-require',id,e.code) }
+}
+for (const id of ['#missing','#found']) {
+  try { console.log('number-import',id,(await import(id)).default) } catch(e) { console.log('number-import',id,e.code) }
+}
+""",
+        "bool/package.json": '{"name":"bool","imports":true}',
+        "bool/check.mjs": r"""
+import {createRequire} from 'node:module'
+const require=createRequire(import.meta.url)
+for (const id of ['#found','#']) {
+  try { console.log('bool-require',id,require(id)) } catch(e) { console.log('bool-require',id,e.code) }
+}
+""",
+        "null/package.json": '{"name":"null","imports":null}',
+        "null/check.mjs": r"""
+import {createRequire} from 'node:module'
+const require=createRequire(import.meta.url)
+for (const id of ['#found','#']) {
+  try { console.log('null-require',id,require(id)) } catch(e) { console.log('null-require',id,e.code) }
+}
+""",
+        "node_modules/#found/index.js": "module.exports='hash'"
+    },
+})
