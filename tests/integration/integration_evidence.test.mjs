@@ -14,6 +14,105 @@ const DIAG_SHA256 = '0aa408369bc089efd34ef2d8920d00058a347f796d133a30cb0c104dad4
 const OTHER_SHA256 = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 const NORMAL_BYTES = 50488152;
 
+function makeAllPassSuites() {
+  return {
+    addon: { PASS: 13 },
+    'addon-upstream': { PASS: 47 },
+    apps: { PASS: 164 },
+    browser: { PASS: 21 },
+    buffer: { PASS: 10 },
+    cli: { PASS: 19 },
+    compare: { PASS: 158 },
+    diagnostics: { PASS: 15 },
+    'dsh-compat': { PASS: 6 },
+    engine: { PASS: 7 },
+    fs: { PASS: 43 },
+    'fs-apps': { PASS: 13 },
+    grpc: { PASS: 17 },
+    http: { PASS: 35 },
+    'http-cache': { PASS: 4 },
+    'http-clients': { PASS: 33 },
+    http2: { PASS: 37 },
+    https: { PASS: 6 },
+    interactive: { PASS: 4 },
+    interop: { PASS: 3 },
+    isolation: { PASS: 9 },
+    net: { PASS: 65 },
+    npm: { PASS: 11 },
+    path: { PASS: 1 },
+    'program-name': { PASS: 5 },
+    semver: { PASS: 9 },
+    serialization: { PASS: 25 },
+    stream: { PASS: 64 },
+    'stream-apps': { PASS: 4 },
+    tls: { PASS: 56 },
+    'tls-apps': { PASS: 63 },
+    upstream: { PASS: 1334 },
+    utilities: { PASS: 64 },
+    wasm: { PASS: 16 },
+    web: { PASS: 34 },
+    'webpack-cache': { PASS: 16 },
+    worker: { PASS: 50 },
+    'worker-apps': { PASS: 6 },
+    'zip-interop': { PASS: 4 },
+    zlib: { PASS: 15 },
+  };
+}
+
+function makeAllPassTotals() {
+  return {
+    browser: { PASS: 21 },
+    landlock: { PASS: 9 },
+    'moon-js': { PASS: 262 },
+    'node-parent': { PASS: 3 },
+    official: { PASS: 1334 },
+    'official-addon': { PASS: 47 },
+    'program-name': { PASS: 5 },
+    repeated: { PASS: 9 },
+    standalone: { PASS: 1058 },
+    'standalone-policy': { PASS: 1 },
+    'webpack-cache': { PASS: 16 },
+    'zip-interop': { PASS: 3 },
+  };
+}
+
+function totalsFromSuites(suites, moonPass = 262) {
+  const direct = {
+    'addon-upstream': 'official-addon',
+    browser: 'browser',
+    interop: 'node-parent',
+    isolation: 'landlock',
+    'program-name': 'program-name',
+    'webpack-cache': 'webpack-cache',
+    upstream: 'official',
+  };
+  const totals = {};
+  const add = (target, source) => {
+    for (const [status, count] of Object.entries(source || {})) {
+      if (typeof count === 'number' && count > 0) target[status] = (target[status] || 0) + count;
+    }
+  };
+  for (const [suite, group] of Object.entries(direct)) {
+    totals[group] = { ...(suites[suite] || {}) };
+  }
+  totals['zip-interop'] = { ...(suites['zip-interop'] || {}) };
+  totals['zip-interop'].PASS = (totalsPass(totals['zip-interop']) - 1);
+  if (totals['zip-interop'].PASS === 0) delete totals['zip-interop'].PASS;
+  totals['standalone-policy'] = { PASS: 1 };
+  totals.standalone = {};
+  for (const [suite, counts] of Object.entries(suites)) {
+    if (suite in direct || suite === 'zip-interop' || suite === 'semver') continue;
+    add(totals.standalone, counts);
+  }
+  totals.repeated = { ...(suites.semver || {}) };
+  totals['moon-js'] = { PASS: moonPass };
+  return totals;
+}
+
+function totalsPass(counts) {
+  return counts?.PASS || 0;
+}
+
 function makeAuditPass() {
   return {
     link: 'PASS',
@@ -55,29 +154,8 @@ function makeStrictPassVerifyReport(sha = NORMAL_SHA256, bytes = NORMAL_BYTES, {
         audit: makeAuditPass(),
         'semver-audit': makeAuditPass(),
       },
-      suites: {
-        addon: { PASS: 10 },
-        'addon-upstream': { PASS: 47 },
-        apps: { PASS: 164 },
-        browser: { PASS: 21 },
-        isolation: { PASS: 9 },
-        semver: { PASS: 9 },
-        upstream: { PASS: 1334 },
-      },
-      totals: {
-        standalone: { PASS: 1058 },
-        'official-addon': { PASS: 47 },
-        browser: { PASS: 21 },
-        'node-parent': { PASS: 3 },
-        landlock: { PASS: 9 },
-        'program-name': { PASS: 5 },
-        repeated: { PASS: 9 },
-        official: { PASS: 1334 },
-        'webpack-cache': { PASS: 16 },
-        'zip-interop': { PASS: 3 },
-        'standalone-policy': { PASS: 1 },
-        'moon-js': { PASS: 262 },
-      },
+      suites: makeAllPassSuites(),
+      totals: makeAllPassTotals(),
       exceptions: [],
     },
   };
@@ -309,17 +387,46 @@ function makeKnownDiffVerifyReport() {
         },
         audits: { audit: { ...auditPass }, 'semver-audit': { ...auditPass } },
         suites: {
-          addon: { PASS: 10 },
+          addon: { PASS: 13 },
           'addon-upstream': { PASS: 46, FAIL: 1 },
           apps: { PASS: 161, DIFF: 3 },
           browser: { PASS: 21 },
+          buffer: { PASS: 10 },
+          cli: { PASS: 19 },
+          compare: { PASS: 158 },
+          diagnostics: { PASS: 15 },
           'dsh-compat': { PASS: 5, SKIP: 1 },
+          engine: { PASS: 7 },
+          fs: { PASS: 43 },
+          'fs-apps': { PASS: 13 },
+          grpc: { PASS: 17 },
+          http: { PASS: 35 },
+          'http-cache': { PASS: 4 },
+          'http-clients': { PASS: 33 },
+          http2: { PASS: 37 },
+          https: { PASS: 6 },
+          interactive: { PASS: 4 },
+          interop: { PASS: 3 },
           isolation: { PASS: 9 },
           net: { PASS: 63, REFERENCE_TIMEOUT: 2 },
+          npm: { PASS: 11 },
+          path: { PASS: 1 },
           'program-name': { PASS: 5 },
           semver: { PASS: 9 },
+          serialization: { PASS: 25 },
+          stream: { PASS: 64 },
+          'stream-apps': { PASS: 4 },
+          tls: { PASS: 56 },
+          'tls-apps': { PASS: 63 },
           upstream: { PASS: 1330, NOT_RUN: 1, SKIP: 1, CANDIDATE_SKIP: 1, DIFF: 1 },
+          utilities: { PASS: 64 },
+          wasm: { PASS: 16 },
+          web: { PASS: 34 },
+          'webpack-cache': { PASS: 16 },
           worker: { PASS: 47, DIFF: 3 },
+          'worker-apps': { PASS: 6 },
+          'zip-interop': { PASS: 4 },
+          zlib: { PASS: 15 },
         },
         totals: {
           standalone: { PASS: 1049, DIFF: 6, SKIP: 1, REFERENCE_TIMEOUT: 2 },
@@ -380,6 +487,69 @@ test('known-diff gate (positive): fewer than 14 pinned exceptions (fixed case tu
   const res = evaluateNodeMbtEvidence(input);
   assert.equal(res.adoptionAllowed, true, JSON.stringify(res.errors));
   assert.equal(res.document.metrics.knownDifferences.matchedCount, 13);
+});
+
+test('known-diff gate (positive): standalone exit 0 with only the pinned dsh-compat SKIP is allowed', () => {
+  const scenario = makeKnownDiffVerifyReport();
+  const summary = scenario.verifyReport.summary;
+  const upstream = summary.suites.upstream;
+  summary.suites = makeAllPassSuites();
+  summary.suites.upstream = { ...upstream };
+  summary.suites['dsh-compat'] = { PASS: 5, SKIP: 1 };
+  summary.totals = totalsFromSuites(summary.suites);
+  summary.exceptions = summary.exceptions.filter(
+    e => e.group === 'official' || (e.suite === 'dsh-compat' && e.status === 'SKIP'),
+  );
+  scenario.verifyReport.commands.find(c => c.name === 'standalone').exit = 0;
+  const input = makeBaseInput();
+  input.verifyRc = 1;
+  input.verifyReport = scenario.verifyReport;
+  input.knownDifferences = scenario.knownDifferences;
+  input.netReport = scenario.netReport;
+  const res = evaluateNodeMbtEvidence(input);
+  assert.equal(res.adoptionAllowed, true, JSON.stringify(res.errors));
+  assert.equal(res.document.metrics.knownDifferences.matchedCount, 5);
+});
+
+test('known-diff gate (negative): removing a non-whitelisted suite and its exceptions is rejected', () => {
+  for (const suite of ['worker', 'net', 'dsh-compat', 'tls']) {
+    const scenario = makeKnownDiffVerifyReport();
+    const summary = scenario.verifyReport.summary;
+    const removed = summary.suites[suite];
+    delete summary.suites[suite];
+    summary.exceptions = summary.exceptions.filter(e => e.suite !== suite);
+    for (const [status, count] of Object.entries(removed)) {
+      summary.totals.standalone[status] = (summary.totals.standalone[status] || 0) - count;
+      if (summary.totals.standalone[status] === 0) delete summary.totals.standalone[status];
+    }
+    if (suite === 'net') scenario.netReport = null;
+    const input = makeBaseInput();
+    input.verifyRc = 1;
+    input.verifyReport = scenario.verifyReport;
+    input.knownDifferences = scenario.knownDifferences;
+    input.netReport = scenario.netReport;
+    const res = evaluateNodeMbtEvidence(input);
+    assert.equal(res.adoptionAllowed, false, `${suite} removal unexpectedly authorized adoption`);
+    assert.ok(
+      res.errors.some(e => e.includes(`missing required summary.suites entry: ${suite}`)),
+      `expected missing-suite error for ${suite}, got ${JSON.stringify(res.errors)}`,
+    );
+  }
+});
+
+test('known-diff gate (negative): collapsing every PASS count below pinned coverage floors is rejected', () => {
+  const scenario = makeKnownDiffVerifyReport();
+  const summary = scenario.verifyReport.summary;
+  for (const counts of Object.values(summary.suites)) counts.PASS = 1;
+  summary.totals = totalsFromSuites(summary.suites);
+  const input = makeBaseInput();
+  input.verifyRc = 1;
+  input.verifyReport = scenario.verifyReport;
+  input.knownDifferences = scenario.knownDifferences;
+  input.netReport = scenario.netReport;
+  const res = evaluateNodeMbtEvidence(input);
+  assert.equal(res.adoptionAllowed, false);
+  assert.ok(res.errors.some(e => e.includes('below pinned minimum')));
 });
 
 for (const [label, mutate] of [

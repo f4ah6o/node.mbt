@@ -213,6 +213,12 @@ jobs:
           test "$ACTUAL_SHA" = "$EXPECTED_SHA"
           echo "sha256=$ACTUAL_SHA" >> "$GITHUB_OUTPUT"
 
+      - name: Run HTTP half-close and REPL history parity regression tests against node-mbt
+        run: |
+          set -o pipefail
+          NODE_MBT_BIN="$PWD/dist/node-mbt" "$NODE26" --test tests/integration/http_readline_parity.test.mjs \
+            | tee verify-out/http-readline-parity.log
+
       - name: Cache .deps archives
         uses: actions/cache@v4
         with:
@@ -602,7 +608,7 @@ jobs:
 
           const parseRc = val => (val === undefined || val === '' ? undefined : Number(val));
           const res = evaluateNodeMbtEvidence({
-            sourceSha: process.env.GITHUB_SHA,
+            sourceSha: process.env.SOURCE_SHA || process.env.GITHUB_SHA,
             dirty: process.env.GIT_DIRTY === 'true',
             measured: true,
             os: 'linux',
@@ -618,6 +624,8 @@ jobs:
             metrics: {
               runId: Number(process.env.GITHUB_RUN_ID || 0),
               runAttempt: Number(process.env.GITHUB_RUN_ATTEMPT || 1),
+              buildSha: process.env.GITHUB_SHA,
+              ...(process.env.BASE_SHA ? { baseSha: process.env.BASE_SHA } : {}),
             },
             upstreamJobResults: {
               'build-normal': process.env.BUILD_JOB_RESULT || 'unknown',
@@ -677,6 +685,8 @@ jobs:
           HOST_JOB_RESULT: ${{ needs.verify-dsh-host.result }}
           VERIFY_JOB_RESULT: ${{ needs.verify-full-suite.result }}
           GIT_DIRTY: ${{ steps.git_state.outputs.dirty }}
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
 
       - name: Verify repository working tree remained clean
         if: always()

@@ -11,7 +11,22 @@ import { resolve } from 'node:path';
 const runtime = resolve(process.argv[2]);
 const extraArgs = process.argv.slice(3);
 
-function runCase(name, code, expectedCode = 0) {
+function assertCleanStderr(name, stderr) {
+  assert.ok(
+    !/uv_loop_close returned (?!0\b)/.test(stderr),
+    `[${name}] uv_loop_close reported an unreleased handle\nstderr:\n${stderr}`,
+  );
+  assert.ok(
+    !/nm-leak:/.test(stderr),
+    `[${name}] QuickJS leak diagnostics emitted\nstderr:\n${stderr}`,
+  );
+  assert.ok(
+    !/Assertion\s+`.*'\s+failed|SIGABRT|Aborted/i.test(stderr),
+    `[${name}] assertion/abort text emitted\nstderr:\n${stderr}`,
+  );
+}
+
+function runCase(name, code, expectedCode = 0, marker = null) {
   const res = spawnSync(runtime, [...extraArgs, '-e', code], {
     encoding: 'utf8',
     timeout: 20000,
@@ -26,6 +41,13 @@ function runCase(name, code, expectedCode = 0) {
     expectedCode,
     `[${name}] expected exit ${expectedCode}, got ${res.status}\nstderr:\n${res.stderr}`,
   );
+  assertCleanStderr(name, res.stderr);
+  if (marker !== null) {
+    assert.ok(
+      res.stdout.includes(marker),
+      `[${name}] async test body did not reach completion marker ${marker}\nstdout:\n${res.stdout}`,
+    );
+  }
   return res;
 }
 
@@ -33,6 +55,7 @@ function runCase(name, code, expectedCode = 0) {
 runCase(
   'normal-exit-http-sqlite-zstd-weakref',
   `
+  const fs = require('node:fs');
   const http = require('node:http');
   const zlib = require('node:zlib');
   const { DatabaseSync } = require('node:sqlite');
@@ -49,13 +72,16 @@ runCase(
     http.get('http://127.0.0.1:' + port + '/', res => {
       res.resume();
       res.on('end', () => {
-        srv.close();
-        db.close();
+        srv.close(() => {
+          db.close();
+          fs.writeSync(1, 'NORMAL_EXIT_DONE\\n');
+        });
       });
     });
   });
   `,
   0,
+  'NORMAL_EXIT_DONE',
 );
 
 // 2a. Explicit synchronous process.exit(0) & process.exit(7)
@@ -66,6 +92,7 @@ runCase('explicit-exit-sync-7', 'process.exit(7);', 7);
 runCase(
   'explicit-exit-with-open-handles',
   `
+  const fs = require('node:fs');
   const http = require('node:http');
   const { DatabaseSync } = require('node:sqlite');
   const db = new DatabaseSync(':memory:');
@@ -74,10 +101,14 @@ runCase(
   const srv = http.createServer((req, res) => res.end('ok'));
   setInterval(() => {}, 1000);
   srv.listen(0, '127.0.0.1', () => {
-    setTimeout(() => process.exit(0), 20);
+    setTimeout(() => {
+      fs.writeSync(1, 'OPEN_HANDLES_EXIT_DONE\\n');
+      process.exit(0);
+    }, 20);
   });
   `,
   0,
+  'OPEN_HANDLES_EXIT_DONE',
 );
 
 // 3. IPC child exiting on shutdown message (DSH Host shutdown pattern)
@@ -115,6 +146,7 @@ const [code, signal] = await once(child, 'close');
 const stderrText = Buffer.concat(stderrChunks).toString('utf8');
 assert.equal(signal, null, `[ipc-shutdown] terminated by signal ${signal}\nstderr:\n${stderrText}`);
 assert.equal(code, 0, `[ipc-shutdown] expected exit 0, got ${code}\nstderr:\n${stderrText}`);
+assertCleanStderr('ipc-shutdown', stderrText);
 assert.deepEqual(
   messages.map(m => m.type),
   ['ready', 'shutdown-complete'],

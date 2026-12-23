@@ -11,8 +11,12 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync, chmodSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const RUNTIME = process.env.NODE_MBT_BIN || process.execPath;
+// Always exercise the runtime under test. Falling back to process.execPath
+// would silently make this a Node.js self-test and provide no regression
+// protection for node-mbt.
+const RUNTIME = process.env.NODE_MBT_BIN || fileURLToPath(new URL('../../dist/node-mbt', import.meta.url));
 
 function runProbe(script, env = {}) {
   const out = execFileSync(RUNTIME, ['--input-type=module', '-e', script], {

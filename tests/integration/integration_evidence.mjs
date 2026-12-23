@@ -17,13 +17,12 @@ const SHA1_RE = /^[0-9a-f]{40}$/;
 const REQUIRED_PROFILE = 'desktop-host-dsh-compat';
 const DEFAULT_REQUIRED_AUDITS = ['audit', 'semver-audit'];
 const DEFAULT_REQUIRED_SUITES = [
-  'apps',
-  'addon',
-  'addon-upstream',
-  'semver',
-  'browser',
-  'isolation',
-  'upstream',
+  'addon', 'addon-upstream', 'apps', 'browser', 'buffer', 'cli', 'compare',
+  'diagnostics', 'dsh-compat', 'engine', 'fs', 'fs-apps', 'grpc', 'http',
+  'http-cache', 'http-clients', 'http2', 'https', 'interactive', 'interop',
+  'isolation', 'net', 'npm', 'path', 'program-name', 'semver', 'serialization',
+  'stream', 'stream-apps', 'tls', 'tls-apps', 'upstream', 'utilities', 'wasm',
+  'web', 'webpack-cache', 'worker', 'worker-apps', 'zip-interop', 'zlib',
 ];
 const DEFAULT_MUST_PASS_COMMANDS = ['browser', 'moon'];
 const DEFAULT_MUST_PASS_TOTALS_GROUPS = [
@@ -37,6 +36,33 @@ const DEFAULT_MUST_PASS_TOTALS_GROUPS = [
   'standalone-policy',
   'moon-js',
 ];
+const DEFAULT_REQUIRED_TOTALS_GROUPS = [
+  'browser',
+  'landlock',
+  'moon-js',
+  'node-parent',
+  'official',
+  'official-addon',
+  'program-name',
+  'repeated',
+  'standalone',
+  'standalone-policy',
+  'webpack-cache',
+  'zip-interop',
+];
+// Each suite maps to one aggregate totals group, except zip-interop (one
+// synthetic zip-policy case belongs to standalone-policy) and semver (all
+// duplicate cases belong to repeated). The aggregate check below accounts for
+// both exceptions without needing the raw per-case receipts.
+const DIRECT_SUITE_TOTALS_GROUPS = {
+  'addon-upstream': 'official-addon',
+  browser: 'browser',
+  interop: 'node-parent',
+  isolation: 'landlock',
+  'program-name': 'program-name',
+  'webpack-cache': 'webpack-cache',
+  upstream: 'official',
+};
 const BOOL_AUDIT_FIELDS = ['zlib', 'sqlite', 'wasmtime', 'node_api', 'amaro'];
 const BASH_EVIDENCE_COMMANDS = new Set(['standalone', 'official']);
 
@@ -72,6 +98,41 @@ function isNonEmptyString(value) {
 
 function isValidSha256(value) {
   return typeof value === 'string' && SHA256_RE.test(value.toLowerCase());
+}
+
+function countMap(counts) {
+  const out = new Map();
+  if (counts instanceof Map) {
+    for (const [status, count] of counts.entries()) {
+      if (isNonNegativeSafeInt(count) && count !== 0) out.set(status, count);
+    }
+    return out;
+  }
+  if (!isPlainObject(counts)) return out;
+  for (const [status, count] of Object.entries(counts)) {
+    if (isNonNegativeSafeInt(count) && count !== 0) out.set(status, count);
+  }
+  return out;
+}
+
+function addCounts(target, counts) {
+  for (const [status, count] of countMap(counts)) {
+    target.set(status, (target.get(status) || 0) + count);
+  }
+}
+
+function countsDiffer(left, right) {
+  const a = countMap(left);
+  const b = countMap(right);
+  const keys = new Set([...a.keys(), ...b.keys()]);
+  for (const key of keys) {
+    if ((a.get(key) || 0) !== (b.get(key) || 0)) return true;
+  }
+  return false;
+}
+
+function formatCounts(counts) {
+  return JSON.stringify(Object.fromEntries([...countMap(counts).entries()].sort()));
 }
 
 function hasAbnormalRunFlag(obj, label, errors) {
@@ -353,6 +414,9 @@ export function validateVerifyPreconditions({
       if (suiteTotal === 0) {
         errors.push(`summary.suites.${suiteName} has zero recorded cases`);
       }
+      if (requiredSuites.includes(suiteName) && !isPositiveSafeInt(suiteCounts.PASS)) {
+        errors.push(`required summary.suites.${suiteName} has no PASS entries`);
+      }
     }
   }
 
@@ -360,6 +424,9 @@ export function validateVerifyPreconditions({
   const mustPassTotalsGroups = Array.isArray(knownDifferences?.mustPassTotalsGroups) && knownDifferences.mustPassTotalsGroups.length > 0
     ? knownDifferences.mustPassTotalsGroups
     : DEFAULT_MUST_PASS_TOTALS_GROUPS;
+  const requiredTotalsGroups = Array.isArray(knownDifferences?.requiredTotalsGroups) && knownDifferences.requiredTotalsGroups.length > 0
+    ? knownDifferences.requiredTotalsGroups
+    : DEFAULT_REQUIRED_TOTALS_GROUPS;
   if (!isPlainObject(summary.totals) || Object.keys(summary.totals).length === 0) {
     errors.push('missing or empty verifyReport.summary.totals object');
   } else {
@@ -371,6 +438,26 @@ export function validateVerifyPreconditions({
       for (const [status, count] of Object.entries(groupCounts)) {
         if (!isNonNegativeSafeInt(count)) {
           errors.push(`summary.totals.${groupName}.${status} must be a non-negative integer, got ${JSON.stringify(count)}`);
+        }
+      }
+    }
+    for (const groupName of requiredTotalsGroups) {
+      const groupCounts = summary.totals[groupName];
+      if (!isPlainObject(groupCounts)) {
+        errors.push(`missing required totals group: ${groupName}`);
+      } else if (!isPositiveSafeInt(groupCounts.PASS)) {
+        errors.push(`required totals group ${groupName} has no PASS entries`);
+      }
+    }
+    if (isPlainObject(knownDifferences?.minimumTotalsPass)) {
+      for (const [groupName, minimum] of Object.entries(knownDifferences.minimumTotalsPass)) {
+        const groupCounts = summary.totals[groupName];
+        if (!isPositiveSafeInt(minimum)) {
+          errors.push(`invalid minimumTotalsPass floor for ${groupName}: ${JSON.stringify(minimum)}`);
+        } else if (!isPlainObject(groupCounts) || !isPositiveSafeInt(groupCounts.PASS)) {
+          errors.push(`minimumTotalsPass group ${groupName} has no PASS entries`);
+        } else if (groupCounts.PASS < minimum) {
+          errors.push(`totals group ${groupName} PASS count ${groupCounts.PASS} is below pinned minimum ${minimum}`);
         }
       }
     }
@@ -387,6 +474,52 @@ export function validateVerifyPreconditions({
       }
       if (!isPositiveSafeInt(groupCounts.PASS)) {
         errors.push(`must-pass group ${groupName} has no PASS entries`);
+      }
+    }
+  }
+
+  // Reconcile the complete suite set with aggregate totals so dropping a whole
+  // suite (or shrinking its PASS count) cannot hide inside an unrelated known
+  // difference. Direct groups must match exactly; zip-interop splits one
+  // synthetic case into standalone-policy; every other suite (including
+  // semver, whose duplicates land in repeated) feeds standalone/repeated.
+  if (isPlainObject(summary.suites) && isPlainObject(summary.totals)) {
+    for (const [suiteName, groupName] of Object.entries(DIRECT_SUITE_TOTALS_GROUPS)) {
+      if (isPlainObject(summary.suites[suiteName]) && isPlainObject(summary.totals[groupName]) &&
+          countsDiffer(summary.suites[suiteName], summary.totals[groupName])) {
+        errors.push(`suite/totals mismatch: summary.suites.${suiteName}=${formatCounts(summary.suites[suiteName])} but summary.totals.${groupName}=${formatCounts(summary.totals[groupName])}`);
+      }
+    }
+    if (isPlainObject(summary.suites['zip-interop']) &&
+        isPlainObject(summary.totals['zip-interop']) &&
+        isPlainObject(summary.totals['standalone-policy'])) {
+      const split = new Map();
+      addCounts(split, summary.totals['zip-interop']);
+      addCounts(split, summary.totals['standalone-policy']);
+      if (countsDiffer(summary.suites['zip-interop'], split)) {
+        errors.push(`suite/totals mismatch: summary.suites.zip-interop=${formatCounts(summary.suites['zip-interop'])} but zip-interop + standalone-policy=${formatCounts(split)}`);
+      }
+    }
+    const excluded = new Set([...Object.keys(DIRECT_SUITE_TOTALS_GROUPS), 'zip-interop']);
+    const remainingSuites = new Map();
+    for (const [suiteName, suiteCounts] of Object.entries(summary.suites)) {
+      if (!excluded.has(suiteName)) addCounts(remainingSuites, suiteCounts);
+    }
+    if (isPlainObject(summary.totals.standalone) && isPlainObject(summary.totals.repeated)) {
+      const expected = new Map();
+      addCounts(expected, summary.totals.standalone);
+      addCounts(expected, summary.totals.repeated);
+      if (isPlainObject(summary.totals.supplemental)) addCounts(expected, summary.totals.supplemental);
+      if (countsDiffer(remainingSuites, expected)) {
+        errors.push(`suite/totals mismatch: remaining suites=${formatCounts(remainingSuites)} but standalone + repeated + supplemental=${formatCounts(expected)}`);
+      }
+    }
+    if (isPlainObject(summary.totals.repeated) && isPlainObject(summary.suites.semver)) {
+      for (const [status, count] of countMap(summary.totals.repeated)) {
+        const semverCount = countMap(summary.suites.semver).get(status) || 0;
+        if (count > semverCount) {
+          errors.push(`totals.repeated.${status}=${count} exceeds semver suite count ${semverCount}`);
+        }
       }
     }
   }
@@ -453,7 +586,7 @@ export function evaluateKnownDifferences({
   const exceptionCountsBySuiteStatus = new Map();
   const exceptionCountsByGroupStatus = new Map();
   const seenKeys = new Set();
-  let standaloneNonPassExceptions = 0;
+  let standaloneNonSkipExceptions = 0;
   let officialNonPassExceptions = 0;
   let officialNonSkipExceptions = 0;
 
@@ -489,7 +622,7 @@ export function evaluateKnownDifferences({
       officialNonPassExceptions++;
       if (ex.status !== 'SKIP') officialNonSkipExceptions++;
     } else {
-      standaloneNonPassExceptions++;
+      if (ex.status !== 'SKIP') standaloneNonSkipExceptions++;
     }
 
     const pinned = registryByKey.get(key);
@@ -588,11 +721,11 @@ export function evaluateKnownDifferences({
   if (matched.length === 0) {
     errors.push('known-diff mode cannot accept raw rc=1 with zero matched known differences');
   }
-  if (standaloneCmd && standaloneCmd.exit === 1 && standaloneNonPassExceptions === 0) {
-    errors.push('standalone exited 1 without any matching standalone/addon known-difference exceptions');
+  if (standaloneCmd && standaloneCmd.exit === 1 && standaloneNonSkipExceptions === 0) {
+    errors.push('standalone exited 1 without any matching non-SKIP standalone/addon known-difference exceptions');
   }
-  if (standaloneCmd && standaloneCmd.exit === 0 && standaloneNonPassExceptions > 0) {
-    errors.push(`standalone exited 0 but exceptions lists ${standaloneNonPassExceptions} standalone/addon non-PASS entries`);
+  if (standaloneCmd && standaloneCmd.exit === 0 && standaloneNonSkipExceptions > 0) {
+    errors.push(`standalone exited 0 but exceptions lists ${standaloneNonSkipExceptions} non-SKIP standalone/addon entries`);
   }
   // tests/upstream/run.py returns 1 iff any entry status is not in ('PASS', 'SKIP').
   if (officialCmd && officialCmd.exit === 1 && officialNonSkipExceptions === 0) {
@@ -601,8 +734,13 @@ export function evaluateKnownDifferences({
   if (officialCmd && officialCmd.exit === 0 && officialNonSkipExceptions > 0) {
     errors.push(`official exited 0 but exceptions lists ${officialNonSkipExceptions} non-SKIP official entries`);
   }
-  if (standaloneCmd?.exit === 0 && officialCmd?.exit === 0 && officialNonPassExceptions === 0) {
-    errors.push('known-diff mode cannot accept rc=1 when both standalone and official exited 0');
+  if (
+    standaloneCmd?.exit === 0 &&
+    officialCmd?.exit === 0 &&
+    standaloneNonSkipExceptions === 0 &&
+    officialNonSkipExceptions === 0
+  ) {
+    errors.push('known-diff mode cannot accept rc=1 when both standalone and official exited 0 with no non-SKIP exceptions');
   }
 
   return {
