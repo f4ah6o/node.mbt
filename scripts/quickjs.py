@@ -21,6 +21,23 @@ def adapt(before, after):
 adapt('        suff = "() {\\n    [native code]\\n}";',
       '        suff = "() { [native code] }";')
 
+# V8 does not expose the bound function's "bound <name>" name property through
+# Function.prototype.toString; it prints an anonymous native function instead.
+adapt('''        suff = "() { [native code] }";
+        name = JS_GetProperty(ctx, this_val, JS_ATOM_name);
+        if (JS_IsUndefined(name))
+            name = JS_AtomToString(ctx, JS_ATOM_empty_string);
+        return JS_ConcatString3(ctx, pref, name, suff);''',
+      '''        suff = "() { [native code] }";
+        if (p->class_id == JS_CLASS_BOUND_FUNCTION) {
+            name = JS_AtomToString(ctx, JS_ATOM_empty_string);
+        } else {
+            name = JS_GetProperty(ctx, this_val, JS_ATOM_name);
+            if (JS_IsUndefined(name))
+                name = JS_AtomToString(ctx, JS_ATOM_empty_string);
+        }
+        return JS_ConcatString3(ctx, pref, name, suff);''')
+
 # Keep the syntax diagnostic attached to the real parser failure, including
 # the original line and column when a worker compiles its input as a module.
 adapt('"missing initializer for const variable"', '"Missing initializer in const declaration"')
