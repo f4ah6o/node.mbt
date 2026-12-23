@@ -1054,3 +1054,101 @@ for (const [label, mutate] of [
     assert.equal(vr.ok, false, label);
   });
 }
+
+// Round 3 C: malformed failure samples must fail closed without throwing.
+for (const [label, mutate] of [
+  ['null first failure sample', d => { d.uvLoopClose.failures[0] = null; }],
+  ['null middle failure sample', d => {
+    d.uvLoopClose.failures = [
+      { rc: -16, error: 'busy' },
+      null,
+      { rc: -16, error: 'busy' },
+    ];
+    d.uvLoopClose.failureCount = 3;
+    d.uvLoopClose.eventCount = 3;
+    d.uvLoopClose.rc = -16;
+    d.uvLoopClose.error = 'busy';
+    d.uvLoopClose.lastRc = -16;
+    d.uvLoopClose.lastError = 'busy';
+  }],
+  ['null last failure sample', d => {
+    d.uvLoopClose.failures = [
+      { rc: -16, error: 'busy' },
+      null,
+    ];
+    d.uvLoopClose.failureCount = 2;
+    d.uvLoopClose.eventCount = 2;
+    d.uvLoopClose.rc = -16;
+    d.uvLoopClose.error = 'busy';
+    d.uvLoopClose.lastRc = -16;
+    d.uvLoopClose.lastError = 'busy';
+  }],
+  ['non-object failure sample', d => { d.uvLoopClose.failures[0] = 'busy'; }],
+  ['sparse first failure sample', d => {
+    d.uvLoopClose.failures.length = 2;
+    delete d.uvLoopClose.failures[0];
+  }],
+]) {
+  test('C uv_loop_close malformed sample: ' + label + ' fails closed without throwing', () => {
+    const input = makeBaseInput();
+    input.hostSummary.run1.diagnostics = summarizeChildOutput('', 'node-mbt: uv_loop_close returned -16 (busy)');
+    mutate(input.hostSummary.run1.diagnostics);
+    let res;
+    assert.doesNotThrow(() => { res = evaluateNodeMbtEvidence(input); }, label);
+    assert.equal(res.adoptionAllowed, false, label);
+    assert.equal(res.classification, 'diagnostic-only', label);
+    assert.equal(res.document.checks.find(c => c.id === 'node.host.cleanExit').status, 'FAIL', label);
+  });
+}
+
+test('C uv_loop_close malformed sample in run2 and valid normal fixture remain safe', () => {
+  const input = makeBaseInput();
+  input.hostSummary.run2.diagnostics = summarizeChildOutput('', 'node-mbt: uv_loop_close returned -16 (busy)');
+  input.hostSummary.run2.diagnostics.uvLoopClose.failures[0] = null;
+  let res;
+  assert.doesNotThrow(() => { res = evaluateNodeMbtEvidence(input); });
+  assert.equal(res.adoptionAllowed, false);
+
+  const normal = makeBaseInput();
+  assert.doesNotThrow(() => { res = evaluateNodeMbtEvidence(normal); });
+  assert.equal(res.adoptionAllowed, true);
+});
+
+// Round 3 C: aggregate logs and handled errors are not unhandled runtime output.
+for (const stderr of [
+  'Unhandled rejection count: 0',
+  'Unhandled rejection count: 1',
+  'Uncaught exceptions handled: 0',
+  'Uncaught exception handled: 0',
+  'Unhandled rejection counter reset',
+  'Unhandled rejection: 0',
+  'Uncaught exception: 0',
+  'Uncaught exception: handled by caller',
+]) {
+  test('C benign aggregate log is preserved: ' + JSON.stringify(stderr), () => {
+    const input = makeBaseInput();
+    input.hostSummary.run1.diagnostics = summarizeChildOutput('', stderr);
+    assert.equal(input.hostSummary.run1.diagnostics.stderrHasUnhandledError, false, stderr);
+    assert.equal(evaluateNodeMbtEvidence(input).adoptionAllowed, true, stderr);
+  });
+}
+
+for (const stderr of [
+  'Uncaught Error: crash',
+  'Uncaught TypeError: bad',
+  'Uncaught (in promise) Error: boom',
+  'Uncaught Error [ERR_TEST]: boom',
+  'Uncaught JavaScript exception',
+  '(node:1234) UnhandledPromiseRejectionWarning: Error: boom',
+  '(node:1234) UnhandledPromiseRejection [ERR_UNHANDLED_REJECTION]: boom',
+  'Unhandled rejection: Error: boom',
+  "node:events:497\nthrow er; // Unhandled 'error' event",
+  'node:internal/process/promises:123',
+]) {
+  test('C actual unhandled runtime output still blocks: ' + JSON.stringify(stderr), () => {
+    const input = makeBaseInput();
+    input.hostSummary.run1.diagnostics = summarizeChildOutput('', stderr);
+    assert.equal(input.hostSummary.run1.diagnostics.stderrHasUnhandledError, true, stderr);
+    assert.equal(evaluateNodeMbtEvidence(input).adoptionAllowed, false, stderr);
+  });
+}
