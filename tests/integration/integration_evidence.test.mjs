@@ -511,6 +511,26 @@ test('known-diff gate (positive): standalone exit 0 with only the pinned dsh-com
   assert.equal(res.document.metrics.knownDifferences.matchedCount, 5);
 });
 
+test('known-diff gate (positive): SKIP-only exceptions with both commands exit 0 are allowed', () => {
+  const scenario = makeKnownDiffVerifyReport();
+  const summary = scenario.verifyReport.summary;
+  summary.suites = makeAllPassSuites();
+  summary.suites.upstream = { PASS: 1333, SKIP: 1 };
+  summary.suites['dsh-compat'] = { PASS: 5, SKIP: 1 };
+  summary.totals = totalsFromSuites(summary.suites);
+  summary.exceptions = summary.exceptions.filter(e => e.status === 'SKIP');
+  for (const command of scenario.verifyReport.commands) command.exit = 0;
+  scenario.netReport = null;
+  const input = makeBaseInput();
+  input.verifyRc = 1;
+  input.verifyReport = scenario.verifyReport;
+  input.knownDifferences = scenario.knownDifferences;
+  input.netReport = null;
+  const res = evaluateNodeMbtEvidence(input);
+  assert.equal(res.adoptionAllowed, true, JSON.stringify(res.errors));
+  assert.equal(res.document.metrics.knownDifferences.matchedCount, 2);
+});
+
 test('known-diff gate (negative): removing a non-whitelisted suite and its exceptions is rejected', () => {
   for (const suite of ['worker', 'net', 'dsh-compat', 'tls']) {
     const scenario = makeKnownDiffVerifyReport();

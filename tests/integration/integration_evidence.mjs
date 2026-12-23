@@ -734,14 +734,8 @@ export function evaluateKnownDifferences({
   if (officialCmd && officialCmd.exit === 0 && officialNonSkipExceptions > 0) {
     errors.push(`official exited 0 but exceptions lists ${officialNonSkipExceptions} non-SKIP official entries`);
   }
-  if (
-    standaloneCmd?.exit === 0 &&
-    officialCmd?.exit === 0 &&
-    standaloneNonSkipExceptions === 0 &&
-    officialNonSkipExceptions === 0
-  ) {
-    errors.push('known-diff mode cannot accept rc=1 when both standalone and official exited 0 with no non-SKIP exceptions');
-  }
+  // Both commands may legitimately exit 0 while verify.py still returns rc=1:
+  // summary.exceptions is non-empty for pinned SKIP-only differences.
 
   return {
     ok: errors.length === 0 && unregistered.length === 0,
