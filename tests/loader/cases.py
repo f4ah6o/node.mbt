@@ -287,6 +287,11 @@ CASES.update({
                 "./fempty": "./index.mjs#",
                 "./qemptyf": "./index.mjs?#frag",
                 "./qxhempty": "./index.mjs?x#",
+                "./hashq": "./index.mjs#?",
+                "./hashfrag": "./index.mjs#frag?",
+                "./hashfrag2": "./index.mjs#frag#",
+                "./qx": "./index.mjs?x?",
+                "./qxhash": "./index.mjs?x##",
                 "./bad": "./bad%2Fname.mjs?x",
                 "./missing": "./absent.mjs?x",
             },
@@ -307,7 +312,8 @@ console.log('empty-identity',
   (await import('host/qxhempty')) === a)
 for (const id of ['host/plain', 'host/q', 'host/q2', 'host/frag', 'host/frag2',
   'host/both', 'host/space', 'host/spaceenc', 'host/pat/x', 'host/pct', 'host/pct2',
-  'host/pct3', 'host/pct4', 'host/qempty', 'host/fempty', 'host/qemptyf', 'host/qxhempty']) {
+  'host/pct3', 'host/pct4', 'host/qempty', 'host/fempty', 'host/qemptyf', 'host/qxhempty',
+  'host/hashq', 'host/hashfrag', 'host/hashfrag2', 'host/qx', 'host/qxhash']) {
   const m = await import(id)
   console.log(id, JSON.stringify(m.default))
 }
@@ -316,6 +322,7 @@ for (const id of ['host/bad', 'host/missing']) {
 }
 console.log('resolve', ['host/q', 'host/frag', 'host/pat/x', 'host/pct', 'host/pct2',
   'host/qempty', 'host/fempty', 'host/qemptyf', 'host/qxhempty']
+  .concat(['host/hashq', 'host/hashfrag', 'host/hashfrag2', 'host/qx', 'host/qxhash'])
   .map(id => import.meta.resolve(id).split('/').pop()).join(' '))
 """,
         **{p: "globalThis.loads=(globalThis.loads||0)+1;export default [loads,import.meta.url.split('/').pop(),import.meta.filename.split('/').pop()]"
@@ -422,18 +429,22 @@ CASES.update({
                 "#condOnlyImport": "condOnlyImport",
                 "#extq": "ext2/sub?q",
                 "#extf": "ext2/sub.js#f",
+                "#extRoot": "ext?q",
+                "#patSub": "pat/sub?q",
+                "#exactSuffix": "exact/sub?q",
+                "#patFixed": "patsuffix/sub?q",
             },
         }),
         "main.mjs": r"""
 import {createRequire} from 'node:module'
 const require = createRequire(import.meta.url)
 for (const id of ['#ext', '#extSub', '#extSubExt', '#scoped', '#alias', '#loopA', '#local', '#ex2',
-  '#cond', '#condOnlyImport', '#extq', '#extf']) {
+  '#cond', '#condOnlyImport', '#extq', '#extf', '#extRoot', '#patSub', '#exactSuffix', '#patFixed']) {
   try { console.log('require', id, JSON.stringify(require(id))) }
   catch (e) { console.log('require', id, e.code) }
 }
 for (const id of ['#extSub', '#extSubExt', '#alias', '#loopA', '#ex2',
-  '#cond', '#condOnlyImport', '#extq', '#extf']) {
+  '#cond', '#condOnlyImport', '#extq', '#extf', '#extRoot', '#patSub', '#exactSuffix', '#patFixed']) {
   try { console.log('import', id, JSON.stringify((await import(id)).default)) }
   catch (e) { console.log('import', id, e.code) }
 }
@@ -456,5 +467,11 @@ console.log('evaluations', globalThis.aliasLoads || 0, globalThis.localLoads || 
         "node_modules/ext2/package.json": '{"name":"ext2"}',
         "node_modules/ext2/sub": "module.exports='ext2-sub'",
         "node_modules/ext2/sub.js": "module.exports='ext2-sub-js'",
+        "node_modules/pat/package.json": json.dumps({"name": "pat", "exports": {"./*": "./lib/*.js"}}),
+        "node_modules/pat/lib/sub": "module.exports='pat-sub'",
+        "node_modules/exact/package.json": json.dumps({"name": "exact", "exports": {"./sub?q": "./lib.js"}}),
+        "node_modules/exact/lib.js": "module.exports='exact-lib'",
+        "node_modules/patsuffix/package.json": json.dumps({"name": "patsuffix", "exports": {"./*": "./lib/*.js?fixed"}}),
+        "node_modules/patsuffix/lib/sub": "module.exports='patsuffix-sub'",
     },
 })

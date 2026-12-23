@@ -564,9 +564,8 @@ fn Resolver::mapped(
     // External "imports" targets use ESM-style path resolution even from
     // CommonJS, but condition selection still follows the caller: CJS
     // require() must select "require" while import selects "import".
-    let (target_path, target_suffix) = target_parts(target)
-    let resolved = self.resolve(
-      target_path,
+    return self.resolve(
+      target,
       below(root, "package.json"),
       true,
       depth + 1,
@@ -574,11 +573,6 @@ fn Resolver::mapped(
       cjs_error=!esm || cjs_error,
       condition_esm=Some(conditions_esm),
     )
-    return if esm && !cjs_error && !target_suffix.is_empty() && !resolved.has_prefix("node:") {
-      resolved + "\u0000" + target_suffix
-    } else {
-      resolved
-    }
   }
   let (path, suffix) = target_parts(target)
   let file = if path.contains("%") {
@@ -648,7 +642,16 @@ fn Resolver::try_node_modules(
         _ => return Some(Resolver::missing(id, parent, true, cjs_error=cjs_error))
       }
     }
-    return Some(self.exact(path, parent, true, meta, cjs_error=cjs_error))
+    // ESM-style package subpaths may carry a URL suffix. Node keeps the
+    // suffix for package-name/exports matching, but filesystem lookup uses
+    // the path before the first '?'/'#'; CJS error mode strips the suffix.
+    let (lookup_path, suffix) = target_parts(path)
+    let resolved = self.exact(lookup_path, parent, true, meta, cjs_error=cjs_error)
+    return Some(if !cjs_error && !suffix.is_empty() && !resolved.has_prefix("node:") {
+      resolved + "\u0000" + suffix
+    } else {
+      resolved
+    })
   }
   if self.file(path) is Some(file) {
     return Some((self.real)(file))
