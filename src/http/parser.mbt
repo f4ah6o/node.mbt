@@ -253,6 +253,19 @@ fn Parser::fail(self : Parser, code : String) -> Unit {
 }
 
 ///|
+extern "js" fn bytes_to_latin1(bytes : Bytes, start : Int32, end : Int32) -> String =
+  #| (bytes, start, end) => {
+  #|   const len = end - start;
+  #|   if (len <= 0) return "";
+  #|   if (len <= 4096) return String.fromCharCode.apply(null, bytes.subarray(start, end));
+  #|   let out = "";
+  #|   for (let i = start; i < end; i += 4096) {
+  #|     out += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + 4096, end)));
+  #|   }
+  #|   return out;
+  #| }
+
+///|
 fn Parser::advance(
   self : Parser,
   bytes : Bytes,
@@ -314,29 +327,14 @@ fn Parser::advance(
       }
       Failed | Done => break
       Start | Headers | ChunkSize | ChunkEnd | Trailers => {
-        let byte = bytes[pos]
-        if self.phase is (Headers | Trailers) &&
-          self.pair_limit == Some(-1) &&
-          !self.after_cr &&
-          byte != b'\r' {
-          self.event = "pairLimit"
-          break
-        }
-        pos += 1
-        self.header_bytes += 1
-        if byte == b':' &&
-          self.phase is (Headers | Trailers) &&
-          self.pair_limit is Some(max) &&
-          max > 0 &&
-          self.head.fields.raw.length() + 2 > max {
-          self.fail("HPE_HEADER_OVERFLOW")
-          break
-        }
-        if self.header_bytes > self.max_size {
-          self.fail("HPE_HEADER_OVERFLOW")
-          break
-        }
         if self.after_cr {
+          let byte = bytes[pos]
+          pos += 1
+          self.header_bytes += 1
+          if self.header_bytes > self.max_size {
+            self.fail("HPE_HEADER_OVERFLOW")
+            break
+          }
           self.after_cr = false
           if byte != b'\n' {
             self.fail("HPE_LF_EXPECTED")
@@ -348,14 +346,76 @@ fn Parser::advance(
           if !self.event.is_empty() {
             break
           }
-        } else if byte == b'\r' {
-          self.after_cr = true
-        } else if byte == b'\n' || self.phase is ChunkEnd {
-          self.fail("HPE_CR_EXPECTED")
-          break
-        } else {
-          self.line.write_char(byte.to_char())
+          continue
         }
+        let byte = bytes[pos]
+        if self.phase is (Headers | Trailers) &&
+          self.pair_limit is Some(-1) &&
+          byte != b'\r' {
+          self.event = "pairLimit"
+          break
+        }
+        if byte == b'\r' {
+          pos += 1
+          self.header_bytes += 1
+          if self.header_bytes > self.max_size {
+            self.fail("HPE_HEADER_OVERFLOW")
+            break
+          }
+          if pos < bytes.length() && bytes[pos] == b'\n' {
+            pos += 1
+            self.header_bytes += 1
+            if self.header_bytes > self.max_size {
+              self.fail("HPE_HEADER_OVERFLOW")
+              break
+            }
+            self.consume_line() catch {
+              Failure(code) => self.fail(code)
+            }
+            if !self.event.is_empty() {
+              break
+            }
+          } else {
+            self.after_cr = true
+          }
+          continue
+        }
+        if byte == b'\n' || self.phase is ChunkEnd {
+          pos += 1
+          self.header_bytes += 1
+          self.fail(if self.header_bytes > self.max_size {
+            "HPE_HEADER_OVERFLOW"
+          } else {
+            "HPE_CR_EXPECTED"
+          })
+          break
+        }
+        let start = pos
+        let len = bytes.length()
+        let check_colon = self.phase is (Headers | Trailers) &&
+          self.pair_limit is Some(max) &&
+          max > 0 &&
+          self.head.fields.raw.length() + 2 > max
+        let mut overflow_colon = false
+        while pos < len {
+          let b = bytes[pos]
+          if b == b'\r' || b == b'\n' {
+            break
+          }
+          if check_colon && b == b':' {
+            pos += 1
+            overflow_colon = true
+            break
+          }
+          pos += 1
+        }
+        let chunk_len = pos - start
+        self.header_bytes += chunk_len
+        if overflow_colon || self.header_bytes > self.max_size {
+          self.fail("HPE_HEADER_OVERFLOW")
+          break
+        }
+        self.line.write_string(bytes_to_latin1(bytes, start, pos))
       }
     }
   }

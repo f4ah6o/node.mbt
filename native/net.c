@@ -339,20 +339,39 @@ static void read_alloc(uv_handle_t *handle, size_t suggested, uv_buf_t *buf) {
     buf->len = buf->base ? n : 0;
 }
 
+static void net_free_buf(JSRuntime *rt, void *opaque, void *ptr) {
+    (void)rt;
+    (void)opaque;
+    free(ptr);
+}
+
 static void on_read(uv_stream_t *stream, ssize_t n, const uv_buf_t *buf) {
     Tcp *s = stream->data;
     if (n != 0) {
         uv_read_stop(stream);
         s->read_queued = 1;
     }
-    if (n == UV_EOF) event(s, "end", JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED);
-    else if (n < 0) tcp_error(s, (int)n, "read");
-    else if (n > 0) {
-        JSValue bytes = JS_NewArrayBufferCopy(s->ctx, (uint8_t *)buf->base, (size_t)n);
-        if (JS_IsException(bytes)) bytes = JS_GetException(s->ctx);
+    if (n == UV_EOF) {
+        free(buf->base);
+        event(s, "end", JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED);
+    } else if (n < 0) {
+        free(buf->base);
+        tcp_error(s, (int)n, "read");
+    } else if (n > 0) {
+        char *p = buf->base;
+        if ((size_t)n < buf->len / 2) {
+            char *shrunk = realloc(p, (size_t)n);
+            if (shrunk) p = shrunk;
+        }
+        JSValue bytes = JS_NewArrayBuffer(s->ctx, (uint8_t *)p, (size_t)n, net_free_buf, NULL, 0);
+        if (JS_IsException(bytes)) {
+            free(p);
+            bytes = JS_GetException(s->ctx);
+        }
         event(s, JS_IsError(s->ctx, bytes) ? "error" : "data", bytes, JS_UNDEFINED, JS_UNDEFINED);
+    } else {
+        free(buf->base);
     }
-    free(buf->base);
 }
 
 /* The HTTP agent can ask about an idle socket between two callbacks of

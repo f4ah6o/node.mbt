@@ -6,6 +6,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unicode/ucnv.h>
 #include <unicode/ucnv_cb.h>
 #include <unicode/ustring.h>
@@ -29,10 +30,19 @@ static void *shared_allocate(void *opaque, size_t size) {
     return store->bytes;
 }
 
+#ifndef NM_FEAT_WASM
+#define NM_FEAT_WASM 1
+#endif
 // Wasmtime owns external linear memories, which have no SharedBytes header.
+#if NM_FEAT_WASM
 int nm_wasm_shared_retain(void *bytes);
 int nm_wasm_shared_release(void *bytes);
 int nm_wasm_shared_length(void *bytes, int length);
+#else
+static inline int nm_wasm_shared_retain(void *bytes) { (void)bytes; return 0; }
+static inline int nm_wasm_shared_release(void *bytes) { (void)bytes; return 0; }
+static inline int nm_wasm_shared_length(void *bytes, int length) { (void)bytes; (void)length; return -2; }
+#endif
 
 static void shared_retain(void *opaque, void *bytes) {
     if (nm_wasm_shared_retain(bytes)) return;
@@ -113,8 +123,21 @@ static JSValue ascii_only(JSContext *ctx, JSValueConst self, int argc, JSValueCo
         JS_FreeValue(ctx, backing);
         return JS_ThrowRangeError(ctx, "Invalid byte view");
     }
+    const uint8_t *p = bytes + offset;
     size_t i = 0;
-    while (i < length && __atomic_load_n(&bytes[offset + i], __ATOMIC_RELAXED) < 128)
+    while (i < length && (((uintptr_t)(p + i)) & 7U)) {
+        if (__atomic_load_n(&p[i], __ATOMIC_RELAXED) >= 128) {
+            JS_FreeValue(ctx, backing);
+            return JS_FALSE;
+        }
+        i++;
+    }
+    while (i + 8 <= length) {
+        uint64_t w = __atomic_load_n((const uint64_t *)(p + i), __ATOMIC_RELAXED);
+        if (w & 0x8080808080808080ULL) break;
+        i += 8;
+    }
+    while (i < length && __atomic_load_n(&p[i], __ATOMIC_RELAXED) < 128)
         i++;
     JS_FreeValue(ctx, backing);
     return JS_NewBool(ctx, i == length);
@@ -188,13 +211,54 @@ static JSValue utf8_chunk(JSContext *ctx, JSValueConst self, int argc, JSValueCo
             : JS_ThrowRangeError(ctx, "UTF-8 length calculation failed");
         goto done;
     }
+    if (length == 0) {
+        result = JS_NewStringLen(ctx, "", 0);
+        goto done;
+    }
+    /* Fast strict RFC 3629 UTF-8 validation avoids a 2x UTF-16 temp buffer and
+     * ICU round-trip on the common valid-UTF-8 path while preserving exact ICU
+     * U+FFFD replacement semantics on invalid sequences. */
+    const uint8_t *p = data + offset;
+    size_t i = 0;
+    int valid = 1;
+    while (i < length) {
+        while (i + 8 <= length) {
+            uint64_t w;
+            memcpy(&w, p + i, 8);
+            if (w & 0x8080808080808080ULL) break;
+            i += 8;
+        }
+        if (i >= length) break;
+        uint8_t c = p[i];
+        if (c < 0x80) {
+            i++;
+        } else if (c >= 0xC2 && c <= 0xDF) {
+            if (i + 1 >= length || (p[i + 1] & 0xC0) != 0x80) { valid = 0; break; }
+            i += 2;
+        } else if (c >= 0xE0 && c <= 0xEF) {
+            if (i + 2 >= length || (p[i + 1] & 0xC0) != 0x80 || (p[i + 2] & 0xC0) != 0x80) { valid = 0; break; }
+            if ((c == 0xE0 && p[i + 1] < 0xA0) || (c == 0xED && p[i + 1] >= 0xA0)) { valid = 0; break; }
+            i += 3;
+        } else if (c >= 0xF0 && c <= 0xF4) {
+            if (i + 3 >= length || (p[i + 1] & 0xC0) != 0x80 || (p[i + 2] & 0xC0) != 0x80 || (p[i + 3] & 0xC0) != 0x80) { valid = 0; break; }
+            if ((c == 0xF0 && p[i + 1] < 0x90) || (c == 0xF4 && p[i + 1] >= 0x90)) { valid = 0; break; }
+            i += 4;
+        } else {
+            valid = 0;
+            break;
+        }
+    }
+    if (valid) {
+        result = JS_NewStringLen(ctx, (const char *)p, length);
+        goto done;
+    }
     UChar *units = js_malloc(ctx, length * sizeof(*units));
     if (!units) goto done;
-    u_strFromUTF8WithSub(units, (int32_t)length, &written, (const char *)data + offset,
+    u_strFromUTF8WithSub(units, (int32_t)length, &written, (const char *)p,
                          (int32_t)length, 0xfffd, &replaced, &err);
     if (U_FAILURE(err)) result = JS_ThrowRangeError(ctx, "UTF-8 conversion failed");
     else if (replaced) result = from_unicode(ctx, units, written);
-    else result = JS_NewStringLen(ctx, (const char *)data + offset, length);
+    else result = JS_NewStringLen(ctx, (const char *)p, length);
     js_free(ctx, units);
 done:
     JS_FreeValue(ctx, backing);
