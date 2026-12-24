@@ -180,10 +180,15 @@ static JSValue from_unicode(JSContext *ctx, const UChar *units, int32_t count) {
 static JSValue encode_utf8(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     if (argc < 1 || !JS_IsString(argv[0]))
         return JS_ThrowTypeError(ctx, "Expected a UTF-16 string");
+    int byte_len_only = 0;
+    if (argc > 1) {
+        byte_len_only = JS_ToBool(ctx, argv[1]);
+        if (byte_len_only < 0) return JS_EXCEPTION;
+    }
     size_t length;
     const char *text = JS_ToCStringLen(ctx, &length, argv[0]);
     if (!text) return JS_EXCEPTION;
-    JSValue result = argc > 1 && JS_ToBool(ctx, argv[1])
+    JSValue result = byte_len_only
         ? JS_NewFloat64(ctx, (double)length)
         : JS_NewArrayBufferCopy(ctx, (const uint8_t *)text, length);
     JS_FreeCString(ctx, text);
@@ -207,7 +212,12 @@ static JSValue utf8_chunk(JSContext *ctx, JSValueConst self, int argc, JSValueCo
     }
     UErrorCode err = U_ZERO_ERROR;
     int32_t written, replaced;
-    if (argc > 1 && JS_ToBool(ctx, argv[1])) {
+    int len_only = 0;
+    if (argc > 1) {
+        len_only = JS_ToBool(ctx, argv[1]);
+        if (len_only < 0) goto done;
+    }
+    if (len_only) {
         u_strFromUTF8WithSub(NULL, 0, &written, (const char *)data + offset,
                              (int32_t)length, 0xfffd, &replaced, &err);
         result = U_SUCCESS(err) || err == U_BUFFER_OVERFLOW_ERROR
@@ -270,6 +280,7 @@ done:
 }
 
 static JSValue decoder_index(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 1) return JS_ThrowTypeError(ctx, "Expected an encoding name");
     const char *name = JS_ToCString(ctx, argv[0]);
     if (!name) return JS_EXCEPTION;
     UErrorCode err = U_ZERO_ERROR;
@@ -305,13 +316,19 @@ static void U_CALLCONV replace_invalid(const void *opaque, UConverterToUnicodeAr
 }
 
 static JSValue decoder_open(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 2) return JS_ThrowTypeError(ctx, "Expected an encoding name and fatal flag");
     const char *name = JS_ToCString(ctx, argv[0]);
     if (!name) return JS_EXCEPTION;
     UErrorCode err = U_ZERO_ERROR;
     UConverter *converter = ucnv_open(name, &err);
     JS_FreeCString(ctx, name);
     if (U_FAILURE(err)) return JS_NULL;
-    UConverterToUCallback callback = JS_ToBool(ctx, argv[1])
+    int fatal = JS_ToBool(ctx, argv[1]);
+    if (fatal < 0) {
+        ucnv_close(converter);
+        return JS_EXCEPTION;
+    }
+    UConverterToUCallback callback = fatal
         ? UCNV_TO_U_CALLBACK_STOP : replace_invalid;
     ucnv_setToUCallBack(converter, callback, NULL, NULL, NULL, &err);
     if (U_FAILURE(err)) {
@@ -325,6 +342,7 @@ static JSValue decoder_open(JSContext *ctx, JSValueConst self, int argc, JSValue
 }
 
 static JSValue decoder_read(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 3) return JS_ThrowTypeError(ctx, "Expected a decoder, typed array, and stream flag");
     UConverter *converter = JS_GetOpaque2(ctx, argv[0], decoder_class);
     if (!converter) return JS_EXCEPTION;
     size_t offset, length, size;
@@ -345,7 +363,12 @@ static JSValue decoder_read(JSContext *ctx, JSValueConst self, int argc, JSValue
     UChar *units = js_malloc(ctx, (size_t)capacity * sizeof(*units));
     if (!units) goto finish;
     UChar *out = units;
-    const int flush = !JS_ToBool(ctx, argv[2]);
+    int stream = JS_ToBool(ctx, argv[2]);
+    if (stream < 0) {
+        js_free(ctx, units);
+        goto finish;
+    }
+    const int flush = !stream;
     for (;;) {
         UErrorCode err = U_ZERO_ERROR;
         ucnv_toUnicode(converter, &out, units + capacity, &source, end, NULL, flush, &err);

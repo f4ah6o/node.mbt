@@ -398,27 +398,37 @@ def run_interleaved_ab(base_bin: str, cand_bin: str, startup_runs: int) -> tuple
         cand_startup: dict = {}
 
         for name, (args, expect) in startup_cases.items():
-            # Warmup both
-            b_ok = run_startup_case(base_bin, args, 1, expect)
-            c_ok = run_startup_case(cand_bin, args, 1, expect)
+            # Warmup both (3 runs each, matching run_startup_case)
+            b_ok = run_startup_case(base_bin, args, 3, expect)
+            c_ok = run_startup_case(cand_bin, args, 3, expect)
             if b_ok.get("status") != "OK" or c_ok.get("status") != "OK":
                 base_startup[name] = b_ok
                 cand_startup[name] = c_ok
                 continue
             b_times: list[float] = []
             c_times: list[float] = []
+            b_err: dict | None = None
+            c_err: dict | None = None
             for i in range(startup_runs):
                 order = [("base", base_bin, b_times), ("cand", cand_bin, c_times)]
                 if i % 2 == 1:
                     order.reverse()
-                for _, binary, bucket in order:
+                for label, binary, bucket in order:
                     t0 = time.perf_counter()
                     p = subprocess.run([binary, *args], capture_output=True, text=True)
                     t1 = time.perf_counter()
-                    if p.returncode == 0:
-                        bucket.append((t1 - t0) * 1000.0)
-            base_startup[name] = {**summarize(b_times), "status": "OK", "unit": "ms"}
-            cand_startup[name] = {**summarize(c_times), "status": "OK", "unit": "ms"}
+                    if p.returncode != 0:
+                        err = {"status": "ERROR", "rc": p.returncode, "stderr": p.stderr.strip()[:200]}
+                        if label == "base":
+                            b_err = err
+                        else:
+                            c_err = err
+                        break
+                    bucket.append((t1 - t0) * 1000.0)
+                if b_err or c_err:
+                    break
+            base_startup[name] = b_err if b_err else ({**summarize(b_times), "status": "OK", "unit": "ms"} if b_times else {"status": "ERROR"})
+            cand_startup[name] = c_err if c_err else ({**summarize(c_times), "status": "OK", "unit": "ms"} if c_times else {"status": "ERROR"})
 
         base_idle = measure_idle_memory(base_bin)
         cand_idle = measure_idle_memory(cand_bin)
@@ -493,7 +503,11 @@ def compare_reports(base: dict, cand: dict) -> str:
             delta = ((cp - bp) / bp * 100.0) if bp else 0.0
             bop = c.get("bytes_per_op", b.get("bytes_per_op", "—"))
             mib = f"{c['mib_per_sec']:.2f}" if "mib_per_sec" in c else "—"
-            lines.append(f"| {k} | {bop} | {bp:,} | {cp:,} | {mib} | {delta:+.1f}% |")
+            chk_mismatch = (
+                "checksum" in b and "checksum" in c and b["checksum"] != c["checksum"]
+            )
+            delta_str = "CHECKSUM_MISMATCH" if chk_mismatch else f"{delta:+.1f}%"
+            lines.append(f"| {k} | {bop} | {bp:,} | {cp:,} | {mib} | {delta_str} |")
 
     bh = base.get("http", {})
     ch = cand.get("http", {})
