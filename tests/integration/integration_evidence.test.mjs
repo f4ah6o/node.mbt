@@ -281,9 +281,11 @@ function makeValidHostSummary(sha = NORMAL_SHA256) {
   const concurrentScenario = {
     label: 'concurrent-two-sessions',
     events: [
-      { ok: true, type: 'starting', runId: '44444444-4444-4444-8444-444444444444' },
-      { ok: true, type: 'ready', url: 'http://127.0.0.1:41237' },
+      { ok: true, type: 'starting', lifecycle: true, runId: '44444444-4444-4444-8444-444444444444' },
+      { ok: true, type: 'ready', lifecycle: true, url: 'http://127.0.0.1:41237/' },
+      { ok: true, type: 'shutdown-complete', lifecycle: true },
     ],
+    diagnostics: summarizeChildOutput('', ''),
     code: 0,
     signal: null,
     workError: null,

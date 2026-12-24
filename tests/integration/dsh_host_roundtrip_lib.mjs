@@ -1263,7 +1263,9 @@ export function validateRoundtripSummary(summary, secrets = []) {
     if (concurrent.workError !== null) {
       errors.push(`concurrentScenario: workError ${JSON.stringify(concurrent.workError)}`);
     }
-    validateHostLifecycle(concurrent.events, 'concurrentScenario', errors);
+    validateDiagnostics(concurrent.diagnostics, 'concurrentScenario', errors);
+    const concurrentLc = validateHostLifecycle(concurrent.events, concurrent.code, concurrent.signal);
+    for (const err of concurrentLc.errors) errors.push(`concurrentScenario: ${err}`);
     const sc = concurrent.scenario;
     if (!isPlainObject(sc)) {
       errors.push('concurrentScenario: missing scenario result payload');
@@ -1354,6 +1356,7 @@ export async function openSessionFollowObserver(
   const streamId = randomUUID();
   const observedFrames = [];
   let terminalReason = null;
+  let closed = false;
   let readyResolved = false;
   let resolveReady;
   let rejectReady;
@@ -1519,7 +1522,10 @@ export async function openSessionFollowObserver(
       });
     },
     close() {
+      if (closed) return;
+      closed = true;
       clearTimeout(readyTimer);
+      notifyTerminal('observer-closed');
       try {
         if (ws.readyState === 1) {
           ws.send(JSON.stringify({ type: 'cancel', streamId }));

@@ -182,9 +182,11 @@ function makeValidSummary() {
       signal: null,
       workError: null,
       events: [
-        { ok: true, type: 'starting', runId: '44444444-4444-4444-8444-444444444444' },
-        { ok: true, type: 'ready', url: 'http://127.0.0.1:41237' },
+        { ok: true, type: 'starting', lifecycle: true, runId: '44444444-4444-4444-8444-444444444444' },
+        { ok: true, type: 'ready', lifecycle: true, url: 'http://127.0.0.1:41237/' },
+        { ok: true, type: 'shutdown-complete', lifecycle: true },
       ],
+      diagnostics: summarizeChildOutput('', ''),
       scenario: {
         workspaceId: 'ws-c1',
         sessionA: 'sess-a',
@@ -1082,4 +1084,58 @@ test('validateRoundtripSummary: rejects concurrentScenario failures and cross-se
   const unobsRes = validateRoundtripSummary(unobs);
   assert.equal(unobsRes.ok, false);
   assert.ok(unobsRes.errors.some(e => e.includes('did not observe partial delta')));
+});
+
+test('openSessionFollowObserver: close() immediately settles pending waitForToken waiters without timer leak', async () => {
+  class HangingWs extends EventTarget {
+    constructor() {
+      super();
+      this.readyState = 0;
+      queueMicrotask(() => {
+        this.readyState = 1;
+        this.dispatchEvent(new Event('open'));
+      });
+    }
+    send(raw) {
+      const msg = JSON.parse(raw);
+      if (msg.type === 'open') {
+        queueMicrotask(() => {
+          this.dispatchEvent(new MessageEvent('message', {
+            data: JSON.stringify({
+              type: 'item',
+              streamId: msg.streamId,
+              value: { type: 'snapshot', cursor: 1, records: [], hasMore: false, projections: {} },
+            }),
+          }));
+        });
+      }
+    }
+    close() { this.readyState = 3; }
+  }
+  const obs = await openSessionFollowObserver('http://127.0.0.1:41234', 'sec', 's1', {
+    WebSocketImpl: HangingWs,
+  });
+  const pending = obs.waitForToken('NEVER_ARRIVES', 60000);
+  obs.close();
+  obs.close(); // idempotent
+  const res = await pending;
+  assert.equal(res.observed, false);
+  assert.equal(res.reason, 'observer-closed');
+  const afterClose = await obs.waitForToken('NEVER_ARRIVES', 60000);
+  assert.equal(afterClose.observed, false);
+  assert.equal(afterClose.reason, 'observer-closed');
+});
+
+test('validateRoundtripSummary: rejects concurrentScenario with invalid lifecycle or missing diagnostics', () => {
+  const badLc = makeValidSummary();
+  badLc.concurrentScenario.events = [];
+  const lcRes = validateRoundtripSummary(badLc);
+  assert.equal(lcRes.ok, false);
+  assert.ok(lcRes.errors.some(e => e.includes('concurrentScenario: no IPC events recorded')));
+
+  const badDiag = makeValidSummary();
+  delete badDiag.concurrentScenario.diagnostics;
+  const diagRes = validateRoundtripSummary(badDiag);
+  assert.equal(diagRes.ok, false);
+  assert.ok(diagRes.errors.some(e => e.includes('concurrentScenario') && e.includes('diagnostics')));
 });
