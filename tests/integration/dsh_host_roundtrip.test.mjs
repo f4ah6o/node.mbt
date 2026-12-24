@@ -968,3 +968,21 @@ test('R4: validateRoundtripSummary rejects missing/invalid starting.runId or rea
   const reuseRes = validateRoundtripSummary(reusedPort);
   assert.equal(reuseRes.ok, true, reuseRes.errors.join('; '));
 });
+
+test('validateHostLifecycle: rejects mixed platform-session with inconsistent or non-boolean hasSession', () => {
+  const baseEvents = [
+    { ok: true, type: 'starting', lifecycle: true, runId: VALID_UUID_1 },
+    { ok: true, type: 'ready', lifecycle: true, url: 'http://127.0.0.1:41234/' },
+    {
+      ok: true,
+      type: 'platform-session',
+      lifecycle: false,
+      session: null,
+      hasSession: true,
+    },
+    { ok: true, type: 'shutdown-complete', lifecycle: true },
+  ];
+  const res = validateHostLifecycle(baseEvents, 0, null);
+  assert.equal(res.ok, false);
+  assert.ok(res.errors.some(e => e.includes('inconsistent hasSession')));
+});

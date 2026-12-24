@@ -463,12 +463,18 @@ export function validateHostLifecycle(events, code, signal) {
         errors.push(`invalid platform-session event at index ${i}: lifecycle must be false`);
         continue;
       }
-      if ('session' in ev) {
+      const hasRawSession = Object.hasOwn(ev, 'session');
+      const hasSummaryFlag = Object.hasOwn(ev, 'hasSession');
+      if (hasRawSession) {
         if (!validatePlatformSessionPayload(ev.session)) {
           errors.push(`invalid platform-session event at index ${i}: invalid platform-session payload`);
           continue;
         }
-      } else if (typeof ev.hasSession !== 'boolean') {
+        if (hasSummaryFlag && (typeof ev.hasSession !== 'boolean' || ev.hasSession !== Boolean(ev.session))) {
+          errors.push(`invalid platform-session event at index ${i}: inconsistent hasSession with session payload`);
+          continue;
+        }
+      } else if (!hasSummaryFlag || typeof ev.hasSession !== 'boolean') {
         errors.push(`invalid platform-session event at index ${i}: missing boolean hasSession`);
         continue;
       }
