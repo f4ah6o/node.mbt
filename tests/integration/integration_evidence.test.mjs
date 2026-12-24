@@ -1288,3 +1288,71 @@ test('R4: evaluateNodeMbtEvidence rejects missing run3 starting.runId and ready.
   assert.equal(badClean.status, 'FAIL');
   assert.match(badClean.detail, /run3 code=1\/signal=null/);
 });
+
+test('R6 N1: strict PASS vs known-diff mode and compatibilityTier are reported consistently', () => {
+  const strictRes = evaluateNodeMbtEvidence(makeBaseInput());
+  assert.equal(strictRes.adoptionAllowed, true);
+  assert.equal(strictRes.classification, 'adoption-candidate');
+  assert.equal(strictRes.compatibilityTier, 'full-compat');
+  assert.equal(strictRes.verifyMode, 'strict');
+  assert.equal(strictRes.document.schemaVersion, 1);
+  assert.equal(strictRes.document.metrics.verifyMode, 'strict');
+  assert.equal(strictRes.document.metrics.verifyRawRc, 0);
+  assert.equal(strictRes.document.metrics.verifyExceptionCount, 0);
+  assert.equal(strictRes.document.metrics.compatibilityTier, 'full-compat');
+
+  const strictRequiredInput = makeBaseInput();
+  strictRequiredInput.requireStrict = true;
+  const strictRequiredRes = evaluateNodeMbtEvidence(strictRequiredInput);
+  assert.equal(strictRequiredRes.adoptionAllowed, true);
+  assert.equal(strictRequiredRes.compatibilityTier, 'full-compat');
+  assert.equal(strictRequiredRes.document.metrics.strictModeRequired, true);
+
+  const { verifyReport, knownDifferences, netReport } = makeKnownDiffVerifyReport();
+  const kdInput = makeBaseInput();
+  kdInput.verifyRc = 1;
+  kdInput.verifyReport = verifyReport;
+  kdInput.knownDifferences = knownDifferences;
+  kdInput.netReport = netReport;
+  const kdRes = evaluateNodeMbtEvidence(kdInput);
+  assert.equal(kdRes.adoptionAllowed, true);
+  assert.equal(kdRes.classification, 'adoption-candidate');
+  assert.equal(kdRes.compatibilityTier, 'adoption-candidate-known-diff');
+  assert.equal(kdRes.verifyMode, 'known-diff');
+  assert.equal(kdRes.document.schemaVersion, 1);
+  assert.equal(kdRes.document.metrics.verifyMode, 'known-diff');
+  assert.equal(kdRes.document.metrics.verifyRawRc, 1);
+  assert.equal(kdRes.document.metrics.verifyExceptionCount, 13);
+  assert.equal(kdRes.document.metrics.compatibilityTier, 'adoption-candidate-known-diff');
+});
+
+test('R6 N1: requireStrict rejects rc=1 known-diff reports even when all 13 exceptions are pinned', () => {
+  const { verifyReport, knownDifferences, netReport } = makeKnownDiffVerifyReport();
+  const vr = evaluateVerifyReport({
+    verifyRc: 1,
+    verifyReport,
+    knownDifferences,
+    netReport,
+    expectedBinarySha256: NORMAL_SHA256,
+    expectedBinaryBytes: NORMAL_BYTES,
+    requireStrict: true,
+  });
+  assert.equal(vr.ok, false);
+  assert.equal(vr.mode, 'strict');
+  assert.ok(vr.errors.some(e => e.includes('strict mode requires make verify rc=0')));
+
+  const input = makeBaseInput();
+  input.verifyRc = 1;
+  input.verifyReport = verifyReport;
+  input.knownDifferences = knownDifferences;
+  input.netReport = netReport;
+  input.requireStrict = true;
+  const res = evaluateNodeMbtEvidence(input);
+  assert.equal(res.adoptionAllowed, false);
+  assert.equal(res.classification, 'diagnostic-only');
+  assert.equal(res.compatibilityTier, 'diagnostic-only');
+  assert.equal(res.document.metrics.compatibilityTier, 'diagnostic-only');
+  assert.equal(res.document.metrics.verifyMode, 'strict');
+  assert.equal(res.document.metrics.strictModeRequired, true);
+  assert.equal(res.document.checks.find(c => c.id === 'node.verify').status, 'FAIL');
+});

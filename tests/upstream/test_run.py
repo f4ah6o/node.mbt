@@ -1,0 +1,151 @@
+"""Unit tests for tests/upstream/run.py stdout comparison and classification."""
+import importlib.util
+import itertools
+from pathlib import Path
+import unittest
+
+RUN_PATH = Path(__file__).resolve().with_name("run.py")
+SPEC = importlib.util.spec_from_file_location("upstream_run", RUN_PATH)
+upstream_run = importlib.util.module_from_spec(SPEC)
+assert SPEC is not None and SPEC.loader is not None
+SPEC.loader.exec_module(upstream_run)
+
+PREFIX = "/tmp/node-mbt-official-abc123/cwd/.tmp.0/"
+EXPECTED_ITEMS = [
+    ("1K", "1024"),
+    ("64K", "65536"),
+    ("64KLessOne", "65535"),
+    ("1M", "1048576"),
+    ("1MPlusOne", "1048577"),
+]
+
+
+def format_lines(items, pid=12345, prefix=PREFIX, trailing_newline=True):
+    body = "\n".join(
+        f"Validating readFile on file {prefix}.removeme-fs-readfile-{pid}-{label}.txt of length {length}"
+        for label, length in items
+    )
+    return body + ("\n" if trailing_newline else "")
+
+
+def make_run(stdout, stderr="", exit_code=0, files=None):
+    return {
+        "exit": exit_code,
+        "stdout": stdout,
+        "stderr": stderr,
+        "files": {} if files is None else files,
+    }
+
+
+class TestFsReadfileStdoutComparison(unittest.TestCase):
+    def test_accepts_all_120_permutations_with_distinct_pids(self):
+        reference = make_run(format_lines(EXPECTED_ITEMS, pid=10101))
+        count = 0
+        for perm in itertools.permutations(EXPECTED_ITEMS):
+            candidate = make_run(format_lines(perm, pid=20202))
+            diff = upstream_run.diff_runs("test-fs-readfile.js", reference, candidate)
+            self.assertEqual(diff, [], f"permutation rejected: {perm}")
+            self.assertEqual(upstream_run.classify(reference, candidate, diff), "PASS")
+            count += 1
+        self.assertEqual(count, 120)
+
+    def test_rejects_wrong_length_on_candidate(self):
+        reference = make_run(format_lines(EXPECTED_ITEMS, pid=10101))
+        bad_items = [("1K", "1025"), *EXPECTED_ITEMS[1:]]
+        candidate = make_run(format_lines(bad_items, pid=20202))
+        diff = upstream_run.diff_runs("test-fs-readfile.js", reference, candidate)
+        self.assertEqual(diff, ["stdout"])
+        self.assertEqual(upstream_run.classify(reference, candidate, diff), "DIFF")
+
+    def test_rejects_identical_malformed_output_on_both_sides(self):
+        bad_cases = [
+            format_lines([("1K", "1025"), *EXPECTED_ITEMS[1:]], pid=1111),
+            format_lines(EXPECTED_ITEMS[:4], pid=1111),
+            format_lines([EXPECTED_ITEMS[0], *EXPECTED_ITEMS], pid=1111),
+            format_lines(EXPECTED_ITEMS, pid=1111, trailing_newline=False),
+            "unexpected output\n",
+            "",
+        ]
+        for text in bad_cases:
+            left = make_run(text)
+            right = make_run(text)
+            diff = upstream_run.diff_runs("test-fs-readfile.js", left, right)
+            self.assertEqual(diff, ["stdout"], f"identical malformed output accepted: {text!r}")
+            self.assertEqual(upstream_run.classify(left, right, diff), "DIFF")
+
+    def test_rejects_duplicate_line_and_missing_line(self):
+        reference = make_run(format_lines(EXPECTED_ITEMS, pid=10101))
+        dup_items = [EXPECTED_ITEMS[0], EXPECTED_ITEMS[0], *EXPECTED_ITEMS[2:]]
+        candidate_dup = make_run(format_lines(dup_items, pid=20202))
+        self.assertEqual(
+            upstream_run.diff_runs("test-fs-readfile.js", reference, candidate_dup),
+            ["stdout"],
+        )
+
+        candidate_missing = make_run(format_lines(EXPECTED_ITEMS[:-1], pid=20202))
+        self.assertEqual(
+            upstream_run.diff_runs("test-fs-readfile.js", reference, candidate_missing),
+            ["stdout"],
+        )
+
+    def test_rejects_extra_line_or_extra_blank_line(self):
+        reference = make_run(format_lines(EXPECTED_ITEMS, pid=10101))
+        extra_line = format_lines(EXPECTED_ITEMS, pid=20202) + "extra\n"
+        extra_blank = format_lines(EXPECTED_ITEMS, pid=20202) + "\n"
+        for text in (extra_line, extra_blank):
+            candidate = make_run(text)
+            self.assertEqual(
+                upstream_run.diff_runs("test-fs-readfile.js", reference, candidate),
+                ["stdout"],
+            )
+
+    def test_rejects_wrong_or_inconsistent_path_prefix(self):
+        reference = make_run(format_lines(EXPECTED_ITEMS, pid=10101, prefix=PREFIX))
+        other_prefix = "/tmp/node-mbt-official-other/cwd/.tmp.0/"
+        candidate_wrong = make_run(format_lines(EXPECTED_ITEMS, pid=20202, prefix=other_prefix))
+        self.assertEqual(
+            upstream_run.diff_runs("test-fs-readfile.js", reference, candidate_wrong),
+            ["stdout"],
+        )
+
+        mixed_lines = (
+            format_lines(EXPECTED_ITEMS[:2], pid=20202, prefix=PREFIX)
+            + format_lines(EXPECTED_ITEMS[2:], pid=20202, prefix=other_prefix)
+        )
+        candidate_mixed = make_run(mixed_lines)
+        self.assertEqual(
+            upstream_run.diff_runs("test-fs-readfile.js", reference, candidate_mixed),
+            ["stdout"],
+        )
+
+    def test_rejects_stderr_nonzero_exit_and_file_differences(self):
+        ref_out = format_lines(EXPECTED_ITEMS, pid=10101)
+        cand_out = format_lines(list(reversed(EXPECTED_ITEMS)), pid=20202)
+        reference = make_run(ref_out)
+
+        cand_stderr = make_run(cand_out, stderr="warning\n")
+        diff_err = upstream_run.diff_runs("test-fs-readfile.js", reference, cand_stderr)
+        self.assertEqual(diff_err, ["stderr"])
+        self.assertEqual(upstream_run.classify(reference, cand_stderr, diff_err), "DIFF")
+
+        cand_exit = make_run(cand_out, exit_code=1)
+        diff_exit = upstream_run.diff_runs("test-fs-readfile.js", reference, cand_exit)
+        self.assertEqual(diff_exit, ["exit"])
+        self.assertEqual(upstream_run.classify(reference, cand_exit, diff_exit), "FAIL")
+
+        cand_files = make_run(cand_out, files={"leftover.txt": {"size": 1, "sha256": "0" * 64}})
+        diff_files = upstream_run.diff_runs("test-fs-readfile.js", reference, cand_files)
+        self.assertEqual(diff_files, ["files"])
+        self.assertEqual(upstream_run.classify(reference, cand_files, diff_files), "DIFF")
+
+    def test_rejects_order_swap_for_any_other_test_name(self):
+        reference = make_run(format_lines(EXPECTED_ITEMS, pid=10101))
+        swapped = make_run(format_lines(list(reversed(EXPECTED_ITEMS)), pid=20202))
+        for other_name in ("test-fs-readfile-empty.js", "test-fs-read.js", "test-other.js"):
+            diff = upstream_run.diff_runs(other_name, reference, swapped)
+            self.assertEqual(diff, ["stdout"], f"other test accepted reordered stdout: {other_name}")
+            self.assertEqual(upstream_run.classify(reference, swapped, diff), "DIFF")
+
+
+if __name__ == "__main__":
+    unittest.main()
