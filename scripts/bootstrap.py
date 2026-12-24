@@ -1,24 +1,67 @@
 """Assemble runtime adapters. No user code or npm sources are consumed here."""
+import argparse
+import json
 from pathlib import Path
-import sys
 
-parts = ["""(function(H){
+
+def disabled_stub_js(profile: str, disabled: list[str]) -> str:
+    if not disabled:
+        return ""
+    lines = ["(function(R){"]
+    for mod in disabled:
+        msg = f"node:{mod} is not included in profile {profile!r}"
+        code = "ERR_WEBASSEMBLY_NOT_SUPPORTED" if mod in ("wasm", "typescript") else "ERR_NOT_IMPLEMENTED"
+        lines.append(
+            f"  Object.defineProperty(R.builtins, {json.dumps(mod)}, {{"
+            f" configurable: true, enumerable: true, get() {{"
+            f" const e = new Error({json.dumps(msg)}); e.code = {json.dumps(code)}; throw e;"
+            f" }} }});"
+        )
+    if "wasm" in disabled:
+        lines.append(
+            "  Object.defineProperty(globalThis, 'WebAssembly', {"
+            " configurable: true, enumerable: false, get() {"
+            f" const e = new Error('WebAssembly is not included in profile ' + {json.dumps(profile)});"
+            " e.code = 'ERR_WEBASSEMBLY_NOT_SUPPORTED'; throw e;"
+            " } });"
+        )
+    lines.append("})(R);")
+    return "\n".join(lines)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile", default="full")
+    parser.add_argument("--disable", action="append", default=[])
+    parser.add_argument("--out", type=Path, default=Path("build/bootstrap.js"))
+    parser.add_argument("files", nargs="+")
+    args = parser.parse_args()
+
+    parts = [f"""(function(H){{
 'use strict';
-const R = {host: H, builtins: Object.create(null), readText: H.readText,
-  unsupported(api) {
+const R = {{host: H, profile: {json.dumps(args.profile)}, builtins: Object.create(null), readText: H.readText,
+  unsupported(api) {{
     const error = new Error(api + ' is not implemented in node.mbt');
     error.code = 'ERR_NOT_IMPLEMENTED';
     throw error;
-  }
-};
+  }}
+}};
 globalThis.__nodeMbt = R;""", Path("lib/engine.js").read_text(), Path("build/runtime.js").read_text(),
-         "delete globalThis.__nodeMbt;"]
-for name in sys.argv[1:]:
-    parts += ["(function(R, H){", Path(name).read_text(), "})(R, H);"]
-parts.append("""for (const key of ['process', 'console', 'DOMException', 'EventTarget', 'Event',
+             "delete globalThis.__nodeMbt;"]
+    for name in args.files:
+        parts += ["(function(R, H){", Path(name).read_text(), "})(R, H);"]
+    stub = disabled_stub_js(args.profile, args.disable)
+    if stub:
+        parts.append(stub)
+    parts.append("""for (const key of ['process', 'console', 'DOMException', 'EventTarget', 'Event',
     'CustomEvent', 'AbortSignal', 'AbortController']) {
   if (Object.hasOwn(globalThis, key)) Object.defineProperty(globalThis, key, {enumerable:false});
 }
 return R;
 })""")
-Path("build/bootstrap.js").write_text("\n".join(parts) + "\n")
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text("\n".join(parts) + "\n")
+
+
+if __name__ == "__main__":
+    main()

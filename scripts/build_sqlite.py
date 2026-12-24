@@ -15,7 +15,8 @@ SOURCES = {
     "sqlite3.h": "d6c84557261893439b341d2e6c35187ae3ea24fbfd843ad94616f72d89242b8c",
 }
 FLAGS = [
-    "-std=c11", "-O2", "-fPIC", "-fvisibility=hidden", "-fno-strict-aliasing",
+    "-std=c11", "-Os", "-ffunction-sections", "-fdata-sections",
+    "-fPIC", "-fvisibility=hidden", "-fno-strict-aliasing",
     "-D_GNU_SOURCE", "-DSQLITE_DEFAULT_MEMSTATUS=0", "-DSQLITE_OMIT_LOAD_EXTENSION",
     "-DSQLITE_ENABLE_COLUMN_METADATA", "-DSQLITE_ENABLE_DBSTAT_VTAB",
     "-DSQLITE_ENABLE_FTS3", "-DSQLITE_ENABLE_FTS3_PARENTHESIS", "-DSQLITE_ENABLE_FTS5",
@@ -33,7 +34,7 @@ def sha(path):
 def extract(archive, work):
     if sha(archive) != ARCHIVE_SHA256:
         raise ValueError("Unrecognized source archive")
-    wanted = {PREFIX + key:key for key in SOURCES}
+    wanted = {PREFIX + key: key for key in SOURCES}
     with tarfile.open(archive, "r|xz") as tar:
         for entry in tar:
             if entry.name not in wanted or not entry.isfile():
