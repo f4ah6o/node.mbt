@@ -22,6 +22,7 @@ struct Resource {
     sqlite3_session *session;
     sqlite3_backup *backup;
     sqlite3 *destination;
+    int active;
 };
 
 struct Database {
@@ -305,7 +306,7 @@ HOST(prepare_sql) {
 
 HOST(finalize_stmt) {
     GET_STMT(1);
-    if (r->owner->busy) return handle_error(ctx, "database is busy");
+    if (r->active) return handle_error(ctx, "statement is already being executed");
     release(r);
     return JS_UNDEFINED;
 }
@@ -372,7 +373,9 @@ HOST(stmt_reset) {
     GET_STMT(2);
     Database *d = r->owner;
     ++d->busy;
+    ++r->active;
     int prev = sqlite3_reset(r->stmt);
+    --r->active;
     --d->busy;
     if (JS_HasException(ctx)) return JS_EXCEPTION;
     if (prev && !JS_ToBool(ctx, args[1])) return failure(ctx, d->db, prev, NULL);
@@ -436,7 +439,9 @@ HOST(stmt_step) {
     GET_STMT(1);
     Database *d = r->owner;
     ++d->busy;
+    ++r->active;
     int rc = sqlite3_step(r->stmt);
+    --r->active;
     --d->busy;
     if (JS_HasException(ctx)) return JS_EXCEPTION;
     if (rc == SQLITE_DONE) return JS_NULL;
@@ -458,7 +463,9 @@ HOST(stmt_run) {
     GET_STMT(1);
     Database *d = r->owner;
     ++d->busy;
+    ++r->active;
     int rc = sqlite3_step(r->stmt);
+    --r->active;
     --d->busy;
     if (JS_HasException(ctx)) return JS_EXCEPTION;
     if (rc != SQLITE_DONE && rc != SQLITE_ROW) return failure(ctx, d->db, rc, NULL);
