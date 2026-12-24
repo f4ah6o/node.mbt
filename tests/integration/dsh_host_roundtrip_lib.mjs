@@ -3,6 +3,8 @@
 // - apps/desktop/src/host-process.ts#L88-L140 (isOwnedHostUrl, isDesktopHostEvent)
 // - apps/desktop/src/parent-authentication.ts#L15-L38 (dsh-desktop-session cookie)
 
+import { randomUUID } from 'node:crypto';
+
 export const DESKTOP_AUTH_COOKIE = 'dsh-desktop-session';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -1205,6 +1207,11 @@ export function validateRoundtripSummary(summary, secrets = []) {
     if (cancellation.providerPartialSent !== true) {
       errors.push('run2.cancellation: mock provider did not flush the partial streaming token before cancel');
     }
+    if (cancellation.hostPartialObserved !== true) {
+      errors.push(
+        `run2.cancellation: DSH Host did not observe the streamed partial delta before cancel (reason=${JSON.stringify(cancellation.hostPartialReason ?? null)})`,
+      );
+    }
     if (cancellation.providerStreamClosed !== true) {
       errors.push('run2.cancellation: mock provider stream was not closed after cancellation');
     }
@@ -1319,6 +1326,78 @@ export function validateRoundtripSummary(summary, secrets = []) {
   }
 
   const serialized = JSON.stringify(summary);
+  const concurrent = summary.concurrentScenario;
+  if (!isPlainObject(concurrent)) {
+    errors.push('concurrentScenario: missing isolated 2-session concurrent cancellation scenario');
+  } else {
+    if (concurrent.code !== 0) {
+      errors.push(`concurrentScenario: expected exit code 0, got ${JSON.stringify(concurrent.code)}`);
+    }
+    if (concurrent.signal !== null) {
+      errors.push(`concurrentScenario: expected signal null, got ${JSON.stringify(concurrent.signal)}`);
+    }
+    if (concurrent.workError !== null) {
+      errors.push(`concurrentScenario: workError ${JSON.stringify(concurrent.workError)}`);
+    }
+    validateDiagnostics(concurrent.diagnostics, 'concurrentScenario', errors);
+    const concurrentLc = validateHostLifecycle(concurrent.events, concurrent.code, concurrent.signal);
+    for (const err of concurrentLc.errors) errors.push(`concurrentScenario: ${err}`);
+    const sc = concurrent.scenario;
+    if (!isPlainObject(sc)) {
+      errors.push('concurrentScenario: missing scenario result payload');
+    } else {
+      if (typeof sc.sessionA !== 'string' || sc.sessionA.length === 0) {
+        errors.push('concurrentScenario: missing sessionA id');
+      }
+      if (typeof sc.sessionB !== 'string' || sc.sessionB.length === 0) {
+        errors.push('concurrentScenario: missing sessionB id');
+      }
+      if (sc.sessionA && sc.sessionB && sc.sessionA === sc.sessionB) {
+        errors.push('concurrentScenario: sessionA and sessionB must be distinct sessions');
+      }
+      if (sc.bothSessionsListed !== true) {
+        errors.push('concurrentScenario: session/list did not contain both concurrent sessions');
+      }
+      if (sc.mockConversationRequests !== 2) {
+        errors.push(
+          `concurrentScenario: expected isolated mock conversationRequests === 2, got ${JSON.stringify(sc.mockConversationRequests)}`,
+        );
+      }
+      const ca = sc.cancelled;
+      if (!isPlainObject(ca)) {
+        errors.push('concurrentScenario.cancelled: missing cancelled session verification');
+      } else {
+        if (ca.promptAccepted !== true) errors.push('concurrentScenario.cancelled: prompt was not accepted');
+        if (ca.cancelAccepted !== true) errors.push('concurrentScenario.cancelled: session/cancel was not accepted');
+        if (ca.waitReason !== 'idle' || ca.running !== false) {
+          errors.push(`concurrentScenario.cancelled: session did not reach idle (reason=${ca.waitReason}, running=${ca.running})`);
+        }
+        if (ca.providerPartialSent !== true) errors.push('concurrentScenario.cancelled: mock provider did not send partial delta');
+        if (ca.hostPartialObserved !== true) {
+          errors.push(`concurrentScenario.cancelled: DSH Host did not observe partial delta before cancel (reason=${JSON.stringify(ca.hostPartialReason ?? null)})`);
+        }
+        if (ca.providerStreamClosed !== true) errors.push('concurrentScenario.cancelled: provider stream was not closed after cancel');
+        if (ca.userMessagePresent !== true) errors.push('concurrentScenario.cancelled: missing user prompt');
+        if (ca.assistantHasPartial !== true) errors.push('concurrentScenario.cancelled: missing partial assistant text');
+        if (ca.assistantHasFinal !== false) errors.push('concurrentScenario.cancelled: unexpectedly contains final token');
+        if (ca.otherSessionLeaked !== false) errors.push('concurrentScenario.cancelled: leaked tokens from sibling session');
+      }
+      const cb = sc.completed;
+      if (!isPlainObject(cb)) {
+        errors.push('concurrentScenario.completed: missing completed sibling session verification');
+      } else {
+        if (cb.promptAccepted !== true) errors.push('concurrentScenario.completed: prompt was not accepted');
+        if (cb.waitReason !== 'idle' || cb.running !== false) {
+          errors.push(`concurrentScenario.completed: session did not reach idle (reason=${cb.waitReason}, running=${cb.running})`);
+        }
+        if (cb.userMessagePresent !== true) errors.push('concurrentScenario.completed: missing user prompt');
+        if (cb.assistantHasPartial !== true) errors.push('concurrentScenario.completed: missing partial assistant text');
+        if (cb.assistantHasFinal !== true) errors.push('concurrentScenario.completed: missing final assistant text');
+        if (cb.otherSessionLeaked !== false) errors.push('concurrentScenario.completed: leaked tokens from cancelled session');
+      }
+    }
+  }
+
   if (Array.isArray(secrets) && secrets.length > 0) {
     for (const secret of secrets) {
       if (typeof secret === 'string' && secret.length > 0 && serialized.includes(secret)) {
@@ -1331,6 +1410,206 @@ export function validateRoundtripSummary(summary, secrets = []) {
   }
 
   return { ok: errors.length === 0, errors };
+}
+
+/**
+ * Deterministically observe DSH Host session/follow frames over /api/remote.mux
+ * (with assistantStream: true) so cancellation tests wait on actual Host receipt
+ * of a streamed partial delta rather than a fixed sleep.
+ */
+export async function openSessionFollowObserver(
+  baseUrl,
+  secret,
+  sessionId,
+  { readyTimeoutMs = 10000, WebSocketImpl = globalThis.WebSocket } = {},
+) {
+  if (typeof WebSocketImpl !== 'function') {
+    throw new Error('openSessionFollowObserver requires a WebSocket implementation');
+  }
+  const parsed = new URL(baseUrl);
+  const wsProtocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+  const wsUrl = `${wsProtocol}//${parsed.host}/api/remote.mux`;
+  const streamId = randomUUID();
+  const observedFrames = [];
+  let terminalReason = null;
+  let closed = false;
+  let readyResolved = false;
+  let resolveReady;
+  let rejectReady;
+  const readyPromise = new Promise((res, rej) => {
+    resolveReady = res;
+    rejectReady = rej;
+  });
+  const waiters = new Set();
+
+  const notifyTerminal = reason => {
+    if (terminalReason !== null) return;
+    terminalReason = reason;
+    if (!readyResolved) {
+      readyResolved = true;
+      rejectReady(new Error(`session/follow failed before snapshot: ${reason}`));
+    }
+    for (const w of waiters) w.onTerminal(reason);
+    waiters.clear();
+  };
+
+  const classifyFrame = value => {
+    if (!value || typeof value !== 'object') return 'frame';
+    if (value.type === 'assistant-stream') return 'assistant-stream';
+    if (value.type === 'snapshot') return 'snapshot';
+    return 'durable-event';
+  };
+
+  const ws = new WebSocketImpl(wsUrl, {
+    headers: {
+      Cookie: `${DESKTOP_AUTH_COOKIE}=${secret}`,
+      Origin: parsed.origin,
+    },
+  });
+
+  const readyTimer = setTimeout(() => {
+    notifyTerminal(`ready-timeout-after-${readyTimeoutMs}ms`);
+    try { ws.close(); } catch {}
+  }, readyTimeoutMs);
+
+  ws.addEventListener('open', () => {
+    ws.send(JSON.stringify({
+      type: 'open',
+      streamId,
+      endpoint: 'session/follow',
+      payload: {
+        args: {
+          request: {
+            address: { kind: 'session', sessionId },
+            assistantStream: true,
+          },
+        },
+      },
+    }));
+  });
+
+  ws.addEventListener('message', event => {
+    let msg;
+    try {
+      const text = typeof event.data === 'string' ? event.data : String(event.data);
+      msg = JSON.parse(text);
+    } catch {
+      return;
+    }
+    if (!msg || msg.streamId !== streamId) return;
+    if (msg.type === 'error') {
+      const code = msg.error?.code || 'unknown';
+      const message = msg.error?.message || 'stream error';
+      notifyTerminal(`stream-error:${code}:${message}`);
+      return;
+    }
+    if (msg.type === 'end') {
+      notifyTerminal('stream-ended');
+      return;
+    }
+    if (msg.type === 'item') {
+      const value = msg.value;
+      const source = classifyFrame(value);
+      const serialized = JSON.stringify(value ?? null);
+      const entry = { source, serialized };
+      observedFrames.push(entry);
+      if (!readyResolved && value && typeof value === 'object' && value.type === 'snapshot') {
+        readyResolved = true;
+        clearTimeout(readyTimer);
+        resolveReady();
+      }
+      for (const w of [...waiters]) {
+        if (w.onFrame(entry)) waiters.delete(w);
+      }
+    }
+  });
+
+  ws.addEventListener('error', err => {
+    const detail = err?.message || err?.error?.message || 'websocket error';
+    notifyTerminal(`socket-error:${detail}`);
+  });
+
+  ws.addEventListener('close', ev => {
+    notifyTerminal(`socket-closed:${ev?.code ?? 'unknown'}`);
+  });
+
+  try {
+    await readyPromise;
+  } catch (err) {
+    clearTimeout(readyTimer);
+    try { ws.close(); } catch {}
+    throw err;
+  }
+
+  return {
+    waitForToken(token, timeoutMs = 15000) {
+      const startedAt = Date.now();
+      for (const entry of observedFrames) {
+        if (entry.serialized.includes(token)) {
+          return Promise.resolve({
+            observed: true,
+            source: entry.source,
+            elapsedMs: 0,
+            reason: null,
+          });
+        }
+      }
+      if (terminalReason !== null) {
+        return Promise.resolve({
+          observed: false,
+          source: null,
+          elapsedMs: Date.now() - startedAt,
+          reason: terminalReason,
+        });
+      }
+      return new Promise(resolvePromise => {
+        const timer = setTimeout(() => {
+          waiters.delete(waiter);
+          resolvePromise({
+            observed: false,
+            source: null,
+            elapsedMs: Date.now() - startedAt,
+            reason: `timeout-after-${timeoutMs}ms`,
+          });
+        }, timeoutMs);
+        const waiter = {
+          onFrame(entry) {
+            if (!entry.serialized.includes(token)) return false;
+            clearTimeout(timer);
+            resolvePromise({
+              observed: true,
+              source: entry.source,
+              elapsedMs: Date.now() - startedAt,
+              reason: null,
+            });
+            return true;
+          },
+          onTerminal(reason) {
+            clearTimeout(timer);
+            resolvePromise({
+              observed: false,
+              source: null,
+              elapsedMs: Date.now() - startedAt,
+              reason,
+            });
+          },
+        };
+        waiters.add(waiter);
+      });
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      clearTimeout(readyTimer);
+      notifyTerminal('observer-closed');
+      try {
+        if (ws.readyState === 1) {
+          ws.send(JSON.stringify({ type: 'cancel', streamId }));
+        }
+      } catch {}
+      try { ws.close(); } catch {}
+    },
+  };
 }
 
 export function redactSecrets(text, secrets = []) {

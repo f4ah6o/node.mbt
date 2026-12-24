@@ -30,16 +30,13 @@ import {
   ROUNDTRIP_PROMPT_IDS,
   ROUNDTRIP_SUMMARY_SCHEMA_VERSION,
   classifyMockRequestDetailed,
+  openSessionFollowObserver,
   redactSecrets,
   summarizeChildOutput,
   summarizeSessionHistory,
   validateDesktopHostEvent,
   validateRoundtripSummary,
 } from './dsh_host_roundtrip_lib.mjs';
-
-function delay(ms) {
-  return new Promise(resolvePromise => setTimeout(resolvePromise, ms));
-}
 
 function createSignal() {
   let resolve;
@@ -49,7 +46,7 @@ function createSignal() {
   return { promise, resolve, seen: false };
 }
 
-function startMockProvider(promptSpecs) {
+function startMockProvider(promptSpecs, { mockPartialDelayMs = 0 } = {}) {
   const requests = [];
   const partialSignals = new Map();
   const closeSignals = new Map();
@@ -131,13 +128,26 @@ function startMockProvider(promptSpecs) {
     }));
     res.write(ev({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }));
     if (spec.mode === 'hang') {
-      // Stream a partial delta, then hold the response open. Only cancellation
-      // can bring the turn to an end; the final token is never emitted.
-      res.write(
-        ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: spec.partialToken } }),
-        () => mark(partialSignals, spec.id),
-      );
-      res.once('close', () => mark(closeSignals, spec.id));
+      // Stream a partial delta (optionally after mockPartialDelayMs), then hold
+      // the response open. Only cancellation can bring the turn to an end; the
+      // final token is never emitted.
+      const sendPartial = () => {
+        if (res.destroyed || res.writableEnded) return;
+        res.write(
+          ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: spec.partialToken } }),
+          () => mark(partialSignals, spec.id),
+        );
+      };
+      let timer = null;
+      if (mockPartialDelayMs > 0) {
+        timer = setTimeout(sendPartial, mockPartialDelayMs);
+      } else {
+        sendPartial();
+      }
+      res.once('close', () => {
+        if (timer) clearTimeout(timer);
+        mark(closeSignals, spec.id);
+      });
       return;
     }
     res.write(ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: `${spec.partialToken} ` } }));
@@ -585,7 +595,9 @@ const specById = new Map(promptSpecs.map(spec => [spec.id, spec]));
 const promptText = id => `Please reply with token ${specById.get(id).nonce}`;
 const firstSpec = specById.get(ROUNDTRIP_PROMPT_IDS.firstTurn);
 
-const mock = await startMockProvider(promptSpecs);
+const parsedDelay = Number.parseInt(process.env.DSH_ROUNDTRIP_MOCK_PARTIAL_DELAY_MS || '0', 10);
+const mockPartialDelayMs = Number.isFinite(parsedDelay) && parsedDelay > 0 ? parsedDelay : 0;
+const mock = await startMockProvider(promptSpecs, { mockPartialDelayMs });
 const secrets = [];
 try {
   const project = prepareProject(tree, root);
@@ -728,14 +740,26 @@ try {
         history: summarizeSessionHistory(eventsAfterThird, promptSpecs),
       };
 
-      // Streaming cancellation (turn 4): the provider emits a partial delta and
-      // keeps the response open; cancel once that partial has been flushed.
+      // Streaming cancellation (turn 4): subscribe to session/follow with
+      // assistantStream before sending the prompt, then cancel deterministically
+      // once DSH Host itself emits the streamed partial delta (zero fixed sleep).
       const cancelSpec = specById.get(ROUNDTRIP_PROMPT_IDS.cancelledStream);
-      const cancelPromptRes = await sendPrompt(baseUrl, secret, restoredSessionId, promptText(cancelSpec.id));
-      const providerPartialSent = await mock.waitForPartial(cancelSpec.id, 15000);
-      // Give the Host runtime time to parse and persist the streamed delta
-      // before requesting cancellation (the provider never finishes on its own).
-      if (providerPartialSent) await delay(1000);
+      const follower = await openSessionFollowObserver(baseUrl, secret, restoredSessionId, {
+        readyTimeoutMs: 10000,
+      });
+      let cancelPromptRes;
+      let providerPartialSent = false;
+      let hostPartial = { observed: false, source: null, elapsedMs: 0, reason: 'not-started' };
+      try {
+        cancelPromptRes = await sendPrompt(baseUrl, secret, restoredSessionId, promptText(cancelSpec.id));
+        const partialDeadlineMs = Math.max(15000, mockPartialDelayMs + 15000);
+        [providerPartialSent, hostPartial] = await Promise.all([
+          mock.waitForPartial(cancelSpec.id, partialDeadlineMs),
+          follower.waitForToken(cancelSpec.partialToken, partialDeadlineMs),
+        ]);
+      } finally {
+        follower.close();
+      }
       const cancelRes = await rpcCall(baseUrl, secret, 'session/cancel', {
         request: { sessionId: restoredSessionId },
       });
@@ -751,6 +775,10 @@ try {
         mockConversationRequests: mock.conversationCount(),
         providerRequestObserved: mock.requestCountFor(cancelSpec.id) === 1,
         providerPartialSent,
+        hostPartialObserved: hostPartial.observed === true,
+        hostPartialSource: hostPartial.source,
+        hostPartialElapsedMs: hostPartial.elapsedMs,
+        hostPartialReason: hostPartial.reason,
         providerStreamClosed,
         userMessagePresent: serializedCancel.includes(cancelSpec.nonce),
         assistantHasPartial: serializedCancel.includes(cancelSpec.partialToken),
@@ -822,6 +850,129 @@ try {
   });
   secrets.push(run3Out.secret);
 
+  // Isolated practical scenario: fresh temp workspace & separate mock provider.
+  // Creates two concurrent sessions, cancels sessionA deterministically after
+  // DSH Host observes its streamed partial delta, and verifies sessionB runs
+  // to completion without cross-session interference.
+  const concurrentRoot = mkdtempSync(join(tmpdir(), 'node-mbt-dsh-host-concurrent-'));
+  const concurrentWorkspaceDir = join(concurrentRoot, 'workspace');
+  for (const sub of ['tmp', 'dsh-home', 'agents', 'config', 'cache', 'data', 'state', 'workspace']) {
+    mkdirSync(join(concurrentRoot, sub), { recursive: true });
+  }
+  const concurrentSpecs = [
+    { id: 'concurrentCancel', mode: 'hang', ...tokens('CA') },
+    { id: 'concurrentComplete', mode: 'complete', ...tokens('CB') },
+  ];
+  const cancelASpec = concurrentSpecs[0];
+  const completeBSpec = concurrentSpecs[1];
+  const concurrentMock = await startMockProvider(concurrentSpecs, { mockPartialDelayMs });
+  let concurrentOut;
+  try {
+    const concurrentProject = prepareProject(tree, concurrentRoot);
+    concurrentOut = await runHostSession({
+      executable,
+      extraArgs,
+      runtime,
+      project: concurrentProject,
+      root: concurrentRoot,
+      mockUrl: concurrentMock.url,
+      label: 'concurrent-two-sessions',
+      async onReady(baseUrl, secret) {
+        const wsRes = await rpcCall(baseUrl, secret, 'workspace/create', {
+          request: { path: concurrentWorkspaceDir },
+        });
+        const workspaceId = wsRes?.workspace?.workspaceId || '';
+        const [sessARes, sessBRes] = await Promise.all([
+          rpcCall(baseUrl, secret, 'session/create', { request: { workspaceId } }),
+          rpcCall(baseUrl, secret, 'session/create', { request: { workspaceId } }),
+        ]);
+        const sessionA = sessARes?.sessionId || '';
+        const sessionB = sessBRes?.sessionId || '';
+
+        const followerA = await openSessionFollowObserver(baseUrl, secret, sessionA, {
+          readyTimeoutMs: 10000,
+        });
+        let promptARes;
+        let promptBRes;
+        let providerPartialSent = false;
+        let hostPartial = { observed: false, source: null, elapsedMs: 0, reason: 'not-started' };
+        try {
+          [promptARes, promptBRes] = await Promise.all([
+            sendPrompt(baseUrl, secret, sessionA, `Please reply with token ${cancelASpec.nonce}`),
+            sendPrompt(baseUrl, secret, sessionB, `Please reply with token ${completeBSpec.nonce}`),
+          ]);
+          const partialDeadlineMs = Math.max(15000, mockPartialDelayMs + 15000);
+          [providerPartialSent, hostPartial] = await Promise.all([
+            concurrentMock.waitForPartial(cancelASpec.id, partialDeadlineMs),
+            followerA.waitForToken(cancelASpec.partialToken, partialDeadlineMs),
+          ]);
+        } finally {
+          followerA.close();
+        }
+
+        const cancelARes = await rpcCall(baseUrl, secret, 'session/cancel', {
+          request: { sessionId: sessionA },
+        });
+        const [providerStreamClosed, waitARes, waitBRes] = await Promise.all([
+          concurrentMock.waitForStreamClosed(cancelASpec.id, 5000),
+          waitForIdle(baseUrl, secret, sessionA),
+          waitForIdle(baseUrl, secret, sessionB),
+        ]);
+        const [eventsA, eventsB, listRes] = await Promise.all([
+          readSessionEvents(baseUrl, secret, sessionA),
+          readSessionEvents(baseUrl, secret, sessionB),
+          rpcCall(baseUrl, secret, 'session/list', { _request: {} }),
+        ]);
+        const textA = extractEventTexts(eventsA);
+        const textB = extractEventTexts(eventsB);
+        const listedIds = new Set((Array.isArray(listRes?.items) ? listRes.items : []).map(i => i?.sessionId));
+        return {
+          scenario: {
+            workspaceId,
+            sessionA,
+            sessionB,
+            bothSessionsListed: listedIds.has(sessionA) && listedIds.has(sessionB),
+            mockConversationRequests: concurrentMock.conversationCount(),
+            cancelled: {
+              promptAccepted: promptARes?.accepted === true,
+              cancelAccepted: cancelARes?.accepted === true,
+              waitReason: waitARes?.reason ?? null,
+              running: waitARes?.state?.running ?? null,
+              providerPartialSent,
+              hostPartialObserved: hostPartial.observed === true,
+              hostPartialSource: hostPartial.source,
+              hostPartialElapsedMs: hostPartial.elapsedMs,
+              hostPartialReason: hostPartial.reason,
+              providerStreamClosed,
+              userMessagePresent: textA.includes(cancelASpec.nonce),
+              assistantHasPartial: textA.includes(cancelASpec.partialToken),
+              assistantHasFinal: textA.includes(cancelASpec.finalToken),
+              otherSessionLeaked:
+                textA.includes(completeBSpec.nonce) ||
+                textA.includes(completeBSpec.partialToken) ||
+                textA.includes(completeBSpec.finalToken),
+            },
+            completed: {
+              promptAccepted: promptBRes?.accepted === true,
+              waitReason: waitBRes?.reason ?? null,
+              running: waitBRes?.state?.running ?? null,
+              userMessagePresent: textB.includes(completeBSpec.nonce),
+              assistantHasPartial: textB.includes(completeBSpec.partialToken),
+              assistantHasFinal: textB.includes(completeBSpec.finalToken),
+              otherSessionLeaked:
+                textB.includes(cancelASpec.nonce) ||
+                textB.includes(cancelASpec.partialToken),
+            },
+          },
+        };
+      },
+    });
+    secrets.push(concurrentOut.secret);
+  } finally {
+    concurrentMock.close();
+    rmSync(concurrentRoot, { recursive: true, force: true });
+  }
+
   const summary = {
     schemaVersion: ROUNDTRIP_SUMMARY_SCHEMA_VERSION,
     mockBeforeRestart: {
@@ -836,6 +987,7 @@ try {
     run1: run1Out.result,
     run2: run2Out.result,
     run3: run3Out.result,
+    concurrentScenario: concurrentOut.result,
     mockSummary: {
       totalRequests: mock.requests.length,
       conversationRequests: mock.conversationCount(),
@@ -849,7 +1001,7 @@ try {
   const output = redactSecrets(JSON.stringify(summary, null, 2), secrets);
   console.log(output);
 
-  for (const key of ['run1', 'run2', 'run3']) {
+  for (const key of ['run1', 'run2', 'run3', 'concurrentScenario']) {
     if (summary[key].workError) {
       assert.fail(`${key} workError: ${summary[key].workError}`);
     }
