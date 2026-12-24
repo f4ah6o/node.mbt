@@ -4,10 +4,10 @@
 Measures:
 - Startup latency (min, p50, mean, p95, max, stddev) over N runs with checksum validation
 - Idle & peak RSS (VmRSS, VmHWM, PSS via /proc/<pid>/status & smaps_rollup)
-- CPU microbenchmarks (int, float, prop, array, JSON, Map, RegExp, TypedArray)
-- Node API microbenchmarks (EventEmitter, Buffer, TextEncoder/Decoder, path, URL, require cache)
+- CPU microbenchmarks (int, JSON)
+- Node API microbenchmarks (EventEmitter, Buffer UTF-8 1920 B & 4096 B, TextEncoder/Decoder 1920 B & 4096 B, path, URL)
 - I/O benchmarks (fs.readFile small/large, loopback HTTP/1.1 throughput & latency)
-- A/B interleaved comparison mode to minimize thermal/load drift
+- A/B interleaved comparison mode (--compare-binaries) to minimize thermal/load drift
 """
 
 from __future__ import annotations
@@ -20,7 +20,6 @@ from pathlib import Path
 import platform
 import statistics
 import subprocess
-import sys
 import tempfile
 import time
 
@@ -42,8 +41,8 @@ def summarize(samples: list[float]) -> dict:
     }
 
 
-def read_proc_mem(pid: int) -> dict[str, int]:
-    res: dict[str, int] = {}
+def read_proc_mem(pid: int) -> dict:
+    res: dict = {"smapsAvailable": False}
     try:
         for line in Path(f"/proc/{pid}/status").read_text().splitlines():
             for key in ("VmRSS", "VmHWM", "Threads"):
@@ -52,17 +51,21 @@ def read_proc_mem(pid: int) -> dict[str, int]:
     except OSError:
         pass
     try:
-        for line in Path(f"/proc/{pid}/smaps_rollup").read_text().splitlines():
+        text = Path(f"/proc/{pid}/smaps_rollup").read_text()
+        found_pss = False
+        for line in text.splitlines():
             for key in ("Pss", "Private_Dirty", "Private_Clean"):
                 if line.startswith(key + ":"):
                     res[key] = int(line.split()[1])
+                    if key == "Pss":
+                        found_pss = True
+        res["smapsAvailable"] = found_pss
     except OSError:
-        pass
+        res["smapsAvailable"] = False
     return res
 
 
 def run_startup_case(binary: str, args: list[str], runs: int, expect_sub: str | None = None) -> dict:
-    # Warmup (3 runs)
     for _ in range(3):
         p = subprocess.run([binary, *args], capture_output=True, text=True)
         if p.returncode != 0:
@@ -104,30 +107,58 @@ def measure_idle_memory(binary: str) -> dict:
 
 
 RUNTIME_JS = r"""
+const assert = require('node:assert');
 const { performance } = require('node:perf_hooks');
 const { EventEmitter } = require('node:events');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 
-function bench(name, warmup, iters, fn) {
-  let acc = 0;
-  for (let i = 0; i < warmup; i++) acc ^= (fn() | 0);
+function mixHash(acc, val) {
+  return Math.imul((acc ^ (val | 0)) >>> 0, 16777619) >>> 0;
+}
+
+function summarizeMs(samples) {
+  const s = [...samples].sort((a, b) => a - b);
+  const n = s.length;
+  const mean = s.reduce((a, b) => a + b, 0) / n;
+  const p50 = n % 2 === 1 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2;
+  const p95 = s[Math.min(n - 1, Math.ceil(0.95 * n) - 1)];
+  const variance = n > 1 ? s.reduce((a, x) => a + (x - mean) ** 2, 0) / (n - 1) : 0;
+  return {
+    n,
+    min_ms: +s[0].toFixed(3),
+    p50_ms: +p50.toFixed(3),
+    mean_ms: +mean.toFixed(3),
+    p95_ms: +p95.toFixed(3),
+    max_ms: +s[n - 1].toFixed(3),
+    stdev_ms: +Math.sqrt(variance).toFixed(3),
+  };
+}
+
+function bench(name, warmup, iters, fn, opts = {}) {
+  let acc = 2166136261 >>> 0;
+  for (let i = 0; i < warmup; i++) acc = mixHash(acc, fn());
   const samples = [];
   for (let r = 0; r < 7; r++) {
     const t0 = performance.now();
-    for (let i = 0; i < iters; i++) acc ^= (fn() | 0);
+    for (let i = 0; i < iters; i++) acc = mixHash(acc, fn());
     const t1 = performance.now();
     samples.push(t1 - t0);
   }
-  samples.sort((a, b) => a - b);
-  const p50 = samples[Math.floor(samples.length / 2)];
-  return { name, iters, p50_ms: +p50.toFixed(3), ops_per_sec: Math.round((iters / p50) * 1000), checksum: acc >>> 0 };
+  const st = summarizeMs(samples);
+  const ops_per_sec = Math.round((iters / st.p50_ms) * 1000);
+  const out = { name, iters, ...st, ops_per_sec, checksum: acc >>> 0 };
+  if (typeof opts.bytes_per_op === 'number' && opts.bytes_per_op > 0) {
+    out.bytes_per_op = opts.bytes_per_op;
+    out.mib_per_sec = +((ops_per_sec * opts.bytes_per_op) / (1024 * 1024)).toFixed(2);
+  }
+  return out;
 }
 
 const results = {};
 
-// 1. CPU: integer & float arithmetic
+// 1. CPU: integer arithmetic
 results.cpu_int = bench('cpu_int', 2, 10, () => {
   let s = 0;
   for (let i = 1; i <= 100000; i++) s = (s + ((i * 3) ^ (i >> 1))) | 0;
@@ -142,42 +173,68 @@ const sampleObj = {
   items: Array.from({ length: 40 }, (_, i) => ({ idx: i, val: 'item-' + i, active: i % 2 === 0 })),
 };
 const sampleJson = JSON.stringify(sampleObj);
+assert.strictEqual(JSON.stringify(JSON.parse(sampleJson)), sampleJson);
 results.json_roundtrip = bench('json_roundtrip', 20, 400, () => {
   const o = JSON.parse(sampleJson);
   const s = JSON.stringify(o);
   return s.length;
-});
+}, { bytes_per_op: Buffer.byteLength(sampleJson, 'utf8') });
 
-// 3. Buffer.from / toString (UTF-8) + Buffer.concat
-const utf8Str = 'Hello node.mbt benchmark こんにちは世界! '.repeat(40);
-const utf8Buf = Buffer.from(utf8Str, 'utf8');
+// 3. Buffer.from / toString (UTF-8): both 1,920 B (legacy continuity) and exact 4,096 B
+const utf8Str1920 = 'Hello node.mbt benchmark こんにちは世界! '.repeat(40);
+const utf8Buf1920 = Buffer.from(utf8Str1920, 'utf8');
+assert.strictEqual(utf8Buf1920.length, 1920);
+assert.strictEqual(utf8Buf1920.toString('utf8'), utf8Str1920);
+
 results.buffer_utf8_roundtrip = bench('buffer_utf8_roundtrip', 20, 1000, () => {
-  const b = Buffer.from(utf8Str, 'utf8');
+  const b = Buffer.from(utf8Str1920, 'utf8');
   const s = b.toString('utf8');
-  return b.length + s.length;
-});
+  return b.length + s.length + b[0] + b[b.length - 1];
+}, { bytes_per_op: utf8Buf1920.length });
+
+// Exact 4,096 B UTF-8 payload (85 * 48 B = 4080 B + 16 ASCII B = 4096 B)
+const utf8Str4096 = 'Hello node.mbt benchmark こんにちは世界! '.repeat(85) + '0123456789abcdef';
+const utf8Buf4096 = Buffer.from(utf8Str4096, 'utf8');
+assert.strictEqual(utf8Buf4096.length, 4096);
+assert.strictEqual(utf8Buf4096.toString('utf8'), utf8Str4096);
+
+results.buffer_utf8_4k = bench('buffer_utf8_4k', 20, 1000, () => {
+  const b = Buffer.from(utf8Str4096, 'utf8');
+  const s = b.toString('utf8');
+  return b.length + s.length + b[0] + b[b.length - 1];
+}, { bytes_per_op: utf8Buf4096.length });
 
 const smallStr = 'Content-Type: application/json; charset=utf-8';
 const smallBuf = Buffer.from(smallStr, 'utf8');
+assert.strictEqual(smallBuf.toString('utf8'), smallStr);
 results.buffer_small_utf8 = bench('buffer_small_utf8', 50, 5000, () => {
   const b = Buffer.from(smallStr, 'utf8');
   return b.toString('utf8').length;
-});
+}, { bytes_per_op: smallBuf.length });
 
 const concatParts = [Buffer.alloc(256, 65), Buffer.alloc(512, 66), Buffer.alloc(1024, 67), Buffer.alloc(2048, 68)];
 results.buffer_concat = bench('buffer_concat', 50, 5000, () => {
   const c = Buffer.concat(concatParts);
   return c.length + c[0] + c[c.length - 1];
-});
+}, { bytes_per_op: 256 + 512 + 1024 + 2048 });
 
-// 4. TextEncoder / TextDecoder
+// 4. TextEncoder / TextDecoder (1,920 B and exact 4,096 B)
 const enc = new TextEncoder();
 const dec = new TextDecoder('utf-8');
+assert.strictEqual(dec.decode(enc.encode(utf8Str1920)), utf8Str1920);
+assert.strictEqual(dec.decode(enc.encode(utf8Str4096)), utf8Str4096);
+
 results.text_codec_utf8 = bench('text_codec_utf8', 20, 1000, () => {
-  const u = enc.encode(utf8Str);
+  const u = enc.encode(utf8Str1920);
   const s = dec.decode(u);
-  return u.length + s.length;
-});
+  return u.length + s.length + u[0] + u[u.length - 1];
+}, { bytes_per_op: utf8Buf1920.length });
+
+results.text_codec_utf8_4k = bench('text_codec_utf8_4k', 20, 1000, () => {
+  const u = enc.encode(utf8Str4096);
+  const s = dec.decode(u);
+  return u.length + s.length + u[0] + u[u.length - 1];
+}, { bytes_per_op: utf8Buf4096.length });
 
 // 5. EventEmitter
 const ee = new EventEmitter();
@@ -205,11 +262,11 @@ fs.writeFileSync(largeFile, Buffer.alloc(1024 * 1024, 0x62));
 results.fs_read_4k = bench('fs_read_4k', 10, 500, () => {
   const b = fs.readFileSync(smallFile);
   return b.length + b[0];
-});
+}, { bytes_per_op: 4096 });
 results.fs_read_1m = bench('fs_read_1m', 3, 40, () => {
   const b = fs.readFileSync(largeFile);
   return b.length + b[0] + b[b.length - 1];
-});
+}, { bytes_per_op: 1024 * 1024 });
 
 fs.rmSync(tmpDir, { recursive: true, force: true });
 console.log(JSON.stringify(results));
@@ -287,28 +344,29 @@ def run_json_script(binary: str, script: str) -> dict:
             pass
 
 
+def build_startup_cases(td_path: Path) -> dict[str, tuple[list[str], str | None]]:
+    cjs_file = td_path / "entry.cjs"
+    cjs_file.write_text("console.log('cjs-ok');\n")
+    esm_file = td_path / "entry.mjs"
+    esm_file.write_text("import path from 'node:path'; console.log(path.join('a', 'b'));\n")
+    ts_file = td_path / "entry.ts"
+    ts_file.write_text("const x: number = 21 * 2; console.log(x);\n")
+    return {
+        "version": (["--version"], None),
+        "empty_eval": (["-e", ""], None),
+        "expr_eval": (["-e", "console.log(40+2)"], "42"),
+        "cjs_entry": ([str(cjs_file)], "cjs-ok"),
+        "esm_entry": ([str(esm_file)], "a/b"),
+        "req_path": (["-e", "const p=require('node:path');console.log(p.basename('/a/b'))"], "b"),
+        "req_fs": (["-e", "const f=require('node:fs');console.log(typeof f.readFileSync)"], "function"),
+        "req_crypto": (["-e", "const c=require('node:crypto');console.log(c.createHash('sha256').update('a').digest('hex').slice(0,8))"], "ca978112"),
+        "ts_entry": ([str(ts_file)], "42"),
+    }
+
+
 def run_suite(binary: str, startup_runs: int) -> dict:
     with tempfile.TemporaryDirectory() as td:
-        td_path = Path(td)
-        cjs_file = td_path / "entry.cjs"
-        cjs_file.write_text("console.log('cjs-ok');\n")
-        esm_file = td_path / "entry.mjs"
-        esm_file.write_text("import path from 'node:path'; console.log(path.join('a', 'b'));\n")
-        ts_file = td_path / "entry.ts"
-        ts_file.write_text("const x: number = 21 * 2; console.log(x);\n")
-
-        startup_cases = {
-            "version": (["--version"], None),
-            "empty_eval": (["-e", ""], None),
-            "expr_eval": (["-e", "console.log(40+2)"], "42"),
-            "cjs_entry": ([str(cjs_file)], "cjs-ok"),
-            "esm_entry": ([str(esm_file)], "a/b"),
-            "req_path": (["-e", "const p=require('node:path');console.log(p.basename('/a/b'))"], "b"),
-            "req_fs": (["-e", "const f=require('node:fs');console.log(typeof f.readFileSync)"], "function"),
-            "req_crypto": (["-e", "const c=require('node:crypto');console.log(c.createHash('sha256').update('a').digest('hex').slice(0,8))"], "ca978112"),
-            "ts_entry": ([str(ts_file)], "42"),
-        }
-
+        startup_cases = build_startup_cases(Path(td))
         startup = {}
         for name, (args, expect) in startup_cases.items():
             startup[name] = run_startup_case(binary, args, startup_runs, expect)
@@ -318,7 +376,7 @@ def run_suite(binary: str, startup_runs: int) -> dict:
         http_res = run_json_script(binary, HTTP_JS)
 
     return {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "binary": binary,
         "host": {
             "os": platform.platform(),
@@ -330,6 +388,67 @@ def run_suite(binary: str, startup_runs: int) -> dict:
         "runtime": runtime,
         "http": http_res,
     }
+
+
+def run_interleaved_ab(base_bin: str, cand_bin: str, startup_runs: int) -> tuple[dict, dict]:
+    """Run startup cases in alternating ABBA order to minimize thermal/load drift."""
+    with tempfile.TemporaryDirectory() as td:
+        startup_cases = build_startup_cases(Path(td))
+        base_startup: dict = {}
+        cand_startup: dict = {}
+
+        for name, (args, expect) in startup_cases.items():
+            # Warmup both
+            b_ok = run_startup_case(base_bin, args, 1, expect)
+            c_ok = run_startup_case(cand_bin, args, 1, expect)
+            if b_ok.get("status") != "OK" or c_ok.get("status") != "OK":
+                base_startup[name] = b_ok
+                cand_startup[name] = c_ok
+                continue
+            b_times: list[float] = []
+            c_times: list[float] = []
+            for i in range(startup_runs):
+                order = [("base", base_bin, b_times), ("cand", cand_bin, c_times)]
+                if i % 2 == 1:
+                    order.reverse()
+                for _, binary, bucket in order:
+                    t0 = time.perf_counter()
+                    p = subprocess.run([binary, *args], capture_output=True, text=True)
+                    t1 = time.perf_counter()
+                    if p.returncode == 0:
+                        bucket.append((t1 - t0) * 1000.0)
+            base_startup[name] = {**summarize(b_times), "status": "OK", "unit": "ms"}
+            cand_startup[name] = {**summarize(c_times), "status": "OK", "unit": "ms"}
+
+        base_idle = measure_idle_memory(base_bin)
+        cand_idle = measure_idle_memory(cand_bin)
+        base_rt = run_json_script(base_bin, RUNTIME_JS)
+        cand_rt = run_json_script(cand_bin, RUNTIME_JS)
+        base_http = run_json_script(base_bin, HTTP_JS)
+        cand_http = run_json_script(cand_bin, HTTP_JS)
+
+    host = {"os": platform.platform(), "arch": platform.machine(), "cpus": os.cpu_count()}
+    base_report = {
+        "schemaVersion": 2,
+        "interleaved": True,
+        "binary": base_bin,
+        "host": host,
+        "startup": base_startup,
+        "idleMemory": base_idle,
+        "runtime": base_rt,
+        "http": base_http,
+    }
+    cand_report = {
+        "schemaVersion": 2,
+        "interleaved": True,
+        "binary": cand_bin,
+        "host": host,
+        "startup": cand_startup,
+        "idleMemory": cand_idle,
+        "runtime": cand_rt,
+        "http": cand_http,
+    }
+    return base_report, cand_report
 
 
 def compare_reports(base: dict, cand: dict) -> str:
@@ -358,7 +477,13 @@ def compare_reports(base: dict, cand: dict) -> str:
             delta = (cv - bv) / bv * 100.0
             lines.append(f"| {m} | {bv:,} KiB ({bv/1024:.2f} MiB) | {cv:,} KiB ({cv/1024:.2f} MiB) | {delta:+.1f}% |")
 
-    lines += ["", "## Runtime & API Throughput (ops/sec, higher is better)", "", "| Benchmark | Baseline ops/s | Candidate ops/s | Delta |", "|---|---:|---:|---:|"]
+    lines += [
+        "",
+        "## Runtime & API Throughput (ops/sec & MiB/sec, higher is better)",
+        "",
+        "| Benchmark | Payload (B) | Baseline ops/s | Candidate ops/s | Cand MiB/s | Delta |",
+        "|---|---:|---:|---:|---:|---:|",
+    ]
     for k, b in base.get("runtime", {}).items():
         if not isinstance(b, dict) or "ops_per_sec" not in b:
             continue
@@ -366,7 +491,9 @@ def compare_reports(base: dict, cand: dict) -> str:
         if isinstance(c, dict) and "ops_per_sec" in c:
             bp, cp = b["ops_per_sec"], c["ops_per_sec"]
             delta = ((cp - bp) / bp * 100.0) if bp else 0.0
-            lines.append(f"| {k} | {bp:,} | {cp:,} | {delta:+.1f}% |")
+            bop = c.get("bytes_per_op", b.get("bytes_per_op", "—"))
+            mib = f"{c['mib_per_sec']:.2f}" if "mib_per_sec" in c else "—"
+            lines.append(f"| {k} | {bop} | {bp:,} | {cp:,} | {mib} | {delta:+.1f}% |")
 
     bh = base.get("http", {})
     ch = cand.get("http", {})
@@ -389,6 +516,7 @@ def main() -> None:
     parser.add_argument("--startup-runs", type=int, default=30, help="Number of startup iterations (default: 30)")
     parser.add_argument("--json-out", type=Path, help="Save benchmark JSON output")
     parser.add_argument("--compare", nargs=2, metavar=("BASE_JSON", "CAND_JSON"), help="Compare two benchmark JSONs")
+    parser.add_argument("--compare-binaries", nargs=2, metavar=("BASE_BIN", "CAND_BIN"), help="Interleaved ABBA comparison of two binaries")
     args = parser.parse_args()
 
     if args.compare:
@@ -397,8 +525,16 @@ def main() -> None:
         print(compare_reports(base, cand))
         return
 
+    if args.compare_binaries:
+        base_rep, cand_rep = run_interleaved_ab(args.compare_binaries[0], args.compare_binaries[1], args.startup_runs)
+        if args.json_out:
+            args.json_out.parent.mkdir(parents=True, exist_ok=True)
+            args.json_out.write_text(json.dumps({"baseline": base_rep, "candidate": cand_rep}, indent=2) + "\n")
+        print(compare_reports(base_rep, cand_rep))
+        return
+
     if not args.binary:
-        raise SystemExit("Provide --binary or --compare")
+        raise SystemExit("Provide --binary, --compare, or --compare-binaries")
 
     report = run_suite(args.binary, args.startup_runs)
     if args.json_out:

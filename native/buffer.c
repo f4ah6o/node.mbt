@@ -111,6 +111,7 @@ JSValue nm_qjs_clone_shared(JSContext *ctx, JSValueConst self, int argc, JSValue
 // Check a view without materializing a JS string or copying its backing
 // store. This also handles an overlong all-ASCII input to StringDecoder.
 static JSValue ascii_only(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 1) return JS_ThrowTypeError(ctx, "Expected a typed array");
     size_t offset, length, size;
     JSValue backing = JS_GetTypedArrayBuffer(ctx, argv[0], &offset, &length, NULL);
     if (JS_IsException(backing)) return JS_EXCEPTION;
@@ -166,7 +167,9 @@ static JSValue from_unicode(JSContext *ctx, const UChar *units, int32_t count) {
     if (!bytes) return JS_EXCEPTION;
     err = U_ZERO_ERROR;
     u_strToUTF8(bytes, size, NULL, units, count, &err);
-    JSValue result = U_SUCCESS(err) ? JS_NewStringLen(ctx, bytes, size) : JS_NULL;
+    JSValue result = U_SUCCESS(err)
+        ? JS_NewStringLen(ctx, bytes, size)
+        : JS_ThrowRangeError(ctx, "UTF-8 output conversion failed");
     js_free(ctx, bytes);
     return result;
 }
@@ -191,6 +194,7 @@ static JSValue encode_utf8(JSContext *ctx, JSValueConst self, int argc, JSValueC
 // chunk is complete, use the same ICU replacement semantics in a single
 // native conversion and avoid one interpreted loop iteration per byte.
 static JSValue utf8_chunk(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 1) return JS_ThrowTypeError(ctx, "Expected a typed array");
     size_t offset, length, size;
     JSValue backing = JS_GetTypedArrayBuffer(ctx, argv[0], &offset, &length, NULL);
     if (JS_IsException(backing)) return JS_EXCEPTION;
@@ -388,7 +392,7 @@ int nm_install_buffer(JSContext *ctx, JSValueConst host) {
         nm_bind(ctx, host, "protectBuffer", protect_pool, 1) < 0 ||
         nm_bind(ctx, host, "bufferAlignedOffset", aligned_offset, 2) < 0 ||
         nm_bind(ctx, host, "encodeUtf8", encode_utf8, 2) < 0 ||
-        nm_bind(ctx, host, "utf8Chunk", utf8_chunk, 1) < 0 ||
+        nm_bind(ctx, host, "utf8Chunk", utf8_chunk, 2) < 0 ||
         nm_bind(ctx, host, "asciiOnly", ascii_only, 1) < 0 ||
         nm_bind(ctx, host, "decoderIndex", decoder_index, 1) < 0 ||
         nm_bind(ctx, host, "decoderOpen", decoder_open, 2) < 0 ||

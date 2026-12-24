@@ -33,13 +33,15 @@ This document defines the measurement protocol used by `scripts/bench.py` and `s
 
 ## 4. Runtime, API & I/O Throughput Protocol
 
-- **In-Process Microbenchmarks**: Each benchmark executes warmup iterations followed by timed trials inside a single process, computing checksums to prevent dead-code elimination and reporting median (`p50_ms`) and `ops_per_sec`:
+- **In-Process Microbenchmarks**: Each benchmark executes warmup iterations followed by timed trials inside a single process, computing non-canceling FNV-1a-style rolling checksums (and full content equality assertions outside the timed loop) to prevent dead-code elimination and reporting `min_ms`, `p50_ms`, `mean_ms`, `p95_ms`, `max_ms`, `stdev_ms`, `ops_per_sec`, and (for byte-oriented benchmarks) `bytes_per_op` and `mib_per_sec`:
   - `cpu_int`: integer arithmetic loop
   - `json_roundtrip`: `JSON.stringify` + `JSON.parse` on structured objects
-  - `buffer_utf8_roundtrip`: 4 KiB UTF-8 `Buffer.from` + `.toString('utf8')`
-  - `buffer_small_utf8`: short ASCII/UTF-8 `Buffer` roundtrip
-  - `buffer_concat`: `Buffer.concat` on multi-chunk arrays
-  - `text_codec_utf8`: `TextEncoder` + `TextDecoder('utf-8')` on 4 KiB text
+  - `buffer_utf8_roundtrip`: 1,920 B mixed ASCII/CJK UTF-8 `Buffer.from` + `.toString('utf8')`
+  - `buffer_utf8_4k`: exact 4,096 B mixed ASCII/CJK UTF-8 `Buffer.from` + `.toString('utf8')`
+  - `buffer_small_utf8`: 45 B short ASCII/UTF-8 `Buffer` roundtrip
+  - `buffer_concat`: `Buffer.concat` on 3,840 B multi-chunk arrays
+  - `text_codec_utf8`: `TextEncoder` + `TextDecoder('utf-8')` on 1,920 B mixed ASCII/CJK text
+  - `text_codec_utf8_4k`: `TextEncoder` + `TextDecoder('utf-8')` on exact 4,096 B mixed ASCII/CJK text
   - `event_emitter`: `EventEmitter.emit` dispatch rate
   - `path_url`: `path.resolve` + `new URL()` parsing
   - `fs_read_4k` / `fs_read_1m`: synchronous & asynchronous `node:fs` reads

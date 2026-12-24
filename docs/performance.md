@@ -39,10 +39,10 @@ This document records the measured performance characteristics of `node.mbt` acr
 |---|---:|---:|---:|
 | `cpu_int` (ops/s) | 392 | 378 | -3.6% |
 | `json_roundtrip` (ops/s) | 19,534 | 20,541 | **+5.2%** |
-| `buffer_utf8_roundtrip` (ops/s) | 904 | 90,243 | **+9,882.6%** |
-| `buffer_small_utf8` (ops/s) | 29,016 | 29,801 | **+2.7%** |
-| `buffer_concat` (ops/s) | 194,515 | 204,140 | **+4.9%** |
-| `text_codec_utf8` (ops/s) | 928 | 86,470 | **+9,217.9%** |
+| `buffer_utf8_roundtrip` (1,920 B, ops/s) | 904 | 90,243 | **+9,882.6%** |
+| `buffer_small_utf8` (45 B, ops/s) | 29,016 | 29,801 | **+2.7%** |
+| `buffer_concat` (3,840 B, ops/s) | 194,515 | 204,140 | **+4.9%** |
+| `text_codec_utf8` (1,920 B, ops/s) | 928 | 86,470 | **+9,217.9%** |
 | `event_emitter` (ops/s) | 1,718,073 | 1,615,532 | -6.0% |
 | `path_url` (ops/s) | 4,394 | 4,276 | -2.7% |
 | `fs_read_4k` (ops/s) | 39,510 | 43,235 | **+9.4%** |
@@ -65,7 +65,7 @@ This document records the measured performance characteristics of `node.mbt` acr
 2. **UTF-8 Buffer & TextDecoder Fast Path (`native/buffer.c`, `lib/buffer.js`)**:
    - Replaced unconditional 2× allocation + ICU `ucnv_convertEx` pass in `utf8_chunk` with an inline word-at-a-time ASCII fast path and RFC 3629 UTF-8 validator, falling back to ICU only for invalid sequences requiring replacement characters.
    - Lowered the native `H.utf8Chunk` threshold in `lib/buffer.js` from 4096 bytes to 64 bytes and wired `TextDecoder('utf-8')` to the native path.
-   - Result: ~90–100× speedup on 4 KiB UTF-8 `Buffer` and `TextDecoder` workloads.
+   - Result: ~90–100× speedup on 1,920 B mixed ASCII/CJK UTF-8 `Buffer` and `TextDecoder` workloads (with exact 4,096 B workloads `buffer_utf8_4k` and `text_codec_utf8_4k` also included in `scripts/bench.py` reporting both `ops/s` and `MiB/s`).
 3. **Zero-Copy Read Ownership Transfer (`native/fs.c`, `native/net.c`)**:
    - Eliminated `JS_NewArrayBufferCopy` + `free` double-copy in `UV_FS_READ` (`fs_uint8_take`) and TCP `on_read` (`net_free_buf`, shrinking oversized read buffers via `realloc` when `n < buf->len / 2`).
    - Result: `fs_read_1m` improved by **+57.1%** (4,299 -> 6,755 ops/s).
