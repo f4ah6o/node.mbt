@@ -887,3 +887,102 @@ test('R5 history extraction: labels durable user/assistant/turn-end events and i
   assert.deepEqual(summarizeSessionHistory({ records: [] }, specs), { order: [] });
   assert.deepEqual(summarizeSessionHistory(null, specs), { order: [] });
 });
+
+test('R4: validateHostLifecycle re-validates starting.runId and ready.url even when ev.ok is true', () => {
+  for (const badRunId of [undefined, null, '', 123, 'not-a-uuid', '11111111-1111-4111-8111-11111111111']) {
+    const events = makeValidEvents(VALID_UUID_1, 41234);
+    if (badRunId === undefined) delete events[0].runId;
+    else events[0].runId = badRunId;
+    const lc = validateHostLifecycle(events, 0, null);
+    assert.equal(lc.ok, false, `expected invalid runId=${JSON.stringify(badRunId)} to fail`);
+    assert.ok(lc.errors.some(e => e.includes('starting.runId must be a UUID')), lc.errors.join('; '));
+  }
+
+  for (const badUrl of [undefined, null, '', 42, 'https://example.com/', 'http://127.0.0.1/', 'http://127.0.0.1:41234/path', 'http://127.0.0.1:41234/?token=x']) {
+    const events = makeValidEvents(VALID_UUID_1, 41234);
+    if (badUrl === undefined) delete events[1].url;
+    else events[1].url = badUrl;
+    const lc = validateHostLifecycle(events, 0, null);
+    assert.equal(lc.ok, false, `expected invalid url=${JSON.stringify(badUrl)} to fail`);
+    assert.ok(lc.errors.some(e => e.includes('ready.url must be a loopback')), lc.errors.join('; '));
+  }
+});
+
+test('R4: validateHostLifecycle rejects null/non-object elements without throwing and validates platform-session shapes', () => {
+  const withNullFirst = [null, ...makeValidEvents(VALID_UUID_1, 41234)];
+  const lcNullFirst = validateHostLifecycle(withNullFirst, 0, null);
+  assert.equal(lcNullFirst.ok, false);
+  assert.ok(lcNullFirst.errors.some(e => e.includes('invalid IPC event at index 0')));
+
+  const withNullMid = [...makeValidEvents(VALID_UUID_1, 41234)];
+  withNullMid.splice(2, 0, null);
+  const lcNullMid = validateHostLifecycle(withNullMid, 0, null);
+  assert.equal(lcNullMid.ok, false);
+  assert.ok(lcNullMid.errors.some(e => e.includes('invalid IPC event at index 2')));
+
+  const badSummaryNotif = makeValidEvents(VALID_UUID_1, 41234);
+  delete badSummaryNotif[2].hasSession;
+  const lcBadNotif = validateHostLifecycle(badSummaryNotif, 0, null);
+  assert.equal(lcBadNotif.ok, false);
+  assert.ok(lcBadNotif.errors.some(e => e.includes('missing boolean hasSession')));
+
+  const badRawNotif = makeValidEvents(VALID_UUID_1, 41234);
+  badRawNotif[2] = { ok: true, type: 'platform-session', lifecycle: false, session: { origin: 'http://evil.example', token: 'tok', userId: 'u1' } };
+  const lcBadRaw = validateHostLifecycle(badRawNotif, 0, null);
+  assert.equal(lcBadRaw.ok, false);
+  assert.ok(lcBadRaw.errors.some(e => e.includes('invalid platform-session payload')));
+
+  const unknownType = makeValidEvents(VALID_UUID_1, 41234);
+  unknownType.splice(2, 0, { ok: true, type: 'unknown-ev', lifecycle: false });
+  const lcUnknown = validateHostLifecycle(unknownType, 0, null);
+  assert.equal(lcUnknown.ok, false);
+  assert.ok(lcUnknown.errors.some(e => e.includes('unknown DesktopHostEvent type')));
+});
+
+test('R4: validateRoundtripSummary rejects missing/invalid starting.runId or ready.url across run1..run3 and duplicate runId, while allowing port reuse', () => {
+  for (const runKey of ['run1', 'run2', 'run3']) {
+    for (const [type, field] of [['starting', 'runId'], ['ready', 'url']]) {
+      const s = makeValidSummary();
+      const ev = s[runKey].events.find(e => e.type === type);
+      delete ev[field];
+      const res = validateRoundtripSummary(s);
+      assert.equal(res.ok, false, `${runKey} missing ${type}.${field} must fail`);
+      assert.ok(res.errors.some(e => e.startsWith(`${runKey}:`)), res.errors.join('; '));
+    }
+  }
+
+  for (const [a, b] of [['run1', 'run2'], ['run2', 'run3'], ['run1', 'run3']]) {
+    const s = makeValidSummary();
+    const runIdA = s[a].events.find(e => e.type === 'starting').runId;
+    s[b].events.find(e => e.type === 'starting').runId = runIdA.toUpperCase();
+    const res = validateRoundtripSummary(s);
+    assert.equal(res.ok, false, `duplicate runId between ${a} and ${b} must fail`);
+    assert.ok(res.errors.some(e => e.includes('duplicate starting.runId')), res.errors.join('; '));
+  }
+
+  // Port reuse across startups is allowed.
+  const reusedPort = makeValidSummary();
+  for (const runKey of ['run1', 'run2', 'run3']) {
+    reusedPort[runKey].events.find(e => e.type === 'ready').url = 'http://127.0.0.1:41234/';
+  }
+  const reuseRes = validateRoundtripSummary(reusedPort);
+  assert.equal(reuseRes.ok, true, reuseRes.errors.join('; '));
+});
+
+test('validateHostLifecycle: rejects mixed platform-session with inconsistent or non-boolean hasSession', () => {
+  const baseEvents = [
+    { ok: true, type: 'starting', lifecycle: true, runId: VALID_UUID_1 },
+    { ok: true, type: 'ready', lifecycle: true, url: 'http://127.0.0.1:41234/' },
+    {
+      ok: true,
+      type: 'platform-session',
+      lifecycle: false,
+      session: null,
+      hasSession: true,
+    },
+    { ok: true, type: 'shutdown-complete', lifecycle: true },
+  ];
+  const res = validateHostLifecycle(baseEvents, 0, null);
+  assert.equal(res.ok, false);
+  assert.ok(res.errors.some(e => e.includes('inconsistent hasSession')));
+});
