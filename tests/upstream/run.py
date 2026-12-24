@@ -212,6 +212,66 @@ def normalized(text, console_time=False):
     return text
 
 
+FS_READFILE_EXPECTED = {
+    "1K": "1024",
+    "64K": "65536",
+    "64KLessOne": "65535",
+    "1M": "1048576",
+    "1MPlusOne": "1048577",
+}
+FS_READFILE_LINE_RE = re.compile(
+    r"^Validating readFile on file (?P<prefix>[^\n]+[/\\])"
+    r"\.removeme-fs-readfile-<pid>-"
+    r"(?P<label>1K|64K|64KLessOne|1M|1MPlusOne)\.txt "
+    r"of length (?P<length>\d+)$"
+)
+
+
+def parse_fs_readfile_stdout(text):
+    if not text.endswith("\n"):
+        return None
+    lines = text[:-1].split("\n")
+    if len(lines) != len(FS_READFILE_EXPECTED):
+        return None
+    prefix = None
+    seen = set()
+    for line in lines:
+        match = FS_READFILE_LINE_RE.fullmatch(line)
+        if match is None:
+            return None
+        label = match.group("label")
+        if label in seen or FS_READFILE_EXPECTED[label] != match.group("length"):
+            return None
+        line_prefix = match.group("prefix")
+        if prefix is None:
+            prefix = line_prefix
+        elif line_prefix != prefix:
+            return None
+        seen.add(label)
+    if seen != set(FS_READFILE_EXPECTED):
+        return None
+    return prefix
+
+
+def stdout_matches(name, left_text, right_text, console_time=False):
+    left_norm = normalized(left_text, console_time)
+    right_norm = normalized(right_text, console_time)
+    if name == "test-fs-readfile.js":
+        left_prefix = parse_fs_readfile_stdout(left_norm)
+        right_prefix = parse_fs_readfile_stdout(right_norm)
+        return left_prefix is not None and left_prefix == right_prefix
+    return left_norm == right_norm
+
+
+def diff_runs(name, left, right, console_time=False):
+    diff = [key for key in ("exit", "files") if left[key] != right[key]]
+    if not stdout_matches(name, left["stdout"], right["stdout"], console_time=console_time):
+        diff.append("stdout")
+    if normalized(left["stderr"]) != normalized(right["stderr"]):
+        diff.append("stderr")
+    return diff
+
+
 def classify(a, b, diff):
     if a["exit"] != 0:
         return "REFERENCE_TIMEOUT" if a["exit"] is None else "REFERENCE_FAIL"
@@ -274,11 +334,7 @@ def exercise(source, spec, opts):
         left = one(opts.node)
         shutil.rmtree(cwd)
         right = one(opts.runtime)
-        diff = [key for key in ("exit", "files") if left[key] != right[key]]
-        for key in ("stdout", "stderr"):
-            timer = spec.get("console_time", False) and key == "stdout"
-            if normalized(left[key], timer) != normalized(right[key], timer):
-                diff.append(key)
+        diff = diff_runs(name, left, right, console_time=spec.get("console_time", False))
         return dict(row, reference=left, candidate=right, status=classify(left, right, diff), differences=diff)
 
 
@@ -305,7 +361,7 @@ def main():
     opts.out.parent.mkdir(exist_ok=True, parents=True)
     report = dict(reference=VERSION, commit=COMMIT, archive=ARCHIVE, sha256=SHA,
                   reference_sha256=sha(opts.node), runtime_sha256=sha(opts.runtime),
-                  normalization="Ignore warning and temporary readFile filename PIDs, node:test duration, en-US wall time and OS file descriptor IDs only. Keep close operand equality. Separate Worker warnings refer to independent opens.",
+                  normalization="Ignore warning and temporary readFile filename PIDs, node:test duration, en-US wall time and OS file descriptor IDs only. Keep close operand equality. Separate Worker warnings refer to independent opens. For test-fs-readfile.js only, accept any permutation of the exact 5 expected readFile validation lines (1K=1024, 64K=65536, 64KLessOne=65535, 1M=1048576, 1MPlusOne=1048577) with matching directory prefix.",
                   planned=len(tests), tests=[])
     with tempfile.TemporaryDirectory(prefix="node-mbt-node-source-") as tmp:
         tree = Path(tmp)

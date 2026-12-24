@@ -755,6 +755,7 @@ export function evaluateVerifyReport({
   netReport = null,
   expectedBinarySha256 = null,
   expectedBinaryBytes = null,
+  requireStrict = false,
 }) {
   if (verifyRc === 0 && verifyReport?.status === 'PASS') {
     const pre = validateVerifyPreconditions({
@@ -800,6 +801,14 @@ export function evaluateVerifyReport({
   }
 
   if (verifyRc === 1 && verifyReport?.status === 'INCOMPLETE' && knownDifferences) {
+    if (requireStrict) {
+      return {
+        ok: false,
+        mode: 'strict',
+        errors: [`strict mode requires make verify rc=0 and status=PASS (got rc=${JSON.stringify(verifyRc)}, status=${JSON.stringify(verifyReport?.status)})`],
+        knownDiffResult: null,
+      };
+    }
     const knownDiffResult = evaluateKnownDifferences({
       verifyReport,
       knownDifferences,
@@ -1060,7 +1069,12 @@ export function evaluateNodeMbtEvidence(input) {
   // 4. make verify check (shared preconditions across strict PASS and case-pinned known differences)
   let verifyStatus = 'NOT_RUN';
   let verifyDetail = 'make verify was not executed';
+  let verifyMode = null;
   let knownDiffResult = null;
+  const requireStrict = input.requireStrict === true;
+  const verifyExceptionCount = Array.isArray(vReportInput?.summary?.exceptions)
+    ? vReportInput.summary.exceptions.length
+    : null;
   if (vReportInput || input.verifyRc !== undefined) {
     const verifyEval = evaluateVerifyReport({
       verifyRc: input.verifyRc,
@@ -1069,7 +1083,9 @@ export function evaluateNodeMbtEvidence(input) {
       netReport: input.netReport ?? null,
       expectedBinarySha256: canonicalSha256 || null,
       expectedBinaryBytes: buildBytesOk ? input.binaryBytes : null,
+      requireStrict,
     });
+    verifyMode = verifyEval.mode;
     knownDiffResult = verifyEval.knownDiffResult;
     if (verifyEval.ok && binaryIdentityOk) {
       verifyStatus = 'PASS';
@@ -1136,6 +1152,10 @@ export function evaluateNodeMbtEvidence(input) {
     }
   }
 
+  const compatibilityTier = !adoptionAllowed
+    ? 'diagnostic-only'
+    : (verifyMode === 'strict' && input.verifyRc === 0 ? 'full-compat' : 'adoption-candidate-known-diff');
+
   const document = {
     schemaVersion: 1,
     repository: 'f4ah6o/node.mbt',
@@ -1152,8 +1172,12 @@ export function evaluateNodeMbtEvidence(input) {
       ...(input.metrics || {}),
       adoptionAllowed,
       classification: adoptionAllowed ? 'adoption-candidate' : 'diagnostic-only',
+      compatibilityTier,
       binaryIdentityOk,
+      ...(verifyMode ? { verifyMode } : {}),
+      ...(requireStrict ? { strictModeRequired: true } : {}),
       ...(input.verifyRc !== undefined ? { verifyRawRc: input.verifyRc } : {}),
+      ...(verifyExceptionCount !== null ? { verifyExceptionCount } : {}),
       ...(vReportInput?.summary?.totals ? { verifySummaryTotals: vReportInput.summary.totals } : {}),
       ...(knownDiffResult ? {
         knownDifferences: {
@@ -1173,6 +1197,8 @@ export function evaluateNodeMbtEvidence(input) {
   return {
     adoptionAllowed,
     classification: adoptionAllowed ? 'adoption-candidate' : 'diagnostic-only',
+    compatibilityTier,
+    verifyMode,
     errors,
     document,
   };
@@ -1187,11 +1213,15 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   };
   const inputPath = getArg('--input');
   const outPath = getArg('--out');
+  const strictFlag = args.includes('--strict');
   if (!inputPath || !outPath) {
-    console.error('Usage: node integration_evidence.mjs --input <spec.json> --out <integration-evidence.json>');
+    console.error('Usage: node integration_evidence.mjs --input <spec.json> --out <integration-evidence.json> [--strict]');
     process.exit(2);
   }
   const spec = JSON.parse(readFileSync(resolve(inputPath), 'utf8'));
+  if (strictFlag) {
+    spec.requireStrict = true;
+  }
   if (spec.hostSummaryPath) {
     spec.hostSummary = JSON.parse(readFileSync(resolve(spec.hostSummaryPath), 'utf8'));
   }
@@ -1215,6 +1245,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   console.log(JSON.stringify({
     adoptionAllowed: result.adoptionAllowed,
     classification: result.classification,
+    compatibilityTier: result.compatibilityTier,
+    verifyMode: result.verifyMode,
     errors: result.errors,
     out: basename(outPath),
   }, null, 2));
