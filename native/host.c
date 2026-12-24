@@ -144,8 +144,8 @@ typedef struct {
     uv_loop_t loop;
     uv_timer_t timeout;
     Completion *first, *last;
-    JSValue stage_ticks, stage_needs_ticks, stage_has_refs, stage_delay;
-    JSValue stage_begin_check, stage_immediate, stage_begin_timers, stage_timer;
+    JSAtom atom_ticks, atom_needs_ticks, atom_has_refs, atom_delay;
+    JSAtom atom_begin_check, atom_immediate, atom_begin_timers, atom_timer;
     int status, stopped, closing, initialized;
 } Engine;
 
@@ -641,14 +641,14 @@ static void dispose(void *opaque) {
         nm_free_addon(e->ctx);
 #endif
         nm_free_modules(e->ctx, e->modules);
-        JS_FreeValue(e->ctx, e->stage_ticks);
-        JS_FreeValue(e->ctx, e->stage_needs_ticks);
-        JS_FreeValue(e->ctx, e->stage_has_refs);
-        JS_FreeValue(e->ctx, e->stage_delay);
-        JS_FreeValue(e->ctx, e->stage_begin_check);
-        JS_FreeValue(e->ctx, e->stage_immediate);
-        JS_FreeValue(e->ctx, e->stage_begin_timers);
-        JS_FreeValue(e->ctx, e->stage_timer);
+        JS_FreeAtom(e->ctx, e->atom_ticks);
+        JS_FreeAtom(e->ctx, e->atom_needs_ticks);
+        JS_FreeAtom(e->ctx, e->atom_has_refs);
+        JS_FreeAtom(e->ctx, e->atom_delay);
+        JS_FreeAtom(e->ctx, e->atom_begin_check);
+        JS_FreeAtom(e->ctx, e->atom_immediate);
+        JS_FreeAtom(e->ctx, e->atom_begin_timers);
+        JS_FreeAtom(e->ctx, e->atom_timer);
         JS_FreeValue(e->ctx, e->runtime);
         JS_FreeContext(e->ctx);
     }
@@ -665,14 +665,14 @@ void *nm_open_raw(const char *args, size_t length) {
     Engine *e = calloc(1, sizeof(Engine));
     if (!e) return NULL;
     e->runtime = JS_UNDEFINED;
-    e->stage_ticks = JS_UNDEFINED;
-    e->stage_needs_ticks = JS_UNDEFINED;
-    e->stage_has_refs = JS_UNDEFINED;
-    e->stage_delay = JS_UNDEFINED;
-    e->stage_begin_check = JS_UNDEFINED;
-    e->stage_immediate = JS_UNDEFINED;
-    e->stage_begin_timers = JS_UNDEFINED;
-    e->stage_timer = JS_UNDEFINED;
+    e->atom_ticks = JS_ATOM_NULL;
+    e->atom_needs_ticks = JS_ATOM_NULL;
+    e->atom_has_refs = JS_ATOM_NULL;
+    e->atom_delay = JS_ATOM_NULL;
+    e->atom_begin_check = JS_ATOM_NULL;
+    e->atom_immediate = JS_ATOM_NULL;
+    e->atom_begin_timers = JS_ATOM_NULL;
+    e->atom_timer = JS_ATOM_NULL;
     e->stopped = e->status = 1;
     if (uv_loop_init(&e->loop) || uv_timer_init(&e->loop, &e->timeout)) return e;
     e->initialized = 1;
@@ -711,14 +711,17 @@ void *nm_open_raw(const char *args, size_t length) {
     if (!JS_IsException(factory))
         e->runtime = JS_Call(ctx, factory, JS_UNDEFINED, 1, &host);
     if (JS_IsObject(e->runtime)) {
-        e->stage_ticks = JS_GetPropertyStr(ctx, e->runtime, "ticks");
-        e->stage_needs_ticks = JS_GetPropertyStr(ctx, e->runtime, "needsTicks");
-        e->stage_has_refs = JS_GetPropertyStr(ctx, e->runtime, "hasRefs");
-        e->stage_delay = JS_GetPropertyStr(ctx, e->runtime, "delay");
-        e->stage_begin_check = JS_GetPropertyStr(ctx, e->runtime, "beginCheck");
-        e->stage_immediate = JS_GetPropertyStr(ctx, e->runtime, "immediate");
-        e->stage_begin_timers = JS_GetPropertyStr(ctx, e->runtime, "beginTimers");
-        e->stage_timer = JS_GetPropertyStr(ctx, e->runtime, "timer");
+        /* Cache interned atoms (not function values) so runtime hooks that
+         * reassign R.beginCheck / R.hasRefs (e.g. monitorEventLoopDelay,
+         * async_hooks) remain immediately visible to nm_invoke. */
+        e->atom_ticks = JS_NewAtom(ctx, "ticks");
+        e->atom_needs_ticks = JS_NewAtom(ctx, "needsTicks");
+        e->atom_has_refs = JS_NewAtom(ctx, "hasRefs");
+        e->atom_delay = JS_NewAtom(ctx, "delay");
+        e->atom_begin_check = JS_NewAtom(ctx, "beginCheck");
+        e->atom_immediate = JS_NewAtom(ctx, "immediate");
+        e->atom_begin_timers = JS_NewAtom(ctx, "beginTimers");
+        e->atom_timer = JS_NewAtom(ctx, "timer");
         uv_once(&bootstrap_once, record_bootstrap);
         if (JS_SetPropertyStr(ctx, host, "bootstrapComplete", JS_NewFloat64(ctx, bootstrap_complete)) < 0) {
             JS_FreeValue(ctx, e->runtime);
@@ -739,26 +742,26 @@ int32_t nm_alive(Engine *e) {
     return e->first || uv_loop_alive(&e->loop);
 }
 
-static inline JSValue cached_stage_fn(Engine *e, const char *name, size_t len) {
-    if (len == 5 && memcmp(name, "ticks", 5) == 0) return e->stage_ticks;
-    if (len == 10 && memcmp(name, "needsTicks", 10) == 0) return e->stage_needs_ticks;
-    if (len == 7 && memcmp(name, "hasRefs", 7) == 0) return e->stage_has_refs;
-    if (len == 5 && memcmp(name, "delay", 5) == 0) return e->stage_delay;
-    if (len == 10 && memcmp(name, "beginCheck", 10) == 0) return e->stage_begin_check;
-    if (len == 9 && memcmp(name, "immediate", 9) == 0) return e->stage_immediate;
-    if (len == 11 && memcmp(name, "beginTimers", 11) == 0) return e->stage_begin_timers;
-    if (len == 5 && memcmp(name, "timer", 5) == 0) return e->stage_timer;
-    return JS_UNDEFINED;
+static inline JSAtom cached_stage_atom(Engine *e, const char *name, size_t len) {
+    if (len == 5 && memcmp(name, "ticks", 5) == 0) return e->atom_ticks;
+    if (len == 10 && memcmp(name, "needsTicks", 10) == 0) return e->atom_needs_ticks;
+    if (len == 7 && memcmp(name, "hasRefs", 7) == 0) return e->atom_has_refs;
+    if (len == 5 && memcmp(name, "delay", 5) == 0) return e->atom_delay;
+    if (len == 10 && memcmp(name, "beginCheck", 10) == 0) return e->atom_begin_check;
+    if (len == 9 && memcmp(name, "immediate", 9) == 0) return e->atom_immediate;
+    if (len == 11 && memcmp(name, "beginTimers", 11) == 0) return e->atom_begin_timers;
+    if (len == 5 && memcmp(name, "timer", 5) == 0) return e->atom_timer;
+    return JS_ATOM_NULL;
 }
 
 int32_t nm_invoke(Engine *e, moonbit_bytes_t stage) {
     if (e->stopped) return 0;
     size_t length = Moonbit_array_length(stage);
     const char *raw = (const char *)stage;
-    JSValue cached = cached_stage_fn(e, raw, length);
+    JSAtom atom = cached_stage_atom(e, raw, length);
     JSValue result;
-    if (!JS_IsUndefined(cached)) {
-        result = JS_Call(e->ctx, cached, e->runtime, 0, NULL);
+    if (atom != JS_ATOM_NULL) {
+        result = JS_Invoke(e->ctx, e->runtime, atom, 0, NULL);
     } else {
         char name[32];
         if (length >= sizeof(name)) { e->stopped = e->status = 1; return 0; }

@@ -72,7 +72,7 @@ This document records the measured performance characteristics of `node.mbt` acr
 4. **Hot-Path Compiler Tiering & Runtime Micro-Optimizations**:
    - QuickJS (`qjs-*.o`) stays at `-O2` without `-ffunction-sections` (avoiding GCC 12 `-O3` I-cache bloat in `JS_CallInternal`, which was measured to regress `cpu_int` by -12.5%).
    - Hot native adapters (`host.o`, `fs.o`, `net.o`, `buffer.o`) compile with `-O2`; cold adapters and SQLite compile with `-Os -ffunction-sections -fdata-sections`.
-   - `nm_invoke` caches stage callbacks per context instead of repeating `JS_GetPropertyStr` on every event-loop tick.
+   - `nm_invoke` caches interned `JSAtom` keys per context and dispatches via `JS_Invoke`, avoiding per-tick string/atom allocation while keeping dynamic hooks (`monitorEventLoopDelay`, `async_hooks`) immediately visible.
    - `Scheduler::count_immediates` in `src/runtime/scheduler.mbt` tracks `immediate_refs` in O(1) instead of scanning all tasks.
    - `Parser::advance` in `src/http/parser.mbt` scans HTTP header lines in bulk via `bytes_to_latin1` and fast-paths `\r\n` pairs.
 
