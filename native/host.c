@@ -11,9 +11,93 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-extern const char nm_bootstrap[], nm_bootstrap_end[];
-extern const char nm_amaro[], nm_amaro_end[];
+#ifndef NM_FEAT_WASM
+#define NM_FEAT_WASM 1
+#endif
+#ifndef NM_FEAT_AMARO
+#define NM_FEAT_AMARO 1
+#endif
+#ifndef NM_FEAT_SQLITE
+#define NM_FEAT_SQLITE 1
+#endif
+#ifndef NM_FEAT_HTTP2
+#define NM_FEAT_HTTP2 1
+#endif
+#ifndef NM_FEAT_ZLIB
+#define NM_FEAT_ZLIB 1
+#endif
+#ifndef NM_FEAT_TLS
+#define NM_FEAT_TLS 1
+#endif
+#ifndef NM_FEAT_INTL
+#define NM_FEAT_INTL 1
+#endif
+#ifndef NM_FEAT_ADDON
+#define NM_FEAT_ADDON 1
+#endif
+#ifndef NM_BOOTSTRAP_BYTECODE
+#define NM_BOOTSTRAP_BYTECODE 1
+#endif
+#ifndef NM_COMPRESS_ASSETS
+#define NM_COMPRESS_ASSETS 1
+#endif
+
+#if NM_COMPRESS_ASSETS
+#include <zlib.h>
+#endif
+
+extern const uint8_t nm_bootstrap[], nm_bootstrap_end[];
+#if NM_FEAT_AMARO
+extern const uint8_t nm_amaro[], nm_amaro_end[];
+#endif
 extern char **environ;
+
+#if NM_COMPRESS_ASSETS
+static uint8_t *nm_inflate_asset(const uint8_t *src, size_t src_len, size_t *out_len) {
+    if (src_len < 4) return NULL;
+    uint32_t raw_len = (uint32_t)src[0] | ((uint32_t)src[1] << 8) |
+                       ((uint32_t)src[2] << 16) | ((uint32_t)src[3] << 24);
+    uint8_t *dst = malloc((size_t)raw_len + 1);
+    if (!dst) return NULL;
+    z_stream strm;
+    memset(&strm, 0, sizeof(strm));
+    strm.next_in = (Bytef *)(src + 4);
+    strm.avail_in = (uInt)(src_len - 4);
+    strm.next_out = dst;
+    strm.avail_out = raw_len;
+    if (z_inflateInit(&strm) != Z_OK) {
+        free(dst);
+        return NULL;
+    }
+    int rc = z_inflate(&strm, Z_FINISH);
+    size_t written = strm.total_out;
+    z_inflateEnd(&strm);
+    if (rc != Z_STREAM_END || written != raw_len) {
+        free(dst);
+        return NULL;
+    }
+    dst[raw_len] = 0;
+    *out_len = raw_len;
+    return dst;
+}
+#endif
+
+static uv_once_t bootstrap_data_once = UV_ONCE_INIT;
+static const uint8_t *bootstrap_data_ptr = NULL;
+static size_t bootstrap_data_len = 0;
+
+static void init_bootstrap_data(void) {
+    size_t raw_size = (size_t)(nm_bootstrap_end - nm_bootstrap);
+#if NM_COMPRESS_ASSETS
+    size_t out_len = 0;
+    uint8_t *buf = nm_inflate_asset(nm_bootstrap, raw_size, &out_len);
+    bootstrap_data_ptr = buf;
+    bootstrap_data_len = out_len;
+#else
+    bootstrap_data_ptr = nm_bootstrap;
+    bootstrap_data_len = raw_size;
+#endif
+}
 
 // Process milestones are shared by all worker contexts. Capture the first
 // engine's real QuickJS startup, using the same monotonic clock as H.now().
@@ -60,6 +144,8 @@ typedef struct {
     uv_loop_t loop;
     uv_timer_t timeout;
     Completion *first, *last;
+    JSAtom atom_ticks, atom_needs_ticks, atom_has_refs, atom_delay;
+    JSAtom atom_begin_check, atom_immediate, atom_begin_timers, atom_timer;
     int status, stopped, closing, initialized;
 } Engine;
 
@@ -414,10 +500,22 @@ BINDING(host_gc) {
     return JS_UNDEFINED;
 }
 
+#if NM_FEAT_AMARO
 // Keep the Wasm parser bytes in read-only memory until a typed input is seen.
 static JSValue host_amaro(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
-    return JS_NewStringLen(ctx, nm_amaro, nm_amaro_end - nm_amaro);
+    size_t raw_size = (size_t)(nm_amaro_end - nm_amaro);
+#if NM_COMPRESS_ASSETS
+    size_t out_len = 0;
+    uint8_t *buf = nm_inflate_asset(nm_amaro, raw_size, &out_len);
+    if (!buf) return JS_ThrowInternalError(ctx, "Failed to decompress embedded Amaro asset");
+    JSValue str = JS_NewStringLen(ctx, (const char *)buf, out_len);
+    free(buf);
+    return str;
+#else
+    return JS_NewStringLen(ctx, (const char *)nm_amaro, raw_size);
+#endif
 }
+#endif
 
 static JSValue environment(JSContext *ctx) {
     JSValue obj = JS_NewObject(ctx);
@@ -439,28 +537,47 @@ static int bindings(JSContext *ctx, JSValueConst host) {
         return -1;
     if (nm_install_async_hooks(ctx, host) < 0) return -1;
     if (nm_install_dgram(ctx, host) < 0) return -1;
+#if NM_FEAT_HTTP2
     if (nm_install_http2(ctx, host) < 0) return -1;
+#endif
+#if NM_FEAT_ZLIB
     if (nm_install_zlib(ctx, host) < 0) return -1;
+#endif
     if (nm_install_child(ctx, host) < 0) return -1;
     if (nm_install_dns(ctx, host) < 0) return -1;
     if (nm_install_utilities(ctx, host) < 0) return -1;
+#if NM_FEAT_TLS
     if (nm_install_crypto(ctx, host) < 0) return -1;
+#endif
+#if NM_FEAT_INTL
     if (nm_install_intl(ctx, host) < 0) return -1;
+#endif
     if (nm_install_signals(ctx, host) < 0) return -1;
+#if NM_FEAT_WASM
     if (nm_install_wasm(ctx, host) < 0) return -1;
+#endif
+#if NM_FEAT_SQLITE
     if (nm_install_sqlite(ctx, host) < 0) return -1;
+#endif
+#if NM_FEAT_ADDON
     if (nm_install_addon(ctx, host) < 0) return -1;
+#endif
     if (nm_install_buffer(ctx, host) < 0) return -1;
     if (nm_install_platform(ctx, host) < 0) return -1;
     if (nm_install_performance(ctx, host) < 0) return -1;
     if (nm_install_worker(ctx, host) < 0) return -1;
     if (nm_install_vm(ctx, host) < 0) return -1;
+#if NM_FEAT_TLS
     if (nm_install_tls(ctx, host) < 0) return -1;
+#endif
     Engine *e = JS_GetContextOpaque(ctx);
     e->modules = nm_install_modules(ctx, host);
     if (!e->modules) return -1;
     struct { const char *name; JSCFunction *fn; int arity; } methods[] = {
-        {"amaro", host_amaro, 0}, {"gc", host_gc, 0}, {"now", host_now, 0}, {"cwd", host_cwd, 0}, {"write", host_write, 2},
+#if NM_FEAT_AMARO
+        {"amaro", host_amaro, 0},
+#endif
+        {"gc", host_gc, 0}, {"now", host_now, 0}, {"cwd", host_cwd, 0}, {"write", host_write, 2},
         {"fatal", host_fatal, 2}, {"exit", host_exit, 1}, {"readText", host_read_text, 1}, {"eval", host_eval, 2},
         {"kind", host_kind, 1}, {"realpath", host_realpath, 1}
     };
@@ -480,10 +597,14 @@ static void dispose(void *opaque) {
     Engine *e = opaque;
     if (e->closing) return;
     e->closing = 1;
+#if NM_FEAT_ADDON
     if (e->ctx) nm_shutdown_addon(e->ctx);
+#endif
     if (e->ctx) nm_shutdown_performance(e->ctx);
     if (e->ctx) nm_shutdown_dgram(e->ctx);
+#if NM_FEAT_ZLIB
     if (e->ctx) nm_shutdown_zlib(e->ctx);
+#endif
     if (e->ctx) nm_shutdown_child(e->ctx);
     if (e->ctx) nm_shutdown_dns(e->ctx);
     if (e->ctx) nm_shutdown_signals(e->ctx);
@@ -516,8 +637,18 @@ static void dispose(void *opaque) {
             e->rejections = item->next;
             free_rejection(e->ctx, item);
         }
+#if NM_FEAT_ADDON
         nm_free_addon(e->ctx);
+#endif
         nm_free_modules(e->ctx, e->modules);
+        JS_FreeAtom(e->ctx, e->atom_ticks);
+        JS_FreeAtom(e->ctx, e->atom_needs_ticks);
+        JS_FreeAtom(e->ctx, e->atom_has_refs);
+        JS_FreeAtom(e->ctx, e->atom_delay);
+        JS_FreeAtom(e->ctx, e->atom_begin_check);
+        JS_FreeAtom(e->ctx, e->atom_immediate);
+        JS_FreeAtom(e->ctx, e->atom_begin_timers);
+        JS_FreeAtom(e->ctx, e->atom_timer);
         JS_FreeValue(e->ctx, e->runtime);
         JS_FreeContext(e->ctx);
     }
@@ -534,6 +665,14 @@ void *nm_open_raw(const char *args, size_t length) {
     Engine *e = calloc(1, sizeof(Engine));
     if (!e) return NULL;
     e->runtime = JS_UNDEFINED;
+    e->atom_ticks = JS_ATOM_NULL;
+    e->atom_needs_ticks = JS_ATOM_NULL;
+    e->atom_has_refs = JS_ATOM_NULL;
+    e->atom_delay = JS_ATOM_NULL;
+    e->atom_begin_check = JS_ATOM_NULL;
+    e->atom_immediate = JS_ATOM_NULL;
+    e->atom_begin_timers = JS_ATOM_NULL;
+    e->atom_timer = JS_ATOM_NULL;
     e->stopped = e->status = 1;
     if (uv_loop_init(&e->loop) || uv_timer_init(&e->loop, &e->timeout)) return e;
     e->initialized = 1;
@@ -556,11 +695,33 @@ void *nm_open_raw(const char *args, size_t length) {
         exception(e);
         return e;
     }
-    JSValue factory = JS_Eval(ctx, nm_bootstrap, nm_bootstrap_end - nm_bootstrap,
-                              "node.mbt:bootstrap", JS_EVAL_TYPE_GLOBAL);
+    uv_once(&bootstrap_data_once, init_bootstrap_data);
+    JSValue factory = JS_EXCEPTION;
+    if (!bootstrap_data_ptr || !bootstrap_data_len) {
+        JS_ThrowInternalError(ctx, "Failed to initialize embedded bootstrap asset");
+    } else {
+#if NM_BOOTSTRAP_BYTECODE
+        JSValue compiled = JS_ReadObject(ctx, bootstrap_data_ptr, bootstrap_data_len, JS_READ_OBJ_BYTECODE);
+        factory = JS_IsException(compiled) ? compiled : JS_EvalFunction(ctx, compiled);
+#else
+        factory = JS_Eval(ctx, (const char *)bootstrap_data_ptr, bootstrap_data_len,
+                          "node.mbt:bootstrap", JS_EVAL_TYPE_GLOBAL);
+#endif
+    }
     if (!JS_IsException(factory))
         e->runtime = JS_Call(ctx, factory, JS_UNDEFINED, 1, &host);
     if (JS_IsObject(e->runtime)) {
+        /* Cache interned atoms (not function values) so runtime hooks that
+         * reassign R.beginCheck / R.hasRefs (e.g. monitorEventLoopDelay,
+         * async_hooks) remain immediately visible to nm_invoke. */
+        e->atom_ticks = JS_NewAtom(ctx, "ticks");
+        e->atom_needs_ticks = JS_NewAtom(ctx, "needsTicks");
+        e->atom_has_refs = JS_NewAtom(ctx, "hasRefs");
+        e->atom_delay = JS_NewAtom(ctx, "delay");
+        e->atom_begin_check = JS_NewAtom(ctx, "beginCheck");
+        e->atom_immediate = JS_NewAtom(ctx, "immediate");
+        e->atom_begin_timers = JS_NewAtom(ctx, "beginTimers");
+        e->atom_timer = JS_NewAtom(ctx, "timer");
         uv_once(&bootstrap_once, record_bootstrap);
         if (JS_SetPropertyStr(ctx, host, "bootstrapComplete", JS_NewFloat64(ctx, bootstrap_complete)) < 0) {
             JS_FreeValue(ctx, e->runtime);
@@ -581,14 +742,33 @@ int32_t nm_alive(Engine *e) {
     return e->first || uv_loop_alive(&e->loop);
 }
 
+static inline JSAtom cached_stage_atom(Engine *e, const char *name, size_t len) {
+    if (len == 5 && memcmp(name, "ticks", 5) == 0) return e->atom_ticks;
+    if (len == 10 && memcmp(name, "needsTicks", 10) == 0) return e->atom_needs_ticks;
+    if (len == 7 && memcmp(name, "hasRefs", 7) == 0) return e->atom_has_refs;
+    if (len == 5 && memcmp(name, "delay", 5) == 0) return e->atom_delay;
+    if (len == 10 && memcmp(name, "beginCheck", 10) == 0) return e->atom_begin_check;
+    if (len == 9 && memcmp(name, "immediate", 9) == 0) return e->atom_immediate;
+    if (len == 11 && memcmp(name, "beginTimers", 11) == 0) return e->atom_begin_timers;
+    if (len == 5 && memcmp(name, "timer", 5) == 0) return e->atom_timer;
+    return JS_ATOM_NULL;
+}
+
 int32_t nm_invoke(Engine *e, moonbit_bytes_t stage) {
     if (e->stopped) return 0;
-    char name[32];
     size_t length = Moonbit_array_length(stage);
-    if (length >= sizeof(name)) { e->stopped = e->status = 1; return 0; }
-    memcpy(name, stage, length);
-    name[length] = 0;
-    JSValue result = call_runtime(e, name, 0, NULL);
+    const char *raw = (const char *)stage;
+    JSAtom atom = cached_stage_atom(e, raw, length);
+    JSValue result;
+    if (atom != JS_ATOM_NULL) {
+        result = JS_Invoke(e->ctx, e->runtime, atom, 0, NULL);
+    } else {
+        char name[32];
+        if (length >= sizeof(name)) { e->stopped = e->status = 1; return 0; }
+        memcpy(name, raw, length);
+        name[length] = 0;
+        result = call_runtime(e, name, 0, NULL);
+    }
     int32_t rc = 0;
     if (JS_IsException(result) || JS_ToInt32(e->ctx, &rc, result) < 0) exception(e);
     JS_FreeValue(e->ctx, result);

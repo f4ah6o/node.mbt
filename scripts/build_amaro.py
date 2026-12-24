@@ -7,6 +7,7 @@ import tarfile
 import tempfile
 
 from build_sqlite import ARCHIVE_SHA256, sha
+from compress_asset import compress_bytes, decompress_bytes
 
 VERSION = '1.3.0'
 BASE = 'node-v26.15.0/deps/amaro/'
@@ -36,9 +37,12 @@ def build(archive, out):
                     break
         if wanted:
             raise ValueError('Incomplete Amaro package')
+        wasm_raw = (Path(tmp) / 'wasm.js').read_bytes()
+        (Path(tmp) / 'wasm.js.z').write_bytes(compress_bytes(wasm_raw, level=9))
         for key in SOURCES:
             name = Path(key).name
             (Path(tmp) / name).replace(out / name)
+        (Path(tmp) / 'wasm.js.z').replace(out / 'wasm.js.z')
     (out / 'manifest.json').write_text(json.dumps({
         'version': VERSION, 'files': SOURCES, 'archive_sha256': ARCHIVE_SHA256,
     }, indent=2) + '\n')
@@ -47,8 +51,20 @@ def build(archive, out):
 def verify(binary, directory):
     obj = binary.read_bytes()
     for key, expected in SOURCES.items():
-        path = directory / Path(key).name
-        if sha(path) != expected or path.read_bytes() not in obj:
+        name = Path(key).name
+        path = directory / name
+        if sha(path) != expected:
+            return False
+        if name == 'wasm.js':
+            comp = directory / 'wasm.js.z'
+            if path.read_bytes() in obj:
+                continue
+            if comp.is_file():
+                blob = comp.read_bytes()
+                if blob in obj and hashlib.sha256(decompress_bytes(blob)).hexdigest() == expected:
+                    continue
+            return False
+        elif path.read_bytes() not in obj:
             return False
     return True
 

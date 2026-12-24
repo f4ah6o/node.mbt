@@ -661,8 +661,13 @@ static JSValue fs_statfs(JSContext *ctx, FsRequest *r) {
     return obj;
 }
 
-static JSValue fs_uint8(JSContext *ctx, const char *buf, size_t n) {
-    JSValue bytes = JS_NewArrayBufferCopy(ctx, (const uint8_t *)buf, n);
+static void fs_free_buf(JSRuntime *rt, void *opaque, void *ptr) {
+    (void)rt;
+    (void)opaque;
+    free(ptr);
+}
+
+static JSValue fs_wrap_ab(JSContext *ctx, JSValue bytes) {
     if (JS_IsException(bytes)) return bytes;
     /* QuickJS's direct C constructor expects offset and length slots even
      * when a JavaScript caller could omit both arguments. */
@@ -670,6 +675,26 @@ static JSValue fs_uint8(JSContext *ctx, const char *buf, size_t n) {
     JSValue view = JS_NewTypedArray(ctx, 3, args, JS_TYPED_ARRAY_UINT8);
     JS_FreeValue(ctx, bytes);
     return view;
+}
+
+static JSValue fs_uint8(JSContext *ctx, const char *buf, size_t n) {
+    return fs_wrap_ab(ctx, JS_NewArrayBufferCopy(ctx, (const uint8_t *)buf, n));
+}
+
+static JSValue fs_uint8_take(JSContext *ctx, char **buf_ptr, size_t cap, size_t n) {
+    if (n == 0 || !*buf_ptr) return fs_uint8(ctx, "", 0);
+    char *p = *buf_ptr;
+    *buf_ptr = NULL;
+    if (n < cap / 2) {
+        char *shrunk = realloc(p, n);
+        if (shrunk) p = shrunk;
+    }
+    JSValue ab = JS_NewArrayBuffer(ctx, (uint8_t *)p, n, fs_free_buf, NULL, 0);
+    if (JS_IsException(ab)) {
+        free(p);
+        return JS_EXCEPTION;
+    }
+    return fs_wrap_ab(ctx, ab);
 }
 
 static JSValue fs_name(JSContext *ctx, const char *name, int raw) {
@@ -738,7 +763,7 @@ static JSValue fs_value(FsRequest *r, int status) {
     case UV_FS_READDIR:
     case UV_FS_SCANDIR:  return fs_entries(r);
     case UV_FS_WRITE:    return JS_NewInt32(ctx, status);
-    case UV_FS_READ:     return fs_uint8(ctx, r->data.base, (size_t)status);
+    case UV_FS_READ:     return fs_uint8_take(ctx, &r->data.base, r->data.len, (size_t)status);
     default:             return JS_UNDEFINED;
     }
 }

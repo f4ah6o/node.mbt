@@ -21,6 +21,7 @@ priv struct Scheduler {
   tasks : Map[Int32, Task]
   mut sequence : Int32
   mut refs : Int32
+  mut immediate_refs : Int32
 }
 
 ///|
@@ -50,6 +51,7 @@ fn Scheduler::new() -> Scheduler {
     tasks: {},
     sequence: 0,
     refs: 0,
+    immediate_refs: 0,
   }
 }
 
@@ -62,9 +64,13 @@ fn Scheduler::schedule(
 ) -> Int32 {
   self.sequence += 1
   let id = self.sequence
-  self.tasks[id] = { run, referenced, immediate: deadline < 0.0, }
+  let immediate = deadline < 0.0
+  self.tasks[id] = { run, referenced, immediate, }
   if referenced {
     self.refs += 1
+    if immediate {
+      self.immediate_refs += 1
+    }
   }
   if deadline < 0.0 {
     self.check.push(id)
@@ -80,7 +86,11 @@ fn Scheduler::schedule(
 fn Scheduler::set_ref(self : Scheduler, id : Int32, referenced : Bool) -> Unit {
   if self.tasks.get(id) is Some(task) && task.referenced != referenced {
     task.referenced = referenced
-    self.refs += if referenced { 1 } else { -1 }
+    let delta = if referenced { 1 } else { -1 }
+    self.refs += delta
+    if task.immediate {
+      self.immediate_refs += delta
+    }
   }
 }
 
@@ -89,6 +99,9 @@ fn Scheduler::remove(self : Scheduler, id : Int32) -> Task? {
   let removed = self.tasks.remove_and_get(id)
   if removed is Some(task) && task.referenced {
     self.refs -= 1
+    if task.immediate {
+      self.immediate_refs -= 1
+    }
   }
   removed
 }
@@ -129,13 +142,7 @@ fn Scheduler::due(self : Scheduler, now : Double) -> Int32 {
 /// The priority queue can still hold cancelled entries. Count only live
 /// tasks whose handles currently keep the loop alive.
 fn Scheduler::count_immediates(self : Scheduler) -> Int32 {
-  let mut count = 0
-  for task in self.tasks.values() {
-    if task.referenced && task.immediate {
-      count += 1
-    }
-  }
-  count
+  self.immediate_refs
 }
 
 ///|

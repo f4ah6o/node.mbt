@@ -6,6 +6,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unicode/ucnv.h>
 #include <unicode/ucnv_cb.h>
 #include <unicode/ustring.h>
@@ -29,10 +30,19 @@ static void *shared_allocate(void *opaque, size_t size) {
     return store->bytes;
 }
 
+#ifndef NM_FEAT_WASM
+#define NM_FEAT_WASM 1
+#endif
 // Wasmtime owns external linear memories, which have no SharedBytes header.
+#if NM_FEAT_WASM
 int nm_wasm_shared_retain(void *bytes);
 int nm_wasm_shared_release(void *bytes);
 int nm_wasm_shared_length(void *bytes, int length);
+#else
+static inline int nm_wasm_shared_retain(void *bytes) { (void)bytes; return 0; }
+static inline int nm_wasm_shared_release(void *bytes) { (void)bytes; return 0; }
+static inline int nm_wasm_shared_length(void *bytes, int length) { (void)bytes; (void)length; return -2; }
+#endif
 
 static void shared_retain(void *opaque, void *bytes) {
     if (nm_wasm_shared_retain(bytes)) return;
@@ -101,6 +111,7 @@ JSValue nm_qjs_clone_shared(JSContext *ctx, JSValueConst self, int argc, JSValue
 // Check a view without materializing a JS string or copying its backing
 // store. This also handles an overlong all-ASCII input to StringDecoder.
 static JSValue ascii_only(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 1) return JS_ThrowTypeError(ctx, "Expected a typed array");
     size_t offset, length, size;
     JSValue backing = JS_GetTypedArrayBuffer(ctx, argv[0], &offset, &length, NULL);
     if (JS_IsException(backing)) return JS_EXCEPTION;
@@ -113,8 +124,21 @@ static JSValue ascii_only(JSContext *ctx, JSValueConst self, int argc, JSValueCo
         JS_FreeValue(ctx, backing);
         return JS_ThrowRangeError(ctx, "Invalid byte view");
     }
+    const uint8_t *p = bytes + offset;
     size_t i = 0;
-    while (i < length && __atomic_load_n(&bytes[offset + i], __ATOMIC_RELAXED) < 128)
+    while (i < length && (((uintptr_t)(p + i)) & 7U)) {
+        if (__atomic_load_n(&p[i], __ATOMIC_RELAXED) >= 128) {
+            JS_FreeValue(ctx, backing);
+            return JS_FALSE;
+        }
+        i++;
+    }
+    while (i + 8 <= length) {
+        uint64_t w = __atomic_load_n((const uint64_t *)(p + i), __ATOMIC_RELAXED);
+        if (w & 0x8080808080808080ULL) break;
+        i += 8;
+    }
+    while (i < length && __atomic_load_n(&p[i], __ATOMIC_RELAXED) < 128)
         i++;
     JS_FreeValue(ctx, backing);
     return JS_NewBool(ctx, i == length);
@@ -143,7 +167,9 @@ static JSValue from_unicode(JSContext *ctx, const UChar *units, int32_t count) {
     if (!bytes) return JS_EXCEPTION;
     err = U_ZERO_ERROR;
     u_strToUTF8(bytes, size, NULL, units, count, &err);
-    JSValue result = U_SUCCESS(err) ? JS_NewStringLen(ctx, bytes, size) : JS_NULL;
+    JSValue result = U_SUCCESS(err)
+        ? JS_NewStringLen(ctx, bytes, size)
+        : JS_ThrowRangeError(ctx, "UTF-8 output conversion failed");
     js_free(ctx, bytes);
     return result;
 }
@@ -154,10 +180,15 @@ static JSValue from_unicode(JSContext *ctx, const UChar *units, int32_t count) {
 static JSValue encode_utf8(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     if (argc < 1 || !JS_IsString(argv[0]))
         return JS_ThrowTypeError(ctx, "Expected a UTF-16 string");
+    int byte_len_only = 0;
+    if (argc > 1) {
+        byte_len_only = JS_ToBool(ctx, argv[1]);
+        if (byte_len_only < 0) return JS_EXCEPTION;
+    }
     size_t length;
     const char *text = JS_ToCStringLen(ctx, &length, argv[0]);
     if (!text) return JS_EXCEPTION;
-    JSValue result = argc > 1 && JS_ToBool(ctx, argv[1])
+    JSValue result = byte_len_only
         ? JS_NewFloat64(ctx, (double)length)
         : JS_NewArrayBufferCopy(ctx, (const uint8_t *)text, length);
     JS_FreeCString(ctx, text);
@@ -168,6 +199,7 @@ static JSValue encode_utf8(JSContext *ctx, JSValueConst self, int argc, JSValueC
 // chunk is complete, use the same ICU replacement semantics in a single
 // native conversion and avoid one interpreted loop iteration per byte.
 static JSValue utf8_chunk(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 1) return JS_ThrowTypeError(ctx, "Expected a typed array");
     size_t offset, length, size;
     JSValue backing = JS_GetTypedArrayBuffer(ctx, argv[0], &offset, &length, NULL);
     if (JS_IsException(backing)) return JS_EXCEPTION;
@@ -180,7 +212,12 @@ static JSValue utf8_chunk(JSContext *ctx, JSValueConst self, int argc, JSValueCo
     }
     UErrorCode err = U_ZERO_ERROR;
     int32_t written, replaced;
-    if (argc > 1 && JS_ToBool(ctx, argv[1])) {
+    int len_only = 0;
+    if (argc > 1) {
+        len_only = JS_ToBool(ctx, argv[1]);
+        if (len_only < 0) goto done;
+    }
+    if (len_only) {
         u_strFromUTF8WithSub(NULL, 0, &written, (const char *)data + offset,
                              (int32_t)length, 0xfffd, &replaced, &err);
         result = U_SUCCESS(err) || err == U_BUFFER_OVERFLOW_ERROR
@@ -188,13 +225,54 @@ static JSValue utf8_chunk(JSContext *ctx, JSValueConst self, int argc, JSValueCo
             : JS_ThrowRangeError(ctx, "UTF-8 length calculation failed");
         goto done;
     }
+    if (length == 0) {
+        result = JS_NewStringLen(ctx, "", 0);
+        goto done;
+    }
+    /* Fast strict RFC 3629 UTF-8 validation avoids a 2x UTF-16 temp buffer and
+     * ICU round-trip on the common valid-UTF-8 path while preserving exact ICU
+     * U+FFFD replacement semantics on invalid sequences. */
+    const uint8_t *p = data + offset;
+    size_t i = 0;
+    int valid = 1;
+    while (i < length) {
+        while (i + 8 <= length) {
+            uint64_t w;
+            memcpy(&w, p + i, 8);
+            if (w & 0x8080808080808080ULL) break;
+            i += 8;
+        }
+        if (i >= length) break;
+        uint8_t c = p[i];
+        if (c < 0x80) {
+            i++;
+        } else if (c >= 0xC2 && c <= 0xDF) {
+            if (i + 1 >= length || (p[i + 1] & 0xC0) != 0x80) { valid = 0; break; }
+            i += 2;
+        } else if (c >= 0xE0 && c <= 0xEF) {
+            if (i + 2 >= length || (p[i + 1] & 0xC0) != 0x80 || (p[i + 2] & 0xC0) != 0x80) { valid = 0; break; }
+            if ((c == 0xE0 && p[i + 1] < 0xA0) || (c == 0xED && p[i + 1] >= 0xA0)) { valid = 0; break; }
+            i += 3;
+        } else if (c >= 0xF0 && c <= 0xF4) {
+            if (i + 3 >= length || (p[i + 1] & 0xC0) != 0x80 || (p[i + 2] & 0xC0) != 0x80 || (p[i + 3] & 0xC0) != 0x80) { valid = 0; break; }
+            if ((c == 0xF0 && p[i + 1] < 0x90) || (c == 0xF4 && p[i + 1] >= 0x90)) { valid = 0; break; }
+            i += 4;
+        } else {
+            valid = 0;
+            break;
+        }
+    }
+    if (valid) {
+        result = JS_NewStringLen(ctx, (const char *)p, length);
+        goto done;
+    }
     UChar *units = js_malloc(ctx, length * sizeof(*units));
     if (!units) goto done;
-    u_strFromUTF8WithSub(units, (int32_t)length, &written, (const char *)data + offset,
+    u_strFromUTF8WithSub(units, (int32_t)length, &written, (const char *)p,
                          (int32_t)length, 0xfffd, &replaced, &err);
     if (U_FAILURE(err)) result = JS_ThrowRangeError(ctx, "UTF-8 conversion failed");
     else if (replaced) result = from_unicode(ctx, units, written);
-    else result = JS_NewStringLen(ctx, (const char *)data + offset, length);
+    else result = JS_NewStringLen(ctx, (const char *)p, length);
     js_free(ctx, units);
 done:
     JS_FreeValue(ctx, backing);
@@ -202,6 +280,7 @@ done:
 }
 
 static JSValue decoder_index(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 1) return JS_ThrowTypeError(ctx, "Expected an encoding name");
     const char *name = JS_ToCString(ctx, argv[0]);
     if (!name) return JS_EXCEPTION;
     UErrorCode err = U_ZERO_ERROR;
@@ -237,13 +316,19 @@ static void U_CALLCONV replace_invalid(const void *opaque, UConverterToUnicodeAr
 }
 
 static JSValue decoder_open(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 2) return JS_ThrowTypeError(ctx, "Expected an encoding name and fatal flag");
     const char *name = JS_ToCString(ctx, argv[0]);
     if (!name) return JS_EXCEPTION;
     UErrorCode err = U_ZERO_ERROR;
     UConverter *converter = ucnv_open(name, &err);
     JS_FreeCString(ctx, name);
     if (U_FAILURE(err)) return JS_NULL;
-    UConverterToUCallback callback = JS_ToBool(ctx, argv[1])
+    int fatal = JS_ToBool(ctx, argv[1]);
+    if (fatal < 0) {
+        ucnv_close(converter);
+        return JS_EXCEPTION;
+    }
+    UConverterToUCallback callback = fatal
         ? UCNV_TO_U_CALLBACK_STOP : replace_invalid;
     ucnv_setToUCallBack(converter, callback, NULL, NULL, NULL, &err);
     if (U_FAILURE(err)) {
@@ -257,6 +342,7 @@ static JSValue decoder_open(JSContext *ctx, JSValueConst self, int argc, JSValue
 }
 
 static JSValue decoder_read(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 3) return JS_ThrowTypeError(ctx, "Expected a decoder, typed array, and stream flag");
     UConverter *converter = JS_GetOpaque2(ctx, argv[0], decoder_class);
     if (!converter) return JS_EXCEPTION;
     size_t offset, length, size;
@@ -277,7 +363,12 @@ static JSValue decoder_read(JSContext *ctx, JSValueConst self, int argc, JSValue
     UChar *units = js_malloc(ctx, (size_t)capacity * sizeof(*units));
     if (!units) goto finish;
     UChar *out = units;
-    const int flush = !JS_ToBool(ctx, argv[2]);
+    int stream = JS_ToBool(ctx, argv[2]);
+    if (stream < 0) {
+        js_free(ctx, units);
+        goto finish;
+    }
+    const int flush = !stream;
     for (;;) {
         UErrorCode err = U_ZERO_ERROR;
         ucnv_toUnicode(converter, &out, units + capacity, &source, end, NULL, flush, &err);
@@ -324,7 +415,7 @@ int nm_install_buffer(JSContext *ctx, JSValueConst host) {
         nm_bind(ctx, host, "protectBuffer", protect_pool, 1) < 0 ||
         nm_bind(ctx, host, "bufferAlignedOffset", aligned_offset, 2) < 0 ||
         nm_bind(ctx, host, "encodeUtf8", encode_utf8, 2) < 0 ||
-        nm_bind(ctx, host, "utf8Chunk", utf8_chunk, 1) < 0 ||
+        nm_bind(ctx, host, "utf8Chunk", utf8_chunk, 2) < 0 ||
         nm_bind(ctx, host, "asciiOnly", ascii_only, 1) < 0 ||
         nm_bind(ctx, host, "decoderIndex", decoder_index, 1) < 0 ||
         nm_bind(ctx, host, "decoderOpen", decoder_open, 2) < 0 ||

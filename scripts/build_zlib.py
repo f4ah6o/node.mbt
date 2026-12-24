@@ -28,7 +28,8 @@ HEADERS = (
 )
 NOTICES = ('LICENSE', 'README.chromium')
 FLAGS = (
-    '-std=c11', '-O2', '-fPIC', '-fvisibility=hidden', '-fno-strict-aliasing',
+    '-std=c11', '-Os', '-ffunction-sections', '-fdata-sections',
+    '-fPIC', '-fvisibility=hidden', '-fno-strict-aliasing',
     '-D_GNU_SOURCE', '-DCPU_NO_SIMD', '-DHAVE_HIDDEN', '-DZ_PREFIX',
     # Chromium's three internal helpers are outside zconf.h's prefix list.
     '-Dcopy_with_crc=z_copy_with_crc', '-Dcrc_finalize=z_crc_finalize',
