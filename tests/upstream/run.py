@@ -88,7 +88,7 @@ def prepare(archive, destination, tests):
                 continue
             suffix = item.name[len(prefix):]
             support = suffix.startswith("common/") and suffix.endswith((".js", ".mjs", ".cjs", ".json"))
-            support |= suffix.startswith(("fixtures/module-mocking/", "fixtures/module-hooks/", "fixtures/es-modules/custom-condition/")) \
+            support |= suffix.startswith(("fixtures/module-mocking/", "fixtures/module-hooks/", "fixtures/es-modules/custom-condition/", "fixtures/GH-7131/")) \
                        and suffix.endswith((".js", ".mjs", ".cjs", ".json", ".ts", ".mts", ".cts"))
             support |= suffix.startswith(("fixtures/test-runner/global-setup-teardown/",
                                           "fixtures/test-runner/worker-id/", "fixtures/test-runner/shards/",
@@ -311,7 +311,7 @@ def exercise(source, spec, opts):
                      "--experimental-test-module-mocks", "--experimental-require-module", "--enable-source-maps",
                      "--network-family-autoselection-attempt-timeout=123", "--no-network-family-autoselection",
                      "--no-node-snapshot", "--pending-deprecation", "--experimental-stream-iter",
-                     "--no-experimental-strip-types", "--experimental-eventsource", "--no-experimental-websocket", "--test-only"}:
+                     "--no-experimental-strip-types", "--experimental-eventsource", "--no-experimental-websocket", "--test-only", "--no-deprecation"}:
         return dict(row, status="NOT_RUN", reason=f"Unreviewed upstream flags: {flags}")
     with tempfile.TemporaryDirectory(prefix="node-mbt-official-") as work:
         cwd = Path(work) / "cwd"

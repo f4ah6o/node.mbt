@@ -2420,6 +2420,10 @@
     "group": "utilities",
     "sha256": "ca3359d96928bac2283909dad5dbdebd3e30c9c35fa05eaef5a8f91d6a964f72"
   },
+  "test-module-children.js": {
+    "group": "module-hooks",
+    "sha256": "c9450a04c76ca16191d734d5e813053da356266f1fd8e8b9c5ac41bc4f8b143f"
+  },
   "test-module-hooks-create-require-with-url.mjs": {
     "group": "module-hooks",
     "directory": "module-hooks",
