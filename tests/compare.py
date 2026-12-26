@@ -330,7 +330,7 @@ const cases = [
   ['nan', NaN],
   ['float', 1.5],
   ['inf', Infinity],
-  ['u32_overflow', 2 ** 32],
+  ['unsafe_int', Number.MAX_SAFE_INTEGER + 1],
   ['str', '100'],
   ['bool', true],
   ['obj', {}],
@@ -350,6 +350,10 @@ for (const [label, value] of cases) {
     syncOut.push(`ss ${label} throw ${fmtErr(e)} spawned=${fs.existsSync(marker)}`)
   }
 }
+const u32SyncMarker = path.join(process.cwd(), 'sync-u32.marker')
+markers.push(u32SyncMarker)
+const u32Sync = spawnSync(process.execPath, ['-e', childCode(u32SyncMarker)], { timeout: 2 ** 32, stdio: 'ignore' })
+syncOut.push(`ss u32_gt32 ran status=${u32Sync.status} signal=${u32Sync.signal} err=${fmtErr(u32Sync.error)} spawned=${fs.existsSync(u32SyncMarker)}`)
 const missingSync = spawnSync('./definitely-missing-executable', [], { timeout: 0, stdio: 'ignore' })
 syncOut.push(`ss runtime_enoent status=${missingSync.status} signal=${missingSync.signal} err=${fmtErr(missingSync.error)}`)
 
