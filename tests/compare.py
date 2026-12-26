@@ -311,6 +311,112 @@ for(let i=0;i<16;++i)child.stdin.write(block)
 child.stdin.end()
 child.once('close',code=>console.log(code,count,mismatches))
 """},
+    "options-validation": {"run.cjs": """
+const {spawn, spawnSync, execFile, execFileSync} = require('node:child_process')
+const fs = require('node:fs')
+const path = require('node:path')
+const fmtErr = e => e ? `${e.name}:${e.code ?? ''}` : 'none'
+const childCode = marker => `require('node:fs').writeFileSync(${JSON.stringify(marker)},'1')`
+const markers = []
+const maxBufferCases = [
+  ['undefined', undefined],
+  ['zero', 0],
+  ['positive', 1024],
+  ['inf', Infinity],
+  ['null', null],
+  ['str', '1024'],
+  ['bool', true],
+  ['obj', {}],
+  ['neg', -1],
+  ['nan', NaN],
+]
+const signalCases = [
+  ['null', null],
+  ['num', 123],
+  ['str', 'abort'],
+  ['obj', {}],
+]
+const out = []
+
+for (const [label, value] of maxBufferCases) {
+  const marker = path.join(process.cwd(), `mb-ss-${label}.marker`)
+  markers.push(marker)
+  try {
+    const r = spawnSync(process.execPath, ['-e', childCode(marker)], { maxBuffer: value, stdio: 'ignore' })
+    out.push(`mb ss ${label} ran status=${r.status} err=${fmtErr(r.error)} spawned=${fs.existsSync(marker)}`)
+  } catch (e) {
+    out.push(`mb ss ${label} throw ${fmtErr(e)} spawned=${fs.existsSync(marker)}`)
+  }
+}
+
+for (const [label, value] of [['null', null], ['str', '1024'], ['neg', -1], ['inf', Infinity]]) {
+  const marker = path.join(process.cwd(), `mb-efs-${label}.marker`)
+  markers.push(marker)
+  try {
+    execFileSync(process.execPath, ['-e', childCode(marker)], { maxBuffer: value, stdio: 'ignore' })
+    out.push(`mb efs ${label} ran spawned=${fs.existsSync(marker)}`)
+  } catch (e) {
+    out.push(`mb efs ${label} throw ${fmtErr(e)} spawned=${fs.existsSync(marker)}`)
+  }
+}
+
+async function runExecFileMB(label, value) {
+  const marker = path.join(process.cwd(), `mb-ef-${label}.marker`)
+  markers.push(marker)
+  return await new Promise(resolve => {
+    try {
+      const child = execFile(process.execPath, ['-e', childCode(marker)], { maxBuffer: value }, err => {
+        resolve(`mb ef ${label} ran err=${fmtErr(err)} spawned=${fs.existsSync(marker)}`)
+      })
+      if (!child) resolve(`mb ef ${label} nochild`)
+    } catch (e) {
+      resolve(`mb ef ${label} throw ${fmtErr(e)} spawned=${fs.existsSync(marker)}`)
+    }
+  })
+}
+
+async function runSignalCheck(apiName, fn, label, value) {
+  const marker = path.join(process.cwd(), `sig-${apiName}-${label}.marker`)
+  markers.push(marker)
+  return await new Promise(resolve => {
+    try {
+      const child = fn(process.execPath, ['-e', childCode(marker)], { signal: value, stdio: 'ignore' })
+      child.once('close', (code, sig) => {
+        resolve(`sig ${apiName} ${label} ran code=${code} sig=${sig} spawned=${fs.existsSync(marker)}`)
+      })
+    } catch (e) {
+      resolve(`sig ${apiName} ${label} throw ${fmtErr(e)} spawned=${fs.existsSync(marker)}`)
+    }
+  })
+}
+
+async function main() {
+  try {
+    for (const [label, value] of maxBufferCases) {
+      out.push(await runExecFileMB(label, value))
+    }
+    for (const [label, value] of signalCases) {
+      out.push(await runSignalCheck('spawn', spawn, label, value))
+      out.push(await runSignalCheck('execFile', execFile, label, value))
+    }
+    // Post-error reuse: valid AbortSignal succeeds cleanly after invalid option errors.
+    const okController = new AbortController()
+    out.push(await runSignalCheck('spawn', spawn, 'valid_reuse', okController.signal))
+    // spawn ignores maxBuffer in Node.js (only sync/execFile APIs validate it).
+    const spawnMbMarker = path.join(process.cwd(), 'mb-spawn-ignore.marker')
+    markers.push(spawnMbMarker)
+    out.push(await new Promise(resolve => {
+      const child = spawn(process.execPath, ['-e', childCode(spawnMbMarker)], { maxBuffer: 'ignored', stdio: 'ignore' })
+      child.once('close', code => resolve(`mb spawn ignored code=${code} spawned=${fs.existsSync(spawnMbMarker)}`))
+    }))
+  } finally {
+    for (const m of markers) fs.rmSync(m, { force: true })
+  }
+  for (const line of out) console.log(line)
+}
+
+main().catch(err => { console.error(err); process.exit(1) })
+"""},
     "abort": {"run.cjs": """
 const {spawn}=require('node:child_process')
 const controller=new AbortController()
