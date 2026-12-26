@@ -12,7 +12,7 @@ import time
 
 UPSTREAM = {
     'targets/deepseek-harness/verify_nodecute_libnode.mjs':
-        '271f199921a14f4c722125d3a695f859862cb42458c3e86df93e5724db817f06',
+        '18aba7b8d6273c1c80d9da8d2c9438c4d23debbb68f1b7198c1b785b928cf1d0',
     'targets/deepseek-harness/gate2_host_ipc.mjs':
         'a539b5a8b46eccfa28bf442fb025442097ebc1ee068ba2eae9393e63ce8d863d',
     'targets/deepseek-harness/audit_api_coverage.mjs':
@@ -20,7 +20,7 @@ UPSTREAM = {
     'docs/dsh-desktop-baseline.json':
         '23a67166434b1ce5e8d37bf336aeb70cf855d2aa9194ee61105373f20bdef704',
     'electron_v2/electron_module_js.mbt':
-        'a8e71ca67bcfa66d9bb5c50ffc800bff0705dae4fb61c63e7228acb0b29ccde7',
+        '7d0edca0a5f7dbe05e4008a7d6a7f1705dfbaf731c2ff9ea4c76074bc6548803',
     'electron_v2/ws_wire.mbt':
         '925978b0f662bb51daabefd4582898b3d561b295e45a7c1fecfa6806363758bd',
     'tests/acceptance/ws_loopback.mjs':
