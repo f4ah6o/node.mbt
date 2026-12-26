@@ -565,4 +565,50 @@ console.log('worker', JSON.stringify(run(['-e', `
 `])));
 """,
     },
+    "circular-exports-prototype-restore": {
+        "__entry__": "main.cjs",
+        "a.cjs": "require('./b.cjs');\nexports.done = true;\n",
+        "b.cjs": "const a = require('./a.cjs');\nvoid a.early;\nvoid a[Symbol('s')];\nvoid a.__esModule;\nmodule.exports = a;\n",
+        "custom_a.cjs": "const proto = { tag: 'custom' };\nrequire('./custom_b.cjs');\nObject.setPrototypeOf(exports, proto);\nexports.ok = true;\n",
+        "custom_b.cjs": "const ca = require('./custom_a.cjs');\nvoid ca.earlyCustom;\nmodule.exports = ca;\n",
+        "replaced_a.cjs": "const rb = require('./replaced_b.cjs');\nmodule.exports = { b: rb };\n",
+        "replaced_b.cjs": "const ra = require('./replaced_a.cjs');\nmodule.exports = { a: ra };\n",
+        "frozen_a.cjs": "require('./frozen_b.cjs');\nObject.freeze(exports);\n",
+        "frozen_b.cjs": "const fa = require('./frozen_a.cjs');\nvoid fa.earlyFrozen;\nmodule.exports = fa;\n",
+        "null_a.cjs": "module.exports = Object.create(null);\nrequire('./null_b.cjs');\nmodule.exports.ok = 1;\n",
+        "null_b.cjs": "const na = require('./null_a.cjs');\nvoid na.earlyNull;\nmodule.exports = na;\n",
+        "child.cjs": r"""
+const warnings = [];
+process.on('warning', w => warnings.push([w.name, w.message]));
+
+// 1. Standard circular require: early warns, prototype restored, late does NOT warn
+const a = require('./a.cjs');
+console.log('std', a === require('./b.cjs'), Object.getPrototypeOf(a) === Object.prototype, a.done);
+void a.late;
+
+// 2. Custom prototype set during load is preserved (not clobbered by restore)
+const ca = require('./custom_a.cjs');
+console.log('custom', ca.tag, ca.ok);
+
+// 3. Replaced module.exports: old exports held by b still warns on non-existent prop
+const ra = require('./replaced_a.cjs');
+console.log('replaced', Object.getPrototypeOf(ra) === Object.prototype, !ra.b.a.missing);
+
+// 4. Frozen exports during load does not throw on restore
+const fa = require('./frozen_a.cjs');
+console.log('frozen', Object.isFrozen(fa));
+
+// 5. Object.create(null) exports does not warn or throw
+const na = require('./null_a.cjs');
+console.log('null', Object.getPrototypeOf(na) === null, na.ok);
+
+setImmediate(() => console.log('warnings', JSON.stringify(warnings)));
+""",
+        "main.cjs": r"""
+const { spawnSync } = require('node:child_process');
+const res = spawnSync(process.execPath, [require.resolve('./child.cjs')], { encoding: 'utf8' });
+const stderr = res.stderr.replace(/\(node:\d+\)/g, '(node:PID)').replace(/Use `[^`]+ --trace-warnings \.\.\.`/g, 'Use `EXE --trace-warnings ...`');
+console.log(JSON.stringify({ status: res.status, stdout: res.stdout.trim(), stderr: stderr.trim() }));
+""",
+    },
 })
