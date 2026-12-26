@@ -491,4 +491,78 @@ console.log('evaluations', globalThis.aliasLoads || 0, globalThis.localLoads || 
         "node_modules/patsuffix/package.json": json.dumps({"name": "patsuffix", "exports": {"./*": "./lib/*.js?fixed"}}),
         "node_modules/patsuffix/lib/sub": "module.exports='patsuffix-sub'",
     },
+    "sys-builtin-deprecation": {
+        "main.mjs": r"""
+import { spawnSync } from 'node:child_process';
+
+function run(args) {
+  const res = spawnSync(process.execPath, args, { encoding: 'utf8' });
+  const stderr = res.stderr.replace(/\(node:\d+\)/g, '(node:PID)').replace(/Use `[^`]+ --trace-deprecation \.\.\.`/g, 'Use `EXE --trace-deprecation ...`');
+  return { status: res.status, stdout: res.stdout.trim(), stderr: stderr.trim() };
+}
+
+// 1. Metadata & resolve without loading sys: zero warnings
+console.log('meta', JSON.stringify(run(['-e', `
+  const m = require('node:module');
+  const warnings = [];
+  process.on('warning', w => warnings.push({ name: w.name, code: w.code, message: w.message }));
+  console.log(JSON.stringify({
+    isBuiltinSys: m.isBuiltin('sys'),
+    isBuiltinNodeSys: m.isBuiltin('node:sys'),
+    inBuiltinModules: m.builtinModules.includes('sys'),
+    resolveSys: require.resolve('sys'),
+    resolveNodeSys: require.resolve('node:sys'),
+  }));
+  process.on('beforeExit', () => console.log('warnings', warnings.length));
+`])));
+
+// 2. CJS require('sys') & repeated require('node:sys'): identity + single DEP0025
+console.log('cjs', JSON.stringify(run(['-e', `
+  const warnings = [];
+  process.on('warning', w => warnings.push({ name: w.name, code: w.code, message: w.message }));
+  const util = require('node:util');
+  const s1 = require('sys');
+  const s2 = require('node:sys');
+  const s3 = require('sys');
+  process.on('beforeExit', () => {
+    console.log(JSON.stringify({ same1: s1 === util, same2: s2 === util, same3: s3 === util, warnings }));
+  });
+`])));
+
+// 3. ESM default import: identity + single DEP0025
+console.log('esm', JSON.stringify(run(['--input-type=module', '-e', `
+  import util from 'node:util';
+  const warnings = [];
+  process.on('warning', w => warnings.push({ name: w.name, code: w.code, message: w.message }));
+  const s1 = (await import('sys')).default;
+  const s2 = (await import('node:sys')).default;
+  process.on('beforeExit', () => {
+    console.log(JSON.stringify({ same1: s1 === util, same2: s2 === util, warnings }));
+  });
+`])));
+
+// 4. --no-deprecation suppresses DEP0025
+console.log('nodep', JSON.stringify(run(['--no-deprecation', '-e', `
+  const warnings = [];
+  process.on('warning', w => warnings.push({ name: w.name, code: w.code, message: w.message }));
+  const same = require('sys') === require('node:util');
+  process.on('beforeExit', () => {
+    console.log(JSON.stringify({ same, warnings }));
+  });
+`])));
+
+// 5. Worker thread: identity + single DEP0025
+console.log('worker', JSON.stringify(run(['-e', `
+  const { Worker } = require('node:worker_threads');
+  const w = new Worker(\`
+    const { parentPort } = require('node:worker_threads');
+    const warnings = [];
+    process.on('warning', w => warnings.push({ name: w.name, code: w.code, message: w.message }));
+    const same = require('sys') === require('node:util') && require('node:sys') === require('util');
+    setImmediate(() => parentPort.postMessage({ same, warnings }));
+  \`, { eval: true });
+  w.on('message', msg => console.log(JSON.stringify(msg)));
+`])));
+""",
+    },
 })
