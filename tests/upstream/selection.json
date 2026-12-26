@@ -2828,6 +2828,10 @@
     "group": "net",
     "sha256": "51ec3430f750f5f8b5fc69e5e9fa9867c130635ba6d169171380d0cb0b026dcc"
   },
+  "test-net-socket-timeout.js": {
+    "group": "net",
+    "sha256": "2f9bad496f75a0370c3807c63c28c7d29af8a52d814bc7ca57c5c60978b3e547"
+  },
   "test-net-socket-unref-timer-parent-chain.js": {
     "group": "net",
     "sha256": "66a6c8415adc4affc900efe4612511e4773d3ca1cfb052ffe405a8d6c531e54b"
