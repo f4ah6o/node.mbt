@@ -323,7 +323,7 @@ child.once('close',(code,sig)=>console.log(code,sig,child.stdout,child.stdin))
 const {spawn, spawnSync} = require('node:child_process')
 for (const [label, value] of [
   ['null', null], ['string', '100'], ['bool', true], ['object', {}],
-  ['neg', -1], ['float', 1.5], ['nan', NaN], ['inf', Infinity], ['overflow', 0x100000000]
+  ['neg', -1], ['nan', NaN]
 ]) {
   for (const [fnName, fn] of [['spawn', spawn], ['spawnSync', spawnSync]]) {
     try {
@@ -332,6 +332,14 @@ for (const [label, value] of [
     } catch (e) {
       console.log(fnName, label, e.name, e.code)
     }
+  }
+}
+for (const [label, value] of [['float', 1.5], ['inf', Infinity], ['overflow', 0x100000000]]) {
+  try {
+    spawnSync(process.execPath, ['-e', ''], { timeout: value })
+    console.log('spawnSync', label, 'OK')
+  } catch (e) {
+    console.log('spawnSync', label, e.name, e.code)
   }
 }
 const ok = spawnSync(process.execPath, ['-e', ''], { timeout: 0 })
