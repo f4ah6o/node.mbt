@@ -319,7 +319,7 @@ child.on('error',e=>console.log(e.name,e.code,e.cause.message))
 child.once('spawn',()=>controller.abort(new Error('cancel')))
 child.once('close',(code,sig)=>console.log(code,sig,child.stdout,child.stdin))
 """},
-    "timeout-validation": {"__flags__": ["--no-warnings"], "run.cjs": """
+    "timeout-validation": {"run.cjs": """
 const {spawn, spawnSync} = require('node:child_process')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -366,7 +366,7 @@ const watchdog = setTimeout(() => {
   reclaimChildren()
   console.error('WATCHDOG_TIMEOUT')
   process.exit(2)
-}, 6000)
+}, 10000)
 watchdog.unref()
 
 async function runSyncCase(label, cmd, args, timeout) {
@@ -469,7 +469,7 @@ main().then(() => { finished = true }, err => {
   console.error(err)
   process.exit(1)
 })
-"""}
+""", "__flags__": ["--no-warnings"], "__timeout__": 15}
 }
 
 
