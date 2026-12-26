@@ -318,7 +318,158 @@ const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{signal:con
 child.on('error',e=>console.log(e.name,e.code,e.cause.message))
 child.once('spawn',()=>controller.abort(new Error('cancel')))
 child.once('close',(code,sig)=>console.log(code,sig,child.stdout,child.stdin))
-"""}
+"""},
+    "timeout-validation": {"run.cjs": """
+const {spawn, spawnSync} = require('node:child_process')
+const fs = require('node:fs')
+const path = require('node:path')
+const cases = [
+  ['undefined', undefined],
+  ['null', null],
+  ['zero', 0],
+  ['nan', NaN],
+  ['float', 1.5],
+  ['inf', Infinity],
+  ['int32_max', 2 ** 31 - 1],
+  ['int32_overflow', 2 ** 31],
+  ['uint32_max', 2 ** 32 - 1],
+  ['uint32_overflow', 2 ** 32],
+  ['max_safe_int', Number.MAX_SAFE_INTEGER],
+  ['unsafe_int', Number.MAX_SAFE_INTEGER + 1],
+  ['str', '100'],
+  ['bool', true],
+  ['obj', {}],
+  ['neg', -1],
+]
+const clampedAsync = new Set(['int32_overflow', 'uint32_max', 'uint32_overflow', 'max_safe_int'])
+const fmtErr = e => e ? `${e.name}:${e.code ?? ''}` : 'none'
+const childCode = marker => `require('node:fs').writeFileSync(${JSON.stringify(marker)},'1')`
+const markers = []
+const liveChildren = new Set()
+let activeWarnings = []
+process.on('warning', w => { activeWarnings.push(w.name) })
+const flushWarnings = async () => {
+  await new Promise(resolve => setImmediate(resolve))
+  const counts = new Map()
+  for (const name of activeWarnings) counts.set(name, (counts.get(name) || 0) + 1)
+  activeWarnings = []
+  if (!counts.size) return 'none'
+  return [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([k, v]) => `${k}:${v}`).join(',')
+}
+const reclaimChildren = () => {
+  for (const child of liveChildren) {
+    try { child.kill('SIGKILL') } catch {}
+  }
+  liveChildren.clear()
+}
+const watchdog = setTimeout(() => {
+  reclaimChildren()
+  console.error('WATCHDOG_TIMEOUT')
+  process.exit(2)
+}, 10000)
+watchdog.unref()
+
+async function runSyncCase(label, cmd, args, timeout) {
+  const marker = path.join(process.cwd(), `sync-${label}.marker`)
+  markers.push(marker)
+  const actualArgs = args ?? ['-e', childCode(marker)]
+  let line
+  try {
+    const r = spawnSync(cmd ?? process.execPath, actualArgs, { timeout, stdio: 'ignore' })
+    const warn = await flushWarnings()
+    line = `ss ${label} ran status=${r.status} signal=${r.signal} err=${fmtErr(r.error)} spawned=${fs.existsSync(marker)} warn=${warn}`
+  } catch (e) {
+    const warn = await flushWarnings()
+    line = `ss ${label} throw ${fmtErr(e)} spawned=${fs.existsSync(marker)} warn=${warn}`
+  }
+  return line
+}
+
+async function runAsyncCase(label, cmd, args, timeout) {
+  const marker = path.join(process.cwd(), `async-${label}.marker`)
+  markers.push(marker)
+  const actualArgs = args ?? ['-e', childCode(marker)]
+  return await new Promise(resolve => {
+    let child
+    try {
+      child = spawn(cmd ?? process.execPath, actualArgs, { timeout, stdio: 'ignore' })
+    } catch (e) {
+      flushWarnings().then(warn => {
+        resolve(`s ${label} throw ${fmtErr(e)} spawned=${fs.existsSync(marker)} warn=${warn}`)
+      })
+      return
+    }
+    liveChildren.add(child)
+    let errInfo = 'none'
+    child.on('error', e => { errInfo = fmtErr(e) })
+    child.once('close', (code, signal) => {
+      liveChildren.delete(child)
+      flushWarnings().then(warn => {
+        if (clampedAsync.has(label)) {
+          // Values > INT32_MAX clamp async timer to 1ms, so child natural exit and
+          // SIGTERM race; validate warning, no-error, and close outcome independently.
+          const validClose = (code === 0 && signal === null) || (code === null && signal === 'SIGTERM')
+          const outcome = validClose ? 'ok' : `unexpected(code=${code},signal=${signal})`
+          resolve(`s ${label} ran close=${outcome} err=${errInfo} warn=${warn}`)
+        } else {
+          resolve(`s ${label} ran code=${code} signal=${signal} err=${errInfo} spawned=${fs.existsSync(marker)} warn=${warn}`)
+        }
+      })
+    })
+  })
+}
+
+const expectedLabels = [
+  ...cases.map(([label]) => `ss:${label}`),
+  'ss:runtime_enoent',
+  ...cases.map(([label]) => `s:${label}`),
+  's:runtime_enoent',
+]
+const completedLabels = []
+
+async function main() {
+  const out = []
+  try {
+    for (const [label, value] of cases) {
+      out.push(await runSyncCase(label, null, null, value))
+      completedLabels.push(`ss:${label}`)
+    }
+    out.push(await runSyncCase('runtime_enoent', './definitely-missing-executable', [], 0))
+    completedLabels.push('ss:runtime_enoent')
+    for (const [label, value] of cases) {
+      out.push(await runAsyncCase(label, null, null, value))
+      completedLabels.push(`s:${label}`)
+    }
+    out.push(await runAsyncCase('runtime_enoent', './definitely-missing-executable', [], 0))
+    completedLabels.push('s:runtime_enoent')
+  } finally {
+    clearTimeout(watchdog)
+    reclaimChildren()
+    for (const m of markers) fs.rmSync(m, { force: true })
+  }
+  const missing = expectedLabels.filter(l => !completedLabels.includes(l))
+  if (missing.length || completedLabels.length !== expectedLabels.length) {
+    console.error('INCOMPLETE_LABELS', missing.join(','))
+    process.exit(1)
+  }
+  for (const line of out) console.log(line)
+  console.log('completed', completedLabels.length)
+}
+
+let finished = false
+process.on('beforeExit', () => {
+  if (!finished) {
+    reclaimChildren()
+    console.error('UNRESOLVED_PROMISE')
+    process.exit(1)
+  }
+})
+main().then(() => { finished = true }, err => {
+  reclaimChildren()
+  console.error(err)
+  process.exit(1)
+})
+""", "__flags__": ["--no-warnings"], "__timeout__": 15}
 }
 
 
