@@ -4,6 +4,7 @@
 import copy
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -337,6 +338,152 @@ class TestNpmOfflineVerification(unittest.TestCase):
         status, reason = npm_offline.compare("reinstall", ref, cand)
         self.assertEqual(status, "DIFF")
         self.assertIn("clean_ci", reason)
+
+    def test_multi_install_nested_type_mismatches_ref_and_cand(self):
+        bad_values = (None, [], "not-an-object")
+
+        def assert_both_sides(mutator, expected_field):
+            for bad in bad_values:
+                ref_ok = make_multi_install_result(cwd="/tmp/ref")
+                cand_bad = make_multi_install_result(cwd="/tmp/cand")
+                mutator(cand_bad, bad)
+                status_c, reason_c = npm_offline.compare("multi-install", ref_ok, cand_bad)
+                self.assertEqual(status_c, "FAIL", (expected_field, bad, reason_c))
+                self.assertIn(expected_field, reason_c)
+
+                ref_bad = make_multi_install_result(cwd="/tmp/ref")
+                cand_ok = make_multi_install_result(cwd="/tmp/cand")
+                mutator(ref_bad, bad)
+                status_r, reason_r = npm_offline.compare("multi-install", ref_bad, cand_ok)
+                self.assertEqual(status_r, "NOT_RUN", (expected_field, bad, reason_r))
+                self.assertIn(expected_field, reason_r)
+
+        def mutate_listing_deps(res, bad):
+            doc = json.loads(res["listing"]["stdout"])
+            doc["dependencies"] = bad
+            res["listing"]["stdout"] = json.dumps(doc)
+
+        def mutate_parent_entry(res, bad):
+            doc = json.loads(res["listing"]["stdout"])
+            doc["dependencies"]["pkg-a"] = bad
+            res["listing"]["stdout"] = json.dumps(doc)
+
+        def mutate_child_deps(res, bad):
+            doc = json.loads(res["listing"]["stdout"])
+            doc["dependencies"]["pkg-a"]["dependencies"] = bad
+            res["listing"]["stdout"] = json.dumps(doc)
+
+        def mutate_lock_packages(res, bad):
+            lock = json.loads(res["emit"]["package-lock.json"])
+            lock["packages"] = bad
+            res["emit"]["package-lock.json"] = json.dumps(lock)
+
+        def mutate_phase_result(res, bad):
+            res["listing"] = bad
+
+        assert_both_sides(mutate_listing_deps, "multi-install listing.dependencies")
+        assert_both_sides(mutate_parent_entry, "multi-install listing.dependencies.pkg-a")
+        assert_both_sides(mutate_child_deps, "multi-install listing.dependencies.pkg-a.dependencies")
+        assert_both_sides(mutate_lock_packages, "multi-install package-lock.json.packages")
+        assert_both_sides(mutate_phase_result, "listing")
+
+    def test_reinstall_and_uninstall_nested_type_mismatches(self):
+        # reinstall: clean_ci package-lock.json.packages as non-object
+        for bad in (None, [], "broken"):
+            ref = make_reinstall_result(cwd="/tmp/ref")
+            cand = make_reinstall_result(cwd="/tmp/cand")
+            lock = json.loads(cand["clean_ci_state"]["package_lock_json"])
+            lock["packages"] = bad
+            cand["clean_ci_state"]["package_lock_json"] = json.dumps(lock)
+            status, reason = npm_offline.compare("reinstall", ref, cand)
+            self.assertEqual(status, "FAIL")
+            self.assertIn("clean_ci package-lock.json.packages", reason)
+            status_r, reason_r = npm_offline.compare("reinstall", copy.deepcopy(cand), make_reinstall_result(cwd="/tmp/cand"))
+            self.assertEqual(status_r, "NOT_RUN")
+            self.assertIn("clean_ci package-lock.json.packages", reason_r)
+
+        # uninstall: lock.packages and lock.packages[""] and phase result as non-object
+        for field_path, mutator in (
+            (
+                "uninstall package-lock.json.packages",
+                lambda res, bad: res["emit"].__setitem__(
+                    "package-lock.json",
+                    json.dumps({**json.loads(res["emit"]["package-lock.json"]), "packages": bad}),
+                ),
+            ),
+            (
+                "uninstall package-lock.json.packages['']",
+                lambda res, bad: res["emit"].__setitem__(
+                    "package-lock.json",
+                    json.dumps({
+                        **json.loads(res["emit"]["package-lock.json"]),
+                        "packages": {**json.loads(res["emit"]["package-lock.json"])["packages"], "": bad},
+                    }),
+                ),
+            ),
+            (
+                "removed_check",
+                lambda res, bad: res.__setitem__("removed_check", bad),
+            ),
+        ):
+            for bad in (None, [], "bad"):
+                ref = make_uninstall_result(cwd="/tmp/ref")
+                cand = make_uninstall_result(cwd="/tmp/cand")
+                mutator(cand, bad)
+                status, reason = npm_offline.compare("uninstall", ref, cand)
+                self.assertEqual(status, "FAIL", (field_path, bad, reason))
+                self.assertIn(field_path, reason)
+                status_r, reason_r = npm_offline.compare("uninstall", copy.deepcopy(cand), make_uninstall_result(cwd="/tmp/cand"))
+                self.assertEqual(status_r, "NOT_RUN", (field_path, bad, reason_r))
+                self.assertIn(field_path, reason_r)
+
+    def test_report_loop_preserves_broken_fields_and_continues_subsequent_cases(self):
+        # Case 1: candidate-only broken nested dependencies -> FAIL
+        cand_bad = make_multi_install_result(cwd="/tmp/cand-1")
+        doc1 = json.loads(cand_bad["listing"]["stdout"])
+        doc1["dependencies"] = None
+        cand_bad["listing"]["stdout"] = json.dumps(doc1)
+
+        # Case 2: normal uninstall -> PASS (must still run after Case 1)
+        ref_un = make_uninstall_result(cwd="/tmp/ref-2")
+        cand_un = make_uninstall_result(cwd="/tmp/cand-2")
+
+        # Case 3: reference-only broken nested child dependencies -> NOT_RUN
+        ref_bad = make_multi_install_result(cwd="/tmp/ref-3")
+        doc3 = json.loads(ref_bad["listing"]["stdout"])
+        doc3["dependencies"]["pkg-b"]["dependencies"] = ["pkg-shared"]
+        ref_bad["listing"]["stdout"] = json.dumps(doc3)
+
+        # Case 4: normal reinstall -> PASS (must still run after Case 3)
+        ref_re = make_reinstall_result(cwd="/tmp/ref-4")
+        cand_re = make_reinstall_result(cwd="/tmp/cand-4")
+
+        report = {"mode": "synthetic-unit-test", "tests": []}
+        cases = [
+            ("multi-install", make_multi_install_result(cwd="/tmp/ref-1"), cand_bad),
+            ("uninstall", ref_un, cand_un),
+            ("multi-install", ref_bad, make_multi_install_result(cwd="/tmp/cand-3")),
+            ("reinstall", ref_re, cand_re),
+        ]
+        for name, ref, cand in cases:
+            report["tests"].append(npm_offline.evaluate_case(name, {}, ref, cand, guard_ok=True))
+
+        with tempfile.TemporaryDirectory(prefix="test-npm-offline-report-") as tmp:
+            out_path = Path(tmp) / "report.json"
+            exit_code = npm_offline.write_report(report, out_path)
+            self.assertEqual(exit_code, 1)
+            written = json.loads(out_path.read_text())
+
+        self.assertEqual(written["summary"], {"FAIL": 1, "PASS": 2, "NOT_RUN": 1})
+        rows = written["tests"]
+        self.assertEqual(len(rows), 4)
+        self.assertEqual((rows[0]["name"], rows[0]["status"], rows[0]["reference_status"]), ("npm/multi-install", "FAIL", "PASS"))
+        self.assertIn("multi-install listing.dependencies", rows[0]["reason"])
+        self.assertEqual((rows[1]["name"], rows[1]["status"]), ("npm/uninstall", "PASS"))
+        self.assertEqual((rows[2]["name"], rows[2]["status"], rows[2]["reference_status"]), ("npm/multi-install", "NOT_RUN", "FAIL"))
+        self.assertIn("multi-install listing.dependencies.pkg-b.dependencies", rows[2]["reason"])
+        self.assertIn("multi-install listing.dependencies.pkg-b.dependencies", rows[2]["reference_reason"])
+        self.assertEqual((rows[3]["name"], rows[3]["status"]), ("npm/reinstall", "PASS"))
 
 
 if __name__ == "__main__":

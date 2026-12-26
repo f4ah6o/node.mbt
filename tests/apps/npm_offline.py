@@ -370,6 +370,40 @@ def parse_json_object(text, label):
     return data
 
 
+def require_mapping(parent, key, field_path, *, required=True):
+    """Validate a nested JSON/dict field locally instead of coercing wrong types to {}."""
+    if key not in parent:
+        if required:
+            raise ValueError(f"{field_path} is missing")
+        return None
+    value = parent[key]
+    if not isinstance(value, dict):
+        raise ValueError(f"{field_path} must be a JSON object, got {type(value).__name__}")
+    return value
+
+
+def require_list(parent, key, field_path, *, required=False):
+    if key not in parent:
+        if required:
+            raise ValueError(f"{field_path} is missing")
+        return []
+    value = parent[key]
+    if not isinstance(value, list):
+        raise ValueError(f"{field_path} must be a list, got {type(value).__name__}")
+    return value
+
+
+def require_str(parent, key, field_path, *, required=True):
+    if key not in parent:
+        if required:
+            raise ValueError(f"{field_path} is missing")
+        return ""
+    value = parent[key]
+    if not isinstance(value, str):
+        raise ValueError(f"{field_path} must be a string, got {type(value).__name__}")
+    return value
+
+
 def phase_problem(name, result):
     if not isinstance(result, dict):
         return "FAIL", "missing execution result"
@@ -387,17 +421,21 @@ def phase_problem(name, result):
     if result.get("exit") != expected_code:
         return "FAIL", "npm CLI did not reach its expected exit"
     for phase in REQUIRED_PHASES.get(name, ()):
-        step = result.get(phase)
-        if not isinstance(step, dict):
+        if phase not in result:
             return "FAIL", f"missing {phase}"
+        step = result[phase]
+        if not isinstance(step, dict):
+            return "FAIL", f"{phase} must be a dict, got {type(step).__name__}"
         step_status = step.get("status")
         if step_status != "EXIT":
             return step_status or "FAIL", f"{phase} did not exit normally"
         if step.get("exit") != expected_phase_exit(phase):
             return "FAIL", f"{phase} exited with an error"
     for state_key in REQUIRED_STATES.get(name, ()):
-        if not isinstance(result.get(state_key), dict):
+        if state_key not in result:
             return "FAIL", f"missing {state_key}"
+        if not isinstance(result[state_key], dict):
+            return "FAIL", f"{state_key} must be a dict, got {type(result[state_key]).__name__}"
     if "archive_error" in result:
         return "FAIL", "invalid package archive"
     return None
@@ -407,7 +445,8 @@ def validate_case_invariants(name, result):
     outputs = result.get("emit")
     if not isinstance(outputs, dict) or "package.json" not in outputs:
         return "missing emitted package.json"
-    out = result.get("stdout", "")
+    out = require_str(result, "stdout", "stdout", required=False)
+    stderr = require_str(result, "stderr", "stderr", required=False)
     metadata = parse_json_object(outputs["package.json"], "package.json")
     if name == "version" and out.strip() != NPM:
         return "unexpected npm version"
@@ -417,11 +456,11 @@ def validate_case_invariants(name, result):
         return "package field was not set"
     if name == "delete" and "keywords" in metadata:
         return "package field was not deleted"
-    if name == "bad-field" and "EUSAGE" not in result.get("stderr", ""):
+    if name == "bad-field" and "EUSAGE" not in stderr:
         return "invalid field did not produce a usage error"
     if name == "inventory" and parse_json_object(out, "inventory stdout").get("name") != "sample":
         return "project not found"
-    if name == "missing" and "ELSPROBLEMS" not in result.get("stderr", ""):
+    if name == "missing" and "ELSPROBLEMS" not in stderr:
         return "missing dependency not detected"
     if name == "pack":
         records = json.loads(out)
@@ -430,44 +469,59 @@ def validate_case_invariants(name, result):
         record = records[0]
         if record.get("id") != "sample@1.0.0" or record.get("entryCount") != 2 or not record.get("integrity"):
             return "unexpected dry-run package contents"
-        if (not result.get("tar_sha256")
-                or set(result.get("members", {})) != {"package/index.cjs", "package/package.json"}):
+        members = require_mapping(result, "members", "members")
+        if not result.get("tar_sha256") or set(members) != {"package/index.cjs", "package/package.json"}:
             return "archive contents missing"
     if name in ("install", "ci", "tarball"):
         child = result["generated"]
         if child.get("stdout") != "42\n" or "package-lock.json" not in outputs:
             return "local dependency not installed and run"
     if name == "tarball":
-        archive = outputs.get("sample-lib-1.2.3.tgz", {})
+        archive = require_mapping(outputs, "sample-lib-1.2.3.tgz", "emit.sample-lib-1.2.3.tgz")
         installed = outputs.get("node_modules/sample-lib/index.cjs")
         lock_doc = parse_json_object(outputs.get("package-lock.json"), "package-lock.json")
-        lock = lock_doc.get("packages", {}).get("node_modules/sample-lib", {})
+        lock_pkgs = require_mapping(lock_doc, "packages", "package-lock.json.packages")
+        lock = require_mapping(lock_pkgs, "node_modules/sample-lib", "package-lock.json.packages.node_modules/sample-lib")
         listing_doc = parse_json_object(result["listing"].get("stdout"), "tarball listing")
-        if not isinstance(archive, dict) or not archive.get("integrity") or lock.get("integrity") != archive["integrity"]:
+        listing_deps = require_mapping(listing_doc, "dependencies", "tarball listing.dependencies")
+        listing_pkg = require_mapping(listing_deps, "sample-lib", "tarball listing.dependencies.sample-lib")
+        if not archive.get("integrity") or lock.get("integrity") != archive["integrity"]:
             return "local tarball integrity does not match the lockfile"
         if installed != outputs.get("vendor/index.cjs"):
             return "local package was not extracted and listed"
-        if listing_doc.get("dependencies", {}).get("sample-lib", {}).get("version") != "1.2.3":
+        if listing_pkg.get("version") != "1.2.3":
             return "installed package version mismatch"
     if name == "multi-install":
         child = result["generated"]
         if child.get("stdout") != '{"a":30,"b":"ok:v2"}\n' or "package-lock.json" not in outputs:
             return "multi-package local dependencies not installed and run"
+        lock_doc = parse_json_object(outputs.get("package-lock.json"), "multi-install package-lock.json")
+        require_mapping(lock_doc, "packages", "multi-install package-lock.json.packages")
         listing_doc = parse_json_object(result["listing"].get("stdout"), "multi-install listing")
         if listing_doc.get("problems"):
             return "multi-package dependency listing reported problems"
-        deps = listing_doc.get("dependencies", {})
-        pkg_a = deps.get("pkg-a")
-        pkg_b = deps.get("pkg-b")
-        if not isinstance(pkg_a, dict) or pkg_a.get("version") != "1.0.0":
+        deps = require_mapping(listing_doc, "dependencies", "multi-install listing.dependencies")
+        pkg_a = require_mapping(deps, "pkg-a", "multi-install listing.dependencies.pkg-a")
+        pkg_b = require_mapping(deps, "pkg-b", "multi-install listing.dependencies.pkg-b")
+        if pkg_a.get("version") != "1.0.0":
             return "multi-package dependency tree missing pkg-a@1.0.0"
-        if not isinstance(pkg_b, dict) or pkg_b.get("version") != "1.0.0":
+        if pkg_b.get("version") != "1.0.0":
             return "multi-package dependency tree missing pkg-b@1.0.0"
-        edge_a = pkg_a.get("dependencies", {}).get("pkg-shared")
-        edge_b = pkg_b.get("dependencies", {}).get("pkg-shared")
-        if not isinstance(edge_a, dict) or edge_a.get("version") != "2.1.0":
+        pkg_a_deps = require_mapping(pkg_a, "dependencies", "multi-install listing.dependencies.pkg-a.dependencies")
+        pkg_b_deps = require_mapping(pkg_b, "dependencies", "multi-install listing.dependencies.pkg-b.dependencies")
+        if "pkg-shared" not in pkg_a_deps:
             return "multi-package dependency tree missing pkg-a -> pkg-shared@2.1.0 edge"
-        if not isinstance(edge_b, dict) or edge_b.get("version") != "2.1.0":
+        edge_a = require_mapping(
+            pkg_a_deps, "pkg-shared", "multi-install listing.dependencies.pkg-a.dependencies.pkg-shared"
+        )
+        if edge_a.get("version") != "2.1.0":
+            return "multi-package dependency tree missing pkg-a -> pkg-shared@2.1.0 edge"
+        if "pkg-shared" not in pkg_b_deps:
+            return "multi-package dependency tree missing pkg-b -> pkg-shared@2.1.0 edge"
+        edge_b = require_mapping(
+            pkg_b_deps, "pkg-shared", "multi-install listing.dependencies.pkg-b.dependencies.pkg-shared"
+        )
+        if edge_b.get("version") != "2.1.0":
             return "multi-package dependency tree missing pkg-b -> pkg-shared@2.1.0 edge"
     if name == "reinstall":
         if result["initial"].get("stdout") != "v1\n":
@@ -477,7 +531,7 @@ def validate_case_invariants(name, result):
         if result["generated"].get("stdout") != "v2\n":
             return "upgraded local tarball did not output v2 after reinstall"
         ci_state = result["clean_ci_state"]
-        if ci_state.get("broken_symlinks"):
+        if require_list(ci_state, "broken_symlinks", "clean_ci_state.broken_symlinks"):
             return "clean_ci left broken symlinks"
         ci_installed_pkg = parse_json_object(
             ci_state.get("installed_package_json"), "clean_ci installed package.json"
@@ -485,16 +539,21 @@ def validate_case_invariants(name, result):
         if ci_installed_pkg.get("version") != "1.0.0" or ci_state.get("installed_index_cjs") != "module.exports = 'v1';\n":
             return "clean_ci installed sample-lib does not match 1.0.0"
         ci_lock = parse_json_object(ci_state.get("package_lock_json"), "clean_ci package-lock.json")
-        ci_lock_pkg = ci_lock.get("packages", {}).get("node_modules/sample-lib", {})
-        ci_archive = ci_state.get("archive_v1")
-        if (not isinstance(ci_archive, dict) or not ci_archive.get("integrity")
+        ci_lock_pkgs = require_mapping(ci_lock, "packages", "clean_ci package-lock.json.packages")
+        ci_lock_pkg = require_mapping(
+            ci_lock_pkgs, "node_modules/sample-lib", "clean_ci package-lock.json.packages.node_modules/sample-lib"
+        )
+        ci_archive = require_mapping(ci_state, "archive_v1", "clean_ci_state.archive_v1")
+        if (not ci_archive.get("integrity")
                 or ci_lock_pkg.get("version") != "1.0.0"
                 or ci_lock_pkg.get("integrity") != ci_archive["integrity"]):
             return "clean_ci lockfile version or integrity does not match sample-lib-1.0.0.tgz"
         ci_listing = parse_json_object(result["clean_ci_listing"].get("stdout"), "clean_ci listing")
-        if ci_listing.get("dependencies", {}).get("sample-lib", {}).get("version") != "1.0.0":
+        ci_listing_deps = require_mapping(ci_listing, "dependencies", "clean_ci listing.dependencies")
+        ci_listing_pkg = require_mapping(ci_listing_deps, "sample-lib", "clean_ci listing.dependencies.sample-lib")
+        if ci_listing_pkg.get("version") != "1.0.0":
             return "clean_ci listing version mismatch"
-        if result.get("broken_symlinks"):
+        if require_list(result, "broken_symlinks", "broken_symlinks"):
             return "reinstall left broken symlinks"
         final_installed_pkg = parse_json_object(
             outputs.get("node_modules/sample-lib/package.json"), "reinstalled package.json"
@@ -502,43 +561,55 @@ def validate_case_invariants(name, result):
         if (final_installed_pkg.get("version") != "1.1.0"
                 or outputs.get("node_modules/sample-lib/index.cjs") != "module.exports = 'v2';\n"):
             return "reinstalled sample-lib does not match 1.1.0"
-        archive_v2 = outputs.get("sample-lib-1.1.0.tgz", {})
+        archive_v2 = require_mapping(outputs, "sample-lib-1.1.0.tgz", "emit.sample-lib-1.1.0.tgz")
         final_lock = parse_json_object(outputs.get("package-lock.json"), "reinstall package-lock.json")
-        final_lock_pkg = final_lock.get("packages", {}).get("node_modules/sample-lib", {})
-        if (not isinstance(archive_v2, dict) or not archive_v2.get("integrity")
+        final_lock_pkgs = require_mapping(final_lock, "packages", "reinstall package-lock.json.packages")
+        final_lock_pkg = require_mapping(
+            final_lock_pkgs, "node_modules/sample-lib", "reinstall package-lock.json.packages.node_modules/sample-lib"
+        )
+        if (not archive_v2.get("integrity")
                 or final_lock_pkg.get("version") != "1.1.0"
                 or final_lock_pkg.get("integrity") != archive_v2["integrity"]):
             return "reinstalled tarball version or integrity does not match sample-lib-1.1.0.tgz"
         final_listing = parse_json_object(result["listing"].get("stdout"), "reinstall listing")
-        if final_listing.get("dependencies", {}).get("sample-lib", {}).get("version") != "1.1.0":
+        final_listing_deps = require_mapping(final_listing, "dependencies", "reinstall listing.dependencies")
+        final_listing_pkg = require_mapping(final_listing_deps, "sample-lib", "reinstall listing.dependencies.sample-lib")
+        if final_listing_pkg.get("version") != "1.1.0":
             return "reinstalled package version mismatch"
     if name == "uninstall":
         prep_state = result["prepare_state"]
-        if prep_state.get("broken_symlinks"):
+        if require_list(prep_state, "broken_symlinks", "prepare_state.broken_symlinks"):
             return "prepare left broken symlinks"
         prep_pkg = parse_json_object(prep_state.get("package_json"), "prepare package.json")
-        if set(prep_pkg.get("dependencies", {}).keys()) != {"pkg-a", "pkg-b"}:
+        prep_pkg_deps = require_mapping(prep_pkg, "dependencies", "prepare package.json.dependencies")
+        if set(prep_pkg_deps.keys()) != {"pkg-a", "pkg-b"}:
             return "prepare package.json missing pkg-a or pkg-b"
         prep_lock = parse_json_object(prep_state.get("package_lock_json"), "prepare package-lock.json")
-        prep_lock_pkgs = prep_lock.get("packages", {})
-        prep_root_deps = prep_lock_pkgs.get("", {}).get("dependencies", {})
+        prep_lock_pkgs = require_mapping(prep_lock, "packages", "prepare package-lock.json.packages")
+        prep_root = require_mapping(prep_lock_pkgs, "", "prepare package-lock.json.packages['']")
+        prep_root_deps = require_mapping(prep_root, "dependencies", "prepare package-lock.json.packages[''].dependencies")
         if (set(prep_root_deps.keys()) != {"pkg-a", "pkg-b"}
                 or "node_modules/pkg-a" not in prep_lock_pkgs
                 or "node_modules/pkg-b" not in prep_lock_pkgs):
             return "prepare package-lock.json missing pkg-a or pkg-b"
-        if not {"pkg-a", "pkg-b"} <= set(prep_state.get("installed_packages", [])):
+        prep_installed = require_list(prep_state, "installed_packages", "prepare_state.installed_packages", required=True)
+        if not {"pkg-a", "pkg-b"} <= set(prep_installed):
             return "prepare did not install both pkg-a and pkg-b"
         prep_listing = parse_json_object(result["prepare_listing"].get("stdout"), "prepare listing")
-        prep_ls_deps = prep_listing.get("dependencies", {})
-        if (set(prep_ls_deps.keys()) != {"pkg-a", "pkg-b"}
-                or prep_ls_deps.get("pkg-a", {}).get("version") != "1.0.0"
-                or prep_ls_deps.get("pkg-b", {}).get("version") != "1.0.0"):
+        prep_ls_deps = require_mapping(prep_listing, "dependencies", "prepare listing.dependencies")
+        if set(prep_ls_deps.keys()) != {"pkg-a", "pkg-b"}:
             return "prepare listing did not report both pkg-a and pkg-b"
-        if set(metadata.get("dependencies", {}).keys()) != {"pkg-a"}:
+        prep_ls_a = require_mapping(prep_ls_deps, "pkg-a", "prepare listing.dependencies.pkg-a")
+        prep_ls_b = require_mapping(prep_ls_deps, "pkg-b", "prepare listing.dependencies.pkg-b")
+        if prep_ls_a.get("version") != "1.0.0" or prep_ls_b.get("version") != "1.0.0":
+            return "prepare listing did not report both pkg-a and pkg-b"
+        meta_deps = require_mapping(metadata, "dependencies", "package.json.dependencies")
+        if set(meta_deps.keys()) != {"pkg-a"}:
             return "uninstalled dependency still present in package.json"
         lock_doc = parse_json_object(outputs.get("package-lock.json"), "uninstall package-lock.json")
-        lock_pkgs = lock_doc.get("packages", {})
-        root_deps = lock_pkgs.get("", {}).get("dependencies", {})
+        lock_pkgs = require_mapping(lock_doc, "packages", "uninstall package-lock.json.packages")
+        lock_root = require_mapping(lock_pkgs, "", "uninstall package-lock.json.packages['']")
+        root_deps = require_mapping(lock_root, "dependencies", "uninstall package-lock.json.packages[''].dependencies")
         if set(root_deps.keys()) != {"pkg-a"}:
             return "uninstalled dependency still present in package-lock.json root dependencies"
         if ("node_modules/pkg-a" not in lock_pkgs
@@ -546,17 +617,21 @@ def validate_case_invariants(name, result):
                 or "packages/pkg-b" in lock_pkgs):
             return "uninstalled dependency still present in package-lock.json packages"
         listing_doc = parse_json_object(result["listing"].get("stdout"), "uninstall listing")
-        ls_deps = listing_doc.get("dependencies", {})
-        if set(ls_deps.keys()) != {"pkg-a"} or ls_deps.get("pkg-a", {}).get("version") != "1.0.0":
+        ls_deps = require_mapping(listing_doc, "dependencies", "uninstall listing.dependencies")
+        if set(ls_deps.keys()) != {"pkg-a"}:
+            return "uninstalled dependency still present in ls output"
+        ls_a = require_mapping(ls_deps, "pkg-a", "uninstall listing.dependencies.pkg-a")
+        if ls_a.get("version") != "1.0.0":
             return "uninstalled dependency still present in ls output"
         if ("node_modules/pkg-a" not in outputs
                 or any(k == "node_modules/pkg-b" or k.startswith("node_modules/pkg-b/") for k in outputs)):
             return "uninstalled dependency files still present under node_modules"
-        if result.get("broken_symlinks"):
+        if require_list(result, "broken_symlinks", "broken_symlinks"):
             return "uninstall left broken symlinks"
         if result["generated"].get("stdout") != "kept\n":
             return "remaining dependency pkg-a failed after uninstall"
-        if result["removed_check"].get("stdout", "").strip() != "MODULE_NOT_FOUND":
+        removed_stdout = require_str(result["removed_check"], "stdout", "removed_check.stdout")
+        if removed_stdout.strip() != "MODULE_NOT_FOUND":
             return "uninstalled dependency pkg-b did not fail with MODULE_NOT_FOUND"
     return None
 
@@ -619,6 +694,32 @@ def compare(name, reference, candidate):
     return ("FAIL" if "exit" in changed else "DIFF"), ", ".join(changed)
 
 
+def evaluate_case(name, files, reference, candidate, *, guard_ok=True):
+    ref_problem = None
+    if guard_ok:
+        ref_problem = reference_failure(name, reference)
+        status, reason = compare(name, reference, candidate)
+    else:
+        status, reason = "NOT_RUN", "guard unavailable"
+    return {
+        "name": "npm/" + name,
+        "status": status,
+        "reason": reason,
+        "reference_status": "FAIL" if ref_problem else ("PASS" if reference is not None else "NOT_RUN"),
+        "reference_reason": ref_problem,
+        "input": files,
+        "reference": reference,
+        "candidate": candidate,
+    }
+
+
+def write_report(report, out_path):
+    report["summary"] = dict(Counter(item["status"] for item in report["tests"]))
+    out_path.parent.mkdir(exist_ok=True, parents=True)
+    out_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+    return int("error" in report or set(report["summary"]) != {"PASS"})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--node", type=Path, default=os.getenv("NODE26") or shutil.which("node"))
@@ -655,30 +756,21 @@ def main():
         if tree_digest(opts.npm_root) != NPM_TREE:
             parser.error("npm directory hash differs from the official source release")
         report["guard"] = setup_guard(root)
+        guard_ok = report["guard"]["status"] == "PASS"
         for name in opts.cases or CASES:
             files = contents(name)
             reference, candidate = None, None
-            ref_problem = None
-            if report["guard"]["status"] == "PASS":
+            if guard_ok:
                 reference = execute(root, opts, name, opts.node, files)
                 candidate = execute(root, opts, name, opts.runtime, files)
-                ref_problem = reference_failure(name, reference)
-                status, reason = compare(name, reference, candidate)
-            else:
-                status, reason = "NOT_RUN", "guard unavailable"
-            row = {"name": "npm/" + name, "status": status, "reason": reason,
-                   "reference_status": "FAIL" if ref_problem else ("PASS" if reference is not None else "NOT_RUN"),
-                   "reference_reason": ref_problem,
-                   "input": files, "reference": reference, "candidate": candidate}
+            row = evaluate_case(name, files, reference, candidate, guard_ok=guard_ok)
             report["tests"].append(row)
-            print(f"{status:11} {row['name']} {reason}".rstrip(), flush=True)
-    report["summary"] = dict(Counter(item["status"] for item in report["tests"]))
+            print(f"{row['status']:11} {row['name']} {row['reason']}".rstrip(), flush=True)
     if sha256(opts.runtime) != report["runtime_sha256"]:
         report["error"] = "runtime changed during run"
-    opts.out.parent.mkdir(exist_ok=True, parents=True)
-    opts.out.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+    exit_code = write_report(report, opts.out)
     print(report["summary"])
-    return int("error" in report or set(report["summary"]) != {"PASS"})
+    return exit_code
 
 
 if __name__ == "__main__":
