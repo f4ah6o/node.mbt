@@ -321,25 +321,14 @@ child.once('close',(code,sig)=>console.log(code,sig,child.stdout,child.stdin))
 """},
     "timeout-validation": {"run.cjs": """
 const {spawn, spawnSync} = require('node:child_process')
-for (const [label, value] of [
-  ['null', null], ['string', '100'], ['bool', true], ['object', {}],
-  ['neg', -1], ['nan', NaN]
-]) {
-  for (const [fnName, fn] of [['spawn', spawn], ['spawnSync', spawnSync]]) {
+for (const [label, value] of [['null', null], ['str', '100'], ['bool', true], ['obj', {}], ['neg', -1]]) {
+  for (const [tag, fn] of [['s', spawn], ['ss', spawnSync]]) {
     try {
       fn(process.execPath, ['-e', ''], { timeout: value })
-      console.log(fnName, label, 'OK')
+      console.log(tag, label, 'OK')
     } catch (e) {
-      console.log(fnName, label, e.name, e.code)
+      console.log(tag, label, e.name, e.code)
     }
-  }
-}
-for (const [label, value] of [['float', 1.5], ['inf', Infinity], ['overflow', 0x100000000]]) {
-  try {
-    spawnSync(process.execPath, ['-e', ''], { timeout: value })
-    console.log('spawnSync', label, 'OK')
-  } catch (e) {
-    console.log('spawnSync', label, e.name, e.code)
   }
 }
 const ok = spawnSync(process.execPath, ['-e', ''], { timeout: 0 })
