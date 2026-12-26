@@ -321,18 +321,63 @@ child.once('close',(code,sig)=>console.log(code,sig,child.stdout,child.stdin))
 """},
     "timeout-validation": {"run.cjs": """
 const {spawn, spawnSync} = require('node:child_process')
-for (const [label, value] of [['null', null], ['str', '100'], ['bool', true], ['obj', {}], ['neg', -1]]) {
-  for (const [tag, fn] of [['s', spawn], ['ss', spawnSync]]) {
-    try {
-      fn(process.execPath, ['-e', ''], { timeout: value })
-      console.log(tag, label, 'OK')
-    } catch (e) {
-      console.log(tag, label, e.name, e.code)
-    }
+const fs = require('node:fs')
+const path = require('node:path')
+const cases = [
+  ['undefined', undefined],
+  ['null', null],
+  ['zero', 0],
+  ['nan', NaN],
+  ['float', 1.5],
+  ['inf', Infinity],
+  ['u32_overflow', 2 ** 32],
+  ['str', '100'],
+  ['bool', true],
+  ['obj', {}],
+  ['neg', -1],
+]
+const fmtErr = e => e ? `${e.name}:${e.code ?? ''}` : 'none'
+const childCode = marker => `require('node:fs').writeFileSync(${JSON.stringify(marker)},'1')`
+const markers = []
+const syncOut = []
+for (const [label, value] of cases) {
+  const marker = path.join(process.cwd(), `sync-${label}.marker`)
+  markers.push(marker)
+  try {
+    const r = spawnSync(process.execPath, ['-e', childCode(marker)], { timeout: value, stdio: 'ignore' })
+    syncOut.push(`ss ${label} ran status=${r.status} signal=${r.signal} err=${fmtErr(r.error)} spawned=${fs.existsSync(marker)}`)
+  } catch (e) {
+    syncOut.push(`ss ${label} throw ${fmtErr(e)} spawned=${fs.existsSync(marker)}`)
   }
 }
-const ok = spawnSync(process.execPath, ['-e', ''], { timeout: 0 })
-console.log('zero', ok.status)
+const missingSync = spawnSync('./definitely-missing-executable', [], { timeout: 0, stdio: 'ignore' })
+syncOut.push(`ss runtime_enoent status=${missingSync.status} signal=${missingSync.signal} err=${fmtErr(missingSync.error)}`)
+
+function runAsync(label, cmd, args, timeout) {
+  return new Promise(resolve => {
+    const marker = path.join(process.cwd(), `async-${label}.marker`)
+    markers.push(marker)
+    const actualArgs = args ?? ['-e', childCode(marker)]
+    try {
+      const child = spawn(cmd ?? process.execPath, actualArgs, { timeout, stdio: 'ignore' })
+      let errInfo = 'none'
+      child.on('error', e => { errInfo = fmtErr(e) })
+      child.once('close', (code, signal) => {
+        resolve(`s ${label} ran code=${code} signal=${signal} err=${errInfo} spawned=${fs.existsSync(marker)}`)
+      })
+    } catch (e) {
+      resolve(`s ${label} throw ${fmtErr(e)} spawned=${fs.existsSync(marker)}`)
+    }
+  })
+}
+
+Promise.all([
+  ...cases.map(([label, value]) => runAsync(label, null, null, value)),
+  runAsync('runtime_enoent', './definitely-missing-executable', [], 0),
+]).then(asyncOut => {
+  for (const m of markers) fs.rmSync(m, { force: true })
+  for (const line of [...syncOut, ...asyncOut]) console.log(line)
+})
 """}
 }
 
