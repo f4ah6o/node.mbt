@@ -318,6 +318,24 @@ const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{signal:con
 child.on('error',e=>console.log(e.name,e.code,e.cause.message))
 child.once('spawn',()=>controller.abort(new Error('cancel')))
 child.once('close',(code,sig)=>console.log(code,sig,child.stdout,child.stdin))
+"""},
+    "timeout-validation": {"run.cjs": """
+const {spawn, spawnSync} = require('node:child_process')
+for (const [label, value] of [
+  ['null', null], ['string', '100'], ['bool', true], ['object', {}],
+  ['neg', -1], ['float', 1.5], ['nan', NaN], ['inf', Infinity], ['overflow', 0x100000000]
+]) {
+  for (const [fnName, fn] of [['spawn', spawn], ['spawnSync', spawnSync]]) {
+    try {
+      fn(process.execPath, ['-e', ''], { timeout: value })
+      console.log(fnName, label, 'OK')
+    } catch (e) {
+      console.log(fnName, label, e.name, e.code)
+    }
+  }
+}
+const ok = spawnSync(process.execPath, ['-e', ''], { timeout: 0 })
+console.log('zero', ok.status)
 """}
 }
 
