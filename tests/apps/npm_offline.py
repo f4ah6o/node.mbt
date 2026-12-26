@@ -34,6 +34,9 @@ CASES = {
     "install": ("install", "--json"),
     "ci": ("ci", "--json"),
     "tarball": ("ci", "--json"),
+    "multi-install": ("install", "--json"),
+    "reinstall": ("install", "--json"),
+    "uninstall": ("uninstall", "pkg-b", "--json"),
 }
 
 
@@ -70,6 +73,54 @@ def contents(name):
         files["index.cjs"] = "console.log(require('sample-lib') * 7);\n"
         files["vendor/index.cjs"] = "module.exports = 6;\n"
         files["vendor/package.json"] = '{"name":"sample-lib","version":"1.2.3","main":"index.cjs"}\n'
+    elif name == "multi-install":
+        metadata["dependencies"] = {
+            "pkg-a": "file:packages/pkg-a",
+            "pkg-b": "file:packages/pkg-b",
+        }
+        files["index.mjs"] = (
+            "import pkgA from 'pkg-a';\n"
+            "import { format } from 'pkg-b';\n"
+            "console.log(JSON.stringify({ a: pkgA(3), b: format('ok') }));\n"
+        )
+        files["packages/pkg-shared/package.json"] = (
+            '{"name":"pkg-shared","version":"2.1.0","main":"index.cjs"}\n'
+        )
+        files["packages/pkg-shared/index.cjs"] = (
+            "module.exports = { scale: (n) => n * 10, label: 'v2' };\n"
+        )
+        files["packages/pkg-a/package.json"] = (
+            '{"name":"pkg-a","version":"1.0.0","main":"index.cjs",'
+            '"dependencies":{"pkg-shared":"file:../pkg-shared"}}\n'
+        )
+        files["packages/pkg-a/index.cjs"] = (
+            "const shared = require('pkg-shared');\n"
+            "module.exports = (n) => shared.scale(n);\n"
+        )
+        files["packages/pkg-b/package.json"] = (
+            '{"name":"pkg-b","version":"1.0.0","type":"module",'
+            '"exports":{".":"./index.mjs"},'
+            '"dependencies":{"pkg-shared":"file:../pkg-shared"}}\n'
+        )
+        files["packages/pkg-b/index.mjs"] = (
+            "import shared from 'pkg-shared';\n"
+            "export const format = (s) => `${s}:${shared.label}`;\n"
+        )
+    elif name == "reinstall":
+        metadata["dependencies"] = {"sample-lib": "file:sample-lib-1.0.0.tgz"}
+        files["index.cjs"] = "console.log(require('sample-lib'));\n"
+        files["vendor/index.cjs"] = "module.exports = 'v1';\n"
+        files["vendor/package.json"] = '{"name":"sample-lib","version":"1.0.0","main":"index.cjs"}\n'
+    elif name == "uninstall":
+        metadata["dependencies"] = {
+            "pkg-a": "file:packages/pkg-a",
+            "pkg-b": "file:packages/pkg-b",
+        }
+        files["index.cjs"] = "console.log(require('pkg-a'));\n"
+        files["packages/pkg-a/package.json"] = '{"name":"pkg-a","version":"1.0.0","main":"index.cjs"}\n'
+        files["packages/pkg-a/index.cjs"] = "module.exports = 'kept';\n"
+        files["packages/pkg-b/package.json"] = '{"name":"pkg-b","version":"1.0.0","main":"index.cjs"}\n'
+        files["packages/pkg-b/index.cjs"] = "module.exports = 'removed';\n"
     files["package.json"] = json.dumps(metadata, indent=2) + "\n"
     return files
 
@@ -111,18 +162,48 @@ def execute(root, opts, name, runtime, files):
         elif name == "tarball":
             steps["archive"] = ["pack", "--json", f"--pack-destination={project}", "./project/vendor"]
             steps["prepare"] = ["install", "--json"]
+        elif name == "reinstall":
+            steps["archive_v1"] = ["pack", "--json", f"--pack-destination={project}", "./project/vendor"]
+            steps["prepare"] = ["install", "--json"]
+        elif name == "uninstall":
+            steps["prepare"] = ["install", "--json"]
         completed = {}
         for phase, args in steps.items():
             prior = run([*prefix, *args], cwd, opts.timeout)
             if prior["exit"] != 0:
                 return {**completed, **prior, "phase": phase}
             completed[phase] = prior
+        if name == "reinstall":
+            initial = run([*guard, project / "index.cjs"], cwd, opts.timeout)
+            if initial["exit"] != 0:
+                return {**completed, **initial, "phase": "initial"}
+            completed["initial"] = initial
+            shutil.rmtree(project / "node_modules")
+            clean_ci = run([*prefix, "ci", "--json"], cwd, opts.timeout)
+            if clean_ci["exit"] != 0:
+                return {**completed, **clean_ci, "phase": "clean_ci"}
+            completed["clean_ci"] = clean_ci
+            (project / "vendor/package.json").write_text(
+                '{"name":"sample-lib","version":"1.1.0","main":"index.cjs"}\n'
+            )
+            (project / "vendor/index.cjs").write_text("module.exports = 'v2';\n")
+            pkg_meta = json.loads((project / "package.json").read_text())
+            pkg_meta["dependencies"]["sample-lib"] = "file:sample-lib-1.1.0.tgz"
+            (project / "package.json").write_text(json.dumps(pkg_meta, indent=2) + "\n")
+            archive_v2 = run([*prefix, "pack", "--json", f"--pack-destination={project}", "./project/vendor"],
+                             cwd, opts.timeout)
+            if archive_v2["exit"] != 0:
+                return {**completed, **archive_v2, "phase": "archive_v2"}
+            completed["archive_v2"] = archive_v2
         result = run([*prefix, *CASES[name]], cwd, opts.timeout)
         result.update(completed)
-        if name in ("install", "ci", "tarball") and result["exit"] == 0:
-            result["generated"] = run([*guard, project / "index.cjs"], cwd, opts.timeout)
-        if name == "tarball" and result["exit"] == 0:
+        if name in ("install", "ci", "tarball", "multi-install", "reinstall", "uninstall") and result["exit"] == 0:
+            entry = "index.mjs" if name == "multi-install" else "index.cjs"
+            result["generated"] = run([*guard, project / entry], cwd, opts.timeout)
+        if name in ("tarball", "reinstall", "uninstall") and result["exit"] == 0:
             result["listing"] = run([*prefix, "ls", "--json", "--depth=0"], cwd, opts.timeout)
+        elif name == "multi-install" and result["exit"] == 0:
+            result["listing"] = run([*prefix, "ls", "--all", "--json"], cwd, opts.timeout)
         if name == "pack" and result["exit"] == 0:
             result["archive"] = run([*prefix, "pack", "--json", "./project"], cwd, opts.timeout)
             archive = cwd / "sample-1.0.0.tgz"
@@ -196,20 +277,53 @@ def reference_failure(name, result):
             return "local package was not extracted and listed"
         if json.loads(listing["stdout"])["dependencies"]["sample-lib"]["version"] != "1.2.3":
             return "installed package version mismatch"
+    if name == "multi-install":
+        child = result.get("generated", {})
+        listing = result.get("listing", {})
+        if (child.get("exit") != 0 or child.get("stdout") != '{"a":30,"b":"ok:v2"}\n'
+                or "package-lock.json" not in result["emit"] or listing.get("exit") != 0):
+            return "multi-package local dependencies not installed and run"
+        deps = json.loads(listing["stdout"]).get("dependencies", {})
+        if (deps.get("pkg-a", {}).get("version") != "1.0.0"
+                or deps.get("pkg-b", {}).get("version") != "1.0.0"
+                or "pkg-shared" not in listing["stdout"]):
+            return "multi-package dependency tree mismatch"
+    if name == "reinstall":
+        initial = result.get("initial", {})
+        child = result.get("generated", {})
+        listing = result.get("listing", {})
+        outputs = result["emit"]
+        archive = outputs.get("sample-lib-1.1.0.tgz", {})
+        lock = json.loads(outputs.get("package-lock.json", "{}")).get("packages", {}).get("node_modules/sample-lib", {})
+        if initial.get("exit") != 0 or initial.get("stdout") != "v1\n":
+            return "initial local tarball install did not run"
+        if child.get("exit") != 0 or child.get("stdout") != "v2\n":
+            return "upgraded local tarball did not run after reinstall"
+        if not archive.get("integrity") or lock.get("integrity") != archive["integrity"]:
+            return "reinstalled tarball integrity does not match the lockfile"
+        if listing.get("exit") != 0 or json.loads(listing["stdout"])["dependencies"]["sample-lib"]["version"] != "1.1.0":
+            return "reinstalled package version mismatch"
+    if name == "uninstall":
+        child = result.get("generated", {})
+        listing = result.get("listing", {})
+        if child.get("exit") != 0 or child.get("stdout") != "kept\n" or listing.get("exit") != 0:
+            return "remaining dependency failed after uninstall"
+        deps = json.loads(listing["stdout"]).get("dependencies", {})
+        if (set(deps.keys()) != {"pkg-a"} or "pkg-b" in metadata.get("dependencies", {})
+                or "node_modules/pkg-b" in result["emit"]):
+            return "uninstalled dependency still present"
 
 
 def normalized(name, result):
     item = comparable(result)
-    if "prepare" in result:
-        item["prepare"] = comparable(result["prepare"])
+    for key in ("prepare", "archive", "archive_v1", "archive_v2", "clean_ci", "initial", "listing"):
+        if key in result:
+            item[key] = comparable(result[key])
     if "archive" in result:
-        item["archive"] = comparable(result["archive"])
         for key in ("tar_sha256", "tgz_sha256", "members"):
             item[key] = result.get(key)
-    if "listing" in result:
-        item["listing"] = comparable(result["listing"])
-    if name in ("install", "ci", "tarball"):
-        for view in (item, item.get("prepare", {}), item.get("listing", {})):
+    if name in ("install", "ci", "tarball", "multi-install", "reinstall", "uninstall"):
+        for view in (item, *(item.get(k, {}) for k in ("prepare", "clean_ci", "listing"))):
             if "stdout" in view:
                 view["stdout"] = view["stdout"].replace(result["cwd"], "<cwd>")
     return item
@@ -225,7 +339,7 @@ def compare(name, reference, candidate):
         return candidate["status"], "npm process did not exit normally"
     if "phase" in candidate:
         return "FAIL", candidate["phase"]
-    for key in ("generated", "archive", "listing"):
+    for key in ("generated", "archive", "listing", "initial"):
         if key in candidate and candidate[key]["status"] != "EXIT":
             return candidate[key]["status"], key + " did not exit normally"
         if key in candidate and candidate[key]["exit"] != 0:
