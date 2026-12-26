@@ -38,6 +38,60 @@ CASES = {
     "reinstall": ("install", "--json"),
     "uninstall": ("uninstall", "pkg-b", "--json"),
 }
+REQUIRED_PHASES = {
+    "pack": ("archive",),
+    "install": ("generated",),
+    "ci": ("prepare", "generated"),
+    "tarball": ("archive", "prepare", "generated", "listing"),
+    "multi-install": ("generated", "listing"),
+    "reinstall": (
+        "archive_v1",
+        "prepare",
+        "initial",
+        "clean_ci",
+        "after_clean_ci",
+        "clean_ci_listing",
+        "archive_v2",
+        "generated",
+        "listing",
+    ),
+    "uninstall": (
+        "prepare",
+        "prepare_listing",
+        "generated",
+        "listing",
+        "removed_check",
+    ),
+}
+REQUIRED_STATES = {
+    "reinstall": ("clean_ci_state",),
+    "uninstall": ("prepare_state",),
+}
+PHASE_KEYS = (
+    "prepare",
+    "prepare_listing",
+    "archive",
+    "archive_v1",
+    "archive_v2",
+    "clean_ci",
+    "after_clean_ci",
+    "clean_ci_listing",
+    "initial",
+    "listing",
+    "generated",
+    "removed_check",
+)
+CWD_STDOUT_PHASES = ("prepare", "prepare_listing", "clean_ci", "clean_ci_listing", "listing")
+REMOVED_CHECK_SCRIPT = (
+    "try {\n"
+    "  require('pkg-b');\n"
+    "  console.log('UNEXPECTED_RESOLVED');\n"
+    "  process.exit(0);\n"
+    "} catch (err) {\n"
+    "  console.log(err && err.code ? err.code : String(err));\n"
+    "  process.exit(1);\n"
+    "}\n"
+)
 
 
 def unpack_npm(destination):
@@ -125,6 +179,54 @@ def contents(name):
     return files
 
 
+def tarball_digest(path):
+    if not path.is_file():
+        return None
+    digest = base64.b64encode(hashlib.sha512(path.read_bytes()).digest()).decode()
+    return {"sha256": sha256(path), "integrity": "sha512-" + digest}
+
+
+def find_broken_symlinks(root):
+    broken = []
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink() and not path.exists():
+            broken.append(str(path.relative_to(root)))
+    return broken
+
+
+def snapshot_reinstall_clean_ci(project):
+    pkg_json = project / "package.json"
+    lock_json = project / "package-lock.json"
+    installed_pkg = project / "node_modules/sample-lib/package.json"
+    installed_index = project / "node_modules/sample-lib/index.cjs"
+    return {
+        "package_json": pkg_json.read_text() if pkg_json.is_file() else None,
+        "package_lock_json": lock_json.read_text() if lock_json.is_file() else None,
+        "installed_package_json": installed_pkg.read_text() if installed_pkg.is_file() else None,
+        "installed_index_cjs": installed_index.read_text() if installed_index.is_file() else None,
+        "archive_v1": tarball_digest(project / "sample-lib-1.0.0.tgz"),
+        "broken_symlinks": find_broken_symlinks(project),
+    }
+
+
+def snapshot_uninstall_prepare(project):
+    pkg_json = project / "package.json"
+    lock_json = project / "package-lock.json"
+    node_modules = project / "node_modules"
+    installed = []
+    if node_modules.is_dir():
+        installed = sorted(
+            entry.name for entry in node_modules.iterdir()
+            if not entry.name.startswith(".")
+        )
+    return {
+        "package_json": pkg_json.read_text() if pkg_json.is_file() else None,
+        "package_lock_json": lock_json.read_text() if lock_json.is_file() else None,
+        "installed_packages": installed,
+        "broken_symlinks": find_broken_symlinks(project),
+    }
+
+
 def setup_guard(root):
     (root / "outside-dummy").write_text("dummy\n")
     if sys.platform != "linux":
@@ -170,19 +272,28 @@ def execute(root, opts, name, runtime, files):
         completed = {}
         for phase, args in steps.items():
             prior = run([*prefix, *args], cwd, opts.timeout)
-            if prior["exit"] != 0:
+            if prior["status"] != "EXIT" or prior["exit"] != 0:
                 return {**completed, **prior, "phase": phase}
             completed[phase] = prior
         if name == "reinstall":
             initial = run([*guard, project / "index.cjs"], cwd, opts.timeout)
-            if initial["exit"] != 0:
+            if initial["status"] != "EXIT" or initial["exit"] != 0:
                 return {**completed, **initial, "phase": "initial"}
             completed["initial"] = initial
             shutil.rmtree(project / "node_modules")
             clean_ci = run([*prefix, "ci", "--json"], cwd, opts.timeout)
-            if clean_ci["exit"] != 0:
+            if clean_ci["status"] != "EXIT" or clean_ci["exit"] != 0:
                 return {**completed, **clean_ci, "phase": "clean_ci"}
             completed["clean_ci"] = clean_ci
+            completed["clean_ci_state"] = snapshot_reinstall_clean_ci(project)
+            after_clean_ci = run([*guard, project / "index.cjs"], cwd, opts.timeout)
+            if after_clean_ci["status"] != "EXIT" or after_clean_ci["exit"] != 0:
+                return {**completed, **after_clean_ci, "phase": "after_clean_ci"}
+            completed["after_clean_ci"] = after_clean_ci
+            clean_ci_listing = run([*prefix, "ls", "--json", "--depth=0"], cwd, opts.timeout)
+            if clean_ci_listing["status"] != "EXIT" or clean_ci_listing["exit"] != 0:
+                return {**completed, **clean_ci_listing, "phase": "clean_ci_listing"}
+            completed["clean_ci_listing"] = clean_ci_listing
             (project / "vendor/package.json").write_text(
                 '{"name":"sample-lib","version":"1.1.0","main":"index.cjs"}\n'
             )
@@ -192,19 +303,33 @@ def execute(root, opts, name, runtime, files):
             (project / "package.json").write_text(json.dumps(pkg_meta, indent=2) + "\n")
             archive_v2 = run([*prefix, "pack", "--json", f"--pack-destination={project}", "./project/vendor"],
                              cwd, opts.timeout)
-            if archive_v2["exit"] != 0:
+            if archive_v2["status"] != "EXIT" or archive_v2["exit"] != 0:
                 return {**completed, **archive_v2, "phase": "archive_v2"}
             completed["archive_v2"] = archive_v2
+        elif name == "uninstall":
+            completed["prepare_state"] = snapshot_uninstall_prepare(project)
+            prepare_listing = run([*prefix, "ls", "--json", "--depth=0"], cwd, opts.timeout)
+            if prepare_listing["status"] != "EXIT" or prepare_listing["exit"] != 0:
+                return {**completed, **prepare_listing, "phase": "prepare_listing"}
+            completed["prepare_listing"] = prepare_listing
         result = run([*prefix, *CASES[name]], cwd, opts.timeout)
         result.update(completed)
-        if name in ("install", "ci", "tarball", "multi-install", "reinstall", "uninstall") and result["exit"] == 0:
+        if name in ("install", "ci", "tarball", "multi-install", "reinstall", "uninstall") and result["status"] == "EXIT" and result["exit"] == 0:
             entry = "index.mjs" if name == "multi-install" else "index.cjs"
             result["generated"] = run([*guard, project / entry], cwd, opts.timeout)
-        if name in ("tarball", "reinstall", "uninstall") and result["exit"] == 0:
+        if name in ("tarball", "reinstall", "uninstall") and result["status"] == "EXIT" and result["exit"] == 0:
             result["listing"] = run([*prefix, "ls", "--json", "--depth=0"], cwd, opts.timeout)
-        elif name == "multi-install" and result["exit"] == 0:
+        elif name == "multi-install" and result["status"] == "EXIT" and result["exit"] == 0:
             result["listing"] = run([*prefix, "ls", "--all", "--json"], cwd, opts.timeout)
-        if name == "pack" and result["exit"] == 0:
+        if name == "uninstall" and result["status"] == "EXIT" and result["exit"] == 0:
+            probe = project / ".check-removed-pkg-b.cjs"
+            probe.write_text(REMOVED_CHECK_SCRIPT)
+            probe.chmod(0o644)
+            try:
+                result["removed_check"] = run([*guard, probe], cwd, opts.timeout)
+            finally:
+                probe.unlink(missing_ok=True)
+        if name == "pack" and result["status"] == "EXIT" and result["exit"] == 0:
             result["archive"] = run([*prefix, "pack", "--json", "./project"], cwd, opts.timeout)
             archive = cwd / "sample-1.0.0.tgz"
             if archive.is_file():
@@ -219,27 +344,71 @@ def execute(root, opts, name, runtime, files):
                     result["tgz_sha256"] = sha256(archive)
                 except (OSError, tarfile.TarError, UnicodeError, EOFError) as exc:
                     result["archive_error"] = str(exc)
+        result["broken_symlinks"] = find_broken_symlinks(project)
         result["emit"] = {}
         for path in sorted(project.rglob("*")):
             key = str(path.relative_to(project))
             if path.is_symlink():
                 result["emit"][key] = {"link": str(path.readlink())}
             elif path.suffix == ".tgz" and path.is_file():
-                digest = base64.b64encode(hashlib.sha512(path.read_bytes()).digest()).decode()
-                result["emit"][key] = {"sha256": sha256(path), "integrity": "sha512-" + digest}
+                result["emit"][key] = tarball_digest(path)
             elif path.is_file():
                 result["emit"][key] = path.read_text()
         return result
 
 
-def reference_failure(name, result):
-    if result["exit"] == 125:
-        return "Landlock guard unavailable"
-    exit_code = 1 if name in ("missing", "bad-field") else 0
-    if result["status"] != "EXIT" or result["exit"] != exit_code:
-        return "npm CLI did not reach its expected exit"
-    out = result["stdout"]
-    metadata = json.loads(result["emit"]["package.json"])
+def expected_phase_exit(phase):
+    return 1 if phase == "removed_check" else 0
+
+
+def parse_json_object(text, label):
+    if not isinstance(text, str):
+        raise ValueError(f"{label} is missing")
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError(f"{label} is not a JSON object")
+    return data
+
+
+def phase_problem(name, result):
+    if not isinstance(result, dict):
+        return "FAIL", "missing execution result"
+    if result.get("exit") == 125:
+        return "NOT_RUN", "Landlock guard unavailable"
+    if "phase" in result:
+        status = result.get("status", "FAIL")
+        if status != "EXIT":
+            return status, f"{result['phase']} did not exit normally"
+        return "FAIL", result["phase"]
+    status = result.get("status")
+    if status != "EXIT":
+        return status or "FAIL", "npm process did not exit normally"
+    expected_code = 1 if name in ("missing", "bad-field") else 0
+    if result.get("exit") != expected_code:
+        return "FAIL", "npm CLI did not reach its expected exit"
+    for phase in REQUIRED_PHASES.get(name, ()):
+        step = result.get(phase)
+        if not isinstance(step, dict):
+            return "FAIL", f"missing {phase}"
+        step_status = step.get("status")
+        if step_status != "EXIT":
+            return step_status or "FAIL", f"{phase} did not exit normally"
+        if step.get("exit") != expected_phase_exit(phase):
+            return "FAIL", f"{phase} exited with an error"
+    for state_key in REQUIRED_STATES.get(name, ()):
+        if not isinstance(result.get(state_key), dict):
+            return "FAIL", f"missing {state_key}"
+    if "archive_error" in result:
+        return "FAIL", "invalid package archive"
+    return None
+
+
+def validate_case_invariants(name, result):
+    outputs = result.get("emit")
+    if not isinstance(outputs, dict) or "package.json" not in outputs:
+        return "missing emitted package.json"
+    out = result.get("stdout", "")
+    metadata = parse_json_object(outputs["package.json"], "package.json")
     if name == "version" and out.strip() != NPM:
         return "unexpected npm version"
     if name == "get" and json.loads(out) != {"name": "sample", "version": "1.0.0"}:
@@ -248,84 +417,177 @@ def reference_failure(name, result):
         return "package field was not set"
     if name == "delete" and "keywords" in metadata:
         return "package field was not deleted"
-    if name == "bad-field" and "EUSAGE" not in result["stderr"]:
+    if name == "bad-field" and "EUSAGE" not in result.get("stderr", ""):
         return "invalid field did not produce a usage error"
-    if name == "inventory" and json.loads(out).get("name") != "sample":
+    if name == "inventory" and parse_json_object(out, "inventory stdout").get("name") != "sample":
         return "project not found"
-    if name == "missing" and "ELSPROBLEMS" not in result["stderr"]:
+    if name == "missing" and "ELSPROBLEMS" not in result.get("stderr", ""):
         return "missing dependency not detected"
     if name == "pack":
-        record, = json.loads(out)
-        if record["id"] != "sample@1.0.0" or record["entryCount"] != 2 or not record["integrity"]:
+        records = json.loads(out)
+        if not isinstance(records, list) or len(records) != 1 or not isinstance(records[0], dict):
             return "unexpected dry-run package contents"
-        if (result.get("archive", {}).get("exit") != 0 or not result.get("tar_sha256")
+        record = records[0]
+        if record.get("id") != "sample@1.0.0" or record.get("entryCount") != 2 or not record.get("integrity"):
+            return "unexpected dry-run package contents"
+        if (not result.get("tar_sha256")
                 or set(result.get("members", {})) != {"package/index.cjs", "package/package.json"}):
             return "archive contents missing"
     if name in ("install", "ci", "tarball"):
-        child = result.get("generated", {})
-        if child.get("exit") != 0 or child.get("stdout") != "42\n" or "package-lock.json" not in result["emit"]:
+        child = result["generated"]
+        if child.get("stdout") != "42\n" or "package-lock.json" not in outputs:
             return "local dependency not installed and run"
     if name == "tarball":
-        outputs = result["emit"]
         archive = outputs.get("sample-lib-1.2.3.tgz", {})
         installed = outputs.get("node_modules/sample-lib/index.cjs")
-        lock = json.loads(outputs["package-lock.json"])["packages"]["node_modules/sample-lib"]
-        listing = result.get("listing", {})
-        if not archive.get("integrity") or lock.get("integrity") != archive["integrity"]:
+        lock_doc = parse_json_object(outputs.get("package-lock.json"), "package-lock.json")
+        lock = lock_doc.get("packages", {}).get("node_modules/sample-lib", {})
+        listing_doc = parse_json_object(result["listing"].get("stdout"), "tarball listing")
+        if not isinstance(archive, dict) or not archive.get("integrity") or lock.get("integrity") != archive["integrity"]:
             return "local tarball integrity does not match the lockfile"
-        if installed != outputs["vendor/index.cjs"] or listing.get("exit") != 0:
+        if installed != outputs.get("vendor/index.cjs"):
             return "local package was not extracted and listed"
-        if json.loads(listing["stdout"])["dependencies"]["sample-lib"]["version"] != "1.2.3":
+        if listing_doc.get("dependencies", {}).get("sample-lib", {}).get("version") != "1.2.3":
             return "installed package version mismatch"
     if name == "multi-install":
-        child = result.get("generated", {})
-        listing = result.get("listing", {})
-        if (child.get("exit") != 0 or child.get("stdout") != '{"a":30,"b":"ok:v2"}\n'
-                or "package-lock.json" not in result["emit"] or listing.get("exit") != 0):
+        child = result["generated"]
+        if child.get("stdout") != '{"a":30,"b":"ok:v2"}\n' or "package-lock.json" not in outputs:
             return "multi-package local dependencies not installed and run"
-        deps = json.loads(listing["stdout"]).get("dependencies", {})
-        if (deps.get("pkg-a", {}).get("version") != "1.0.0"
-                or deps.get("pkg-b", {}).get("version") != "1.0.0"
-                or "pkg-shared" not in listing["stdout"]):
-            return "multi-package dependency tree mismatch"
+        listing_doc = parse_json_object(result["listing"].get("stdout"), "multi-install listing")
+        if listing_doc.get("problems"):
+            return "multi-package dependency listing reported problems"
+        deps = listing_doc.get("dependencies", {})
+        pkg_a = deps.get("pkg-a")
+        pkg_b = deps.get("pkg-b")
+        if not isinstance(pkg_a, dict) or pkg_a.get("version") != "1.0.0":
+            return "multi-package dependency tree missing pkg-a@1.0.0"
+        if not isinstance(pkg_b, dict) or pkg_b.get("version") != "1.0.0":
+            return "multi-package dependency tree missing pkg-b@1.0.0"
+        edge_a = pkg_a.get("dependencies", {}).get("pkg-shared")
+        edge_b = pkg_b.get("dependencies", {}).get("pkg-shared")
+        if not isinstance(edge_a, dict) or edge_a.get("version") != "2.1.0":
+            return "multi-package dependency tree missing pkg-a -> pkg-shared@2.1.0 edge"
+        if not isinstance(edge_b, dict) or edge_b.get("version") != "2.1.0":
+            return "multi-package dependency tree missing pkg-b -> pkg-shared@2.1.0 edge"
     if name == "reinstall":
-        initial = result.get("initial", {})
-        child = result.get("generated", {})
-        listing = result.get("listing", {})
-        outputs = result["emit"]
-        archive = outputs.get("sample-lib-1.1.0.tgz", {})
-        lock = json.loads(outputs.get("package-lock.json", "{}")).get("packages", {}).get("node_modules/sample-lib", {})
-        if initial.get("exit") != 0 or initial.get("stdout") != "v1\n":
-            return "initial local tarball install did not run"
-        if child.get("exit") != 0 or child.get("stdout") != "v2\n":
-            return "upgraded local tarball did not run after reinstall"
-        if not archive.get("integrity") or lock.get("integrity") != archive["integrity"]:
-            return "reinstalled tarball integrity does not match the lockfile"
-        if listing.get("exit") != 0 or json.loads(listing["stdout"])["dependencies"]["sample-lib"]["version"] != "1.1.0":
+        if result["initial"].get("stdout") != "v1\n":
+            return "initial local tarball install did not output v1"
+        if result["after_clean_ci"].get("stdout") != "v1\n":
+            return "clean_ci did not restore runnable v1 dependency"
+        if result["generated"].get("stdout") != "v2\n":
+            return "upgraded local tarball did not output v2 after reinstall"
+        ci_state = result["clean_ci_state"]
+        if ci_state.get("broken_symlinks"):
+            return "clean_ci left broken symlinks"
+        ci_installed_pkg = parse_json_object(
+            ci_state.get("installed_package_json"), "clean_ci installed package.json"
+        )
+        if ci_installed_pkg.get("version") != "1.0.0" or ci_state.get("installed_index_cjs") != "module.exports = 'v1';\n":
+            return "clean_ci installed sample-lib does not match 1.0.0"
+        ci_lock = parse_json_object(ci_state.get("package_lock_json"), "clean_ci package-lock.json")
+        ci_lock_pkg = ci_lock.get("packages", {}).get("node_modules/sample-lib", {})
+        ci_archive = ci_state.get("archive_v1")
+        if (not isinstance(ci_archive, dict) or not ci_archive.get("integrity")
+                or ci_lock_pkg.get("version") != "1.0.0"
+                or ci_lock_pkg.get("integrity") != ci_archive["integrity"]):
+            return "clean_ci lockfile version or integrity does not match sample-lib-1.0.0.tgz"
+        ci_listing = parse_json_object(result["clean_ci_listing"].get("stdout"), "clean_ci listing")
+        if ci_listing.get("dependencies", {}).get("sample-lib", {}).get("version") != "1.0.0":
+            return "clean_ci listing version mismatch"
+        if result.get("broken_symlinks"):
+            return "reinstall left broken symlinks"
+        final_installed_pkg = parse_json_object(
+            outputs.get("node_modules/sample-lib/package.json"), "reinstalled package.json"
+        )
+        if (final_installed_pkg.get("version") != "1.1.0"
+                or outputs.get("node_modules/sample-lib/index.cjs") != "module.exports = 'v2';\n"):
+            return "reinstalled sample-lib does not match 1.1.0"
+        archive_v2 = outputs.get("sample-lib-1.1.0.tgz", {})
+        final_lock = parse_json_object(outputs.get("package-lock.json"), "reinstall package-lock.json")
+        final_lock_pkg = final_lock.get("packages", {}).get("node_modules/sample-lib", {})
+        if (not isinstance(archive_v2, dict) or not archive_v2.get("integrity")
+                or final_lock_pkg.get("version") != "1.1.0"
+                or final_lock_pkg.get("integrity") != archive_v2["integrity"]):
+            return "reinstalled tarball version or integrity does not match sample-lib-1.1.0.tgz"
+        final_listing = parse_json_object(result["listing"].get("stdout"), "reinstall listing")
+        if final_listing.get("dependencies", {}).get("sample-lib", {}).get("version") != "1.1.0":
             return "reinstalled package version mismatch"
     if name == "uninstall":
-        child = result.get("generated", {})
-        listing = result.get("listing", {})
-        if child.get("exit") != 0 or child.get("stdout") != "kept\n" or listing.get("exit") != 0:
-            return "remaining dependency failed after uninstall"
-        deps = json.loads(listing["stdout"]).get("dependencies", {})
-        if (set(deps.keys()) != {"pkg-a"} or "pkg-b" in metadata.get("dependencies", {})
-                or "node_modules/pkg-b" in result["emit"]):
-            return "uninstalled dependency still present"
+        prep_state = result["prepare_state"]
+        if prep_state.get("broken_symlinks"):
+            return "prepare left broken symlinks"
+        prep_pkg = parse_json_object(prep_state.get("package_json"), "prepare package.json")
+        if set(prep_pkg.get("dependencies", {}).keys()) != {"pkg-a", "pkg-b"}:
+            return "prepare package.json missing pkg-a or pkg-b"
+        prep_lock = parse_json_object(prep_state.get("package_lock_json"), "prepare package-lock.json")
+        prep_lock_pkgs = prep_lock.get("packages", {})
+        prep_root_deps = prep_lock_pkgs.get("", {}).get("dependencies", {})
+        if (set(prep_root_deps.keys()) != {"pkg-a", "pkg-b"}
+                or "node_modules/pkg-a" not in prep_lock_pkgs
+                or "node_modules/pkg-b" not in prep_lock_pkgs):
+            return "prepare package-lock.json missing pkg-a or pkg-b"
+        if not {"pkg-a", "pkg-b"} <= set(prep_state.get("installed_packages", [])):
+            return "prepare did not install both pkg-a and pkg-b"
+        prep_listing = parse_json_object(result["prepare_listing"].get("stdout"), "prepare listing")
+        prep_ls_deps = prep_listing.get("dependencies", {})
+        if (set(prep_ls_deps.keys()) != {"pkg-a", "pkg-b"}
+                or prep_ls_deps.get("pkg-a", {}).get("version") != "1.0.0"
+                or prep_ls_deps.get("pkg-b", {}).get("version") != "1.0.0"):
+            return "prepare listing did not report both pkg-a and pkg-b"
+        if set(metadata.get("dependencies", {}).keys()) != {"pkg-a"}:
+            return "uninstalled dependency still present in package.json"
+        lock_doc = parse_json_object(outputs.get("package-lock.json"), "uninstall package-lock.json")
+        lock_pkgs = lock_doc.get("packages", {})
+        root_deps = lock_pkgs.get("", {}).get("dependencies", {})
+        if set(root_deps.keys()) != {"pkg-a"}:
+            return "uninstalled dependency still present in package-lock.json root dependencies"
+        if ("node_modules/pkg-a" not in lock_pkgs
+                or "node_modules/pkg-b" in lock_pkgs
+                or "packages/pkg-b" in lock_pkgs):
+            return "uninstalled dependency still present in package-lock.json packages"
+        listing_doc = parse_json_object(result["listing"].get("stdout"), "uninstall listing")
+        ls_deps = listing_doc.get("dependencies", {})
+        if set(ls_deps.keys()) != {"pkg-a"} or ls_deps.get("pkg-a", {}).get("version") != "1.0.0":
+            return "uninstalled dependency still present in ls output"
+        if ("node_modules/pkg-a" not in outputs
+                or any(k == "node_modules/pkg-b" or k.startswith("node_modules/pkg-b/") for k in outputs)):
+            return "uninstalled dependency files still present under node_modules"
+        if result.get("broken_symlinks"):
+            return "uninstall left broken symlinks"
+        if result["generated"].get("stdout") != "kept\n":
+            return "remaining dependency pkg-a failed after uninstall"
+        if result["removed_check"].get("stdout", "").strip() != "MODULE_NOT_FOUND":
+            return "uninstalled dependency pkg-b did not fail with MODULE_NOT_FOUND"
+    return None
+
+
+def reference_failure(name, result):
+    problem = phase_problem(name, result)
+    if problem:
+        return problem[1]
+    try:
+        return validate_case_invariants(name, result)
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+        return f"malformed reference output: {exc}"
 
 
 def normalized(name, result):
     item = comparable(result)
-    for key in ("prepare", "archive", "archive_v1", "archive_v2", "clean_ci", "initial", "listing"):
-        if key in result:
+    for key in PHASE_KEYS:
+        if key in result and isinstance(result[key], dict):
             item[key] = comparable(result[key])
+    for key in ("clean_ci_state", "prepare_state", "broken_symlinks"):
+        if key in result:
+            item[key] = result[key]
     if "archive" in result:
         for key in ("tar_sha256", "tgz_sha256", "members"):
             item[key] = result.get(key)
     if name in ("install", "ci", "tarball", "multi-install", "reinstall", "uninstall"):
-        for view in (item, *(item.get(k, {}) for k in ("prepare", "clean_ci", "listing"))):
-            if "stdout" in view:
-                view["stdout"] = view["stdout"].replace(result["cwd"], "<cwd>")
+        cwd = result.get("cwd", "")
+        if cwd:
+            for view in (item, *(item.get(k, {}) for k in CWD_STDOUT_PHASES)):
+                if isinstance(view, dict) and isinstance(view.get("stdout"), str):
+                    view["stdout"] = view["stdout"].replace(cwd, "<cwd>")
     return item
 
 
@@ -333,25 +595,26 @@ def compare(name, reference, candidate):
     problem = reference_failure(name, reference)
     if problem:
         return "NOT_RUN", problem
-    if candidate["exit"] == 125:
-        return "NOT_RUN", "Landlock guard unavailable"
-    if candidate["status"] != "EXIT":
-        return candidate["status"], "npm process did not exit normally"
-    if "phase" in candidate:
-        return "FAIL", candidate["phase"]
-    for key in ("generated", "archive", "listing", "initial"):
-        if key in candidate and candidate[key]["status"] != "EXIT":
-            return candidate[key]["status"], key + " did not exit normally"
-        if key in candidate and candidate[key]["exit"] != 0:
-            return "FAIL", key + " exited with an error"
-    if "archive_error" in candidate:
-        return "FAIL", "invalid package archive"
+    cand_phase = phase_problem(name, candidate)
+    if cand_phase:
+        return cand_phase
+    try:
+        invariant_error = validate_case_invariants(name, candidate)
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+        return "FAIL", f"malformed candidate output: {exc}"
+    if invariant_error:
+        return "FAIL", invariant_error
     expected = normalized(name, reference)
     actual = normalized(name, candidate)
     changed = [k for k in sorted(expected.keys() | actual.keys()) if expected.get(k) != actual.get(k)]
     if not changed:
         return "PASS", ""
-    if "ERR_NOT_IMPLEMENTED" in candidate["stderr"]:
+    stderr_parts = [candidate.get("stderr", "")]
+    for key in PHASE_KEYS:
+        step = candidate.get(key)
+        if isinstance(step, dict) and isinstance(step.get("stderr"), str):
+            stderr_parts.append(step["stderr"])
+    if "ERR_NOT_IMPLEMENTED" in "\n".join(stderr_parts):
         return "UNSUPPORTED", ", ".join(changed)
     return ("FAIL" if "exit" in changed else "DIFF"), ", ".join(changed)
 
@@ -375,7 +638,7 @@ def main():
     report = {"mode": "native", "reference": {"version": NODE, "commit": COMMIT, "sha256": sha256(opts.node)},
               "runtime_sha256": sha256(opts.runtime), "npm_version": NPM, "npm_tree_sha256": NPM_TREE,
               "env": {**ENV, "TMPDIR": "<cwd>"},
-              "normalization": "Install and ci JSON include absolute package paths. Substitute their temporary workspace in stdout.",
+              "normalization": "Install, ci, and ls JSON include absolute package paths. Substitute only their temporary workspace (<cwd>) in stdout.",
               "tests": []}
     with tempfile.TemporaryDirectory(prefix="node-mbt-npm-") as tmp:
         root = Path(tmp)
@@ -395,14 +658,18 @@ def main():
         for name in opts.cases or CASES:
             files = contents(name)
             reference, candidate = None, None
+            ref_problem = None
             if report["guard"]["status"] == "PASS":
                 reference = execute(root, opts, name, opts.node, files)
                 candidate = execute(root, opts, name, opts.runtime, files)
+                ref_problem = reference_failure(name, reference)
                 status, reason = compare(name, reference, candidate)
             else:
                 status, reason = "NOT_RUN", "guard unavailable"
-            row = {"name": "npm/" + name, "status": status, "reason": reason, "input": files,
-                   "reference": reference, "candidate": candidate}
+            row = {"name": "npm/" + name, "status": status, "reason": reason,
+                   "reference_status": "FAIL" if ref_problem else ("PASS" if reference is not None else "NOT_RUN"),
+                   "reference_reason": ref_problem,
+                   "input": files, "reference": reference, "candidate": candidate}
             report["tests"].append(row)
             print(f"{status:11} {row['name']} {reason}".rstrip(), flush=True)
     report["summary"] = dict(Counter(item["status"] for item in report["tests"]))
