@@ -530,7 +530,7 @@ function makeKnownDiffVerifyReport() {
           'stream-apps': { PASS: 4 },
           tls: { PASS: 56 },
           'tls-apps': { PASS: 63 },
-          upstream: { PASS: 1351, SKIP: 1, CANDIDATE_SKIP: 1, DIFF: 1 },
+          upstream: { PASS: 1359, SKIP: 1, CANDIDATE_SKIP: 1, DIFF: 1 },
           utilities: { PASS: 64 },
           wasm: { PASS: 16 },
           web: { PASS: 34 },
@@ -548,7 +548,7 @@ function makeKnownDiffVerifyReport() {
           landlock: { PASS: 9 },
           'program-name': { PASS: 5 },
           repeated: { PASS: 9 },
-          official: { PASS: 1351, SKIP: 1, CANDIDATE_SKIP: 1, DIFF: 1 },
+          official: { PASS: 1359, SKIP: 1, CANDIDATE_SKIP: 1, DIFF: 1 },
           'webpack-cache': { PASS: 16 },
           'zip-interop': { PASS: 3 },
           'standalone-policy': { PASS: 1 },
@@ -627,7 +627,7 @@ test('known-diff gate (positive): SKIP-only exceptions with both commands exit 0
   const scenario = makeKnownDiffVerifyReport();
   const summary = scenario.verifyReport.summary;
   summary.suites = makeAllPassSuites();
-  summary.suites.upstream = { PASS: 1353, SKIP: 1 };
+  summary.suites.upstream = { PASS: 1361, SKIP: 1 };
   summary.suites['dsh-compat'] = { PASS: 5, SKIP: 1 };
   summary.totals = totalsFromSuites(summary.suites);
   summary.exceptions = summary.exceptions.filter(e => e.status === 'SKIP');

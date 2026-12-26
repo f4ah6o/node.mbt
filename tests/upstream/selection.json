@@ -111,6 +111,14 @@
     "group": "stream",
     "sha256": "5d485fbaccaac566ea5e4e4ad7bd0aa018ca9d64c949c4cdd802db30a7843424"
   },
+  "test-async-hooks-execution-async-resource-await.js": {
+    "group": "diagnostics",
+    "sha256": "d3456ff398eab4afaa57c596f79bad6a13d6d2292d9ee1399e3840a2096924d8"
+  },
+  "test-async-hooks-execution-async-resource.js": {
+    "group": "diagnostics",
+    "sha256": "a0da479d8d328c47f1de56004afb20c8b4081896901d7bc3f5490da25a18ab0a"
+  },
   "test-async-hooks-prevent-double-destroy.js": {
     "group": "stream",
     "sha256": "46576bb15f52fb5b06291192208e1acc96cc053d9e794cbd69db7f1e52c65d1c"
@@ -831,6 +839,10 @@
     "group": "stream",
     "sha256": "9e89e78df87e9e204e8ddc2e3a86445d5e830a2c3686b4d41dd9f9e436b4357a"
   },
+  "test-events-uncaught-exception-stack.js": {
+    "group": "utilities",
+    "sha256": "51914968366cb27af3ca2d41001283d183c78c627807b5d1febb01ee4dbb3911"
+  },
   "test-eventsource-disabled.js": {
     "group": "web",
     "sha256": "525c6a924f170de182369dd8e825ca77ce5ebc65b305252e871384a645314386"
@@ -951,6 +963,10 @@
     "group": "fs",
     "sha256": "8fa081832b4e7d83ff83fcee883d91e69f742ac1d3bc1835659551eea73c7535"
   },
+  "test-fs-chmod.js": {
+    "group": "fs",
+    "sha256": "e7dc59a7a92bee3a12c06a736b64cd3a61077c8bbe05b96152550c63d3a09e21"
+  },
   "test-fs-chown-negative-one.js": {
     "group": "fs",
     "sha256": "b2b6c1f36a5ffaa959888770f55f4a14ac851fe5d6542f9df6350db26f273820"
@@ -970,6 +986,10 @@
   "test-fs-constants.js": {
     "group": "fs",
     "sha256": "e5d6bdd69c91449d8a818cdd1a87be6e8f50cbad970f66360befd031c6bef29e"
+  },
+  "test-fs-copyfile-respect-permissions.js": {
+    "group": "fs",
+    "sha256": "e0d465d1e7795f1743112565e40120610caa8929b1a94f62458d83666239d32e"
   },
   "test-fs-cp-async-async-filter-function.mjs": {
     "group": "fs-copy",
@@ -1410,6 +1430,10 @@
     "group": "fs-copy",
     "sha256": "0cc9b5599871a85faf8de90314351c60dbd10b4d250fe3d8652eecf73982d73b",
     "copy_fixtures": true
+  },
+  "test-fs-empty-readStream.js": {
+    "group": "fs",
+    "sha256": "810d739ce31273ae3fa044e8461d9bb1a5742df84a3701889108606cab23ca06"
   },
   "test-fs-existssync-false.js": {
     "group": "fs",
@@ -2423,6 +2447,10 @@
   "test-module-children.js": {
     "group": "module-hooks",
     "sha256": "c9450a04c76ca16191d734d5e813053da356266f1fd8e8b9c5ac41bc4f8b143f"
+  },
+  "test-module-circular-symlinks.js": {
+    "group": "module-hooks",
+    "sha256": "3ba344a8bf9b9f3bbb2d0366fb43417de064bedc85a5a0f8c881122285e9f05b"
   },
   "test-module-hooks-create-require-with-url.mjs": {
     "group": "module-hooks",
@@ -4581,6 +4609,10 @@
     "group": "utilities",
     "sha256": "2ddc0d48be3874a4530d7f0bef23831e18ba909f8052784b5c4f7ea4f2091bc4"
   },
+  "test-util-emit-experimental-warning.js": {
+    "group": "utilities",
+    "sha256": "e6bdab959d1f5e774df4b4c77526d3a8d3cafe03c1a9448d984bcf55a18449ba"
+  },
   "test-util-exception-with-host-port.js": {
     "group": "utilities",
     "sha256": "c223627a46fb11fb7780dff4bd471ce3f617474d4f84d3dbfa55576f7b77db3b"
@@ -4604,6 +4636,10 @@
   "test-util-inspect-getters-accessing-this.js": {
     "group": "utilities",
     "sha256": "7e8f55a19321e2dfeca5868d4ad498371894debed6d8bcf5b2a3af9c3126ce8f"
+  },
+  "test-util-inspect-long-running.js": {
+    "group": "utilities",
+    "sha256": "40992d84e063d8a40e966a69ca5cb8357a39728344ae125f6eb337e82386881d"
   },
   "test-util-inspect-regexp.js": {
     "group": "utilities",
