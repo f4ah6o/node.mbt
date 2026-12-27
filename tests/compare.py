@@ -580,21 +580,87 @@ async function main() {
       const r = await waitSpawnAbort({ signal: combined, _onReady: () => c2.abort('any-reason') }, 'ready')
       out.push(`A11 errs=${r.errors.join('|')} sig=${r.sig} killed=${r.killed}`)
     }
-    // A12: incomplete signal-like objects must throw ERR_INVALID_ARG_TYPE without spawning
+    // A12: invalid signal values throw ERR_INVALID_ARG_TYPE before spawn;
+    // duck objects follow Node.js v26.15.0 validateAbortSignal ('aborted' in signal)
     for (const [label, val] of [
-      ['aborted-false', { aborted: false }],
+      ['null', null],
+      ['num', 123],
+      ['obj', {}],
+    ]) {
+      for (const [api, fn] of [['spawn', spawn], ['execFile', execFile]]) {
+        const marker = path.join(process.cwd(), `a12-inv-${api}-${label}.marker`)
+        markers.push(marker)
+        try {
+          const c = fn(process.execPath, ['-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)},'1')`], { signal: val, stdio: 'ignore' })
+          if (c) {
+            liveChildren.add(c)
+            await new Promise(resolve => {
+              c.on('error', () => {})
+              c.once('close', () => { liveChildren.delete(c); resolve() })
+            })
+          }
+          out.push(`A12-inv ${api} ${label} unexpected-no-throw spawned=${fs.existsSync(marker)}`)
+        } catch (e) {
+          out.push(`A12-inv ${api} ${label} throw=${fmtErr(e)} spawned=${fs.existsSync(marker)}`)
+        }
+      }
+    }
+    // A12 duck objects: { aborted: false } throws TypeError (no code) on addEventListener;
+    // { aborted: true } and { aborted: 'yes', addEventListener() {} } return ChildProcess and abort with ABORT_ERR
+    for (const [api, fn] of [['spawn', spawn], ['execFile', execFile]]) {
+      try {
+        const c = fn(process.execPath, ['-e', ''], { signal: { aborted: false }, stdio: 'ignore' })
+        if (c) {
+          liveChildren.add(c)
+          await new Promise(resolve => {
+            c.on('error', () => {})
+            c.once('close', () => { liveChildren.delete(c); resolve() })
+          })
+        }
+        out.push(`A12 ${api} aborted-false unexpected-no-throw`)
+      } catch (e) {
+        out.push(`A12 ${api} aborted-false throw=${fmtErr(e)}`)
+      }
+    }
+    for (const [label, val] of [
       ['aborted-true', { aborted: true }],
       ['bad-aborted', { aborted: 'yes', addEventListener() {} }],
     ]) {
-      for (const [api, fn] of [['spawn', spawn], ['execFile', execFile]]) {
-        const marker = path.join(process.cwd(), `a12-${api}-${label}.marker`)
-        markers.push(marker)
-        try {
-          fn(process.execPath, ['-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)},'1')`], { signal: val, stdio: 'ignore' })
-          out.push(`A12 ${api} ${label} unexpected-no-throw spawned=${fs.existsSync(marker)}`)
-        } catch (e) {
-          out.push(`A12 ${api} ${label} throw=${fmtErr(e)} spawned=${fs.existsSync(marker)}`)
-        }
+      // spawn with duck aborted signal
+      {
+        const res = await new Promise(resolve => {
+          const errs = []
+          let c
+          try {
+            c = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { signal: val, stdio: 'ignore' })
+          } catch (e) {
+            resolve(`throw=${fmtErr(e)}`)
+            return
+          }
+          liveChildren.add(c)
+          c.on('error', e => errs.push(fmtErr(e)))
+          c.once('close', (code, sig) => {
+            liveChildren.delete(c)
+            resolve(`returned errs=${errs.join('|')} sig=${sig} killed=${c.killed}`)
+          })
+        })
+        out.push(`A12 spawn ${label} ${res}`)
+      }
+      // execFile with duck aborted signal
+      {
+        const res = await new Promise(resolve => {
+          let c
+          try {
+            c = execFile(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { signal: val }, err => {
+              if (c) liveChildren.delete(c)
+              resolve(`returned err=${fmtErr(err)} killed=${c ? c.killed : false}`)
+            })
+            if (c) liveChildren.add(c)
+          } catch (e) {
+            resolve(`throw=${fmtErr(e)}`)
+          }
+        })
+        out.push(`A12 execFile ${label} ${res}`)
       }
     }
   } finally {
