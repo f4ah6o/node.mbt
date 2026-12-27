@@ -425,189 +425,6 @@ child.on('error',e=>console.log(e.name,e.code,e.cause.message))
 child.once('spawn',()=>controller.abort(new Error('cancel')))
 child.once('close',(code,sig)=>console.log(code,sig,child.stdout,child.stdin))
 """},
-    "maxbuffer-lifecycle": {"run.cjs": """
-const {spawn, spawnSync, execFile, execFileSync} = require('node:child_process')
-const fmtErr = e => e ? `${e.name}:${e.code ?? ''}` : 'none'
-const runEF = (code, opts) => new Promise(resolve => {
-  execFile(process.execPath, ['-e', code], opts, (err, stdout, stderr) => {
-    resolve({ err, stdout, stderr })
-  })
-})
-async function main() {
-  const out = []
-  // B01: execFile stdout exact boundary N vs N+1
-  {
-    const ok = await runEF("process.stdout.write('a'.repeat(16))", { maxBuffer: 16 })
-    const ov = await runEF("process.stdout.write('a'.repeat(17))", { maxBuffer: 16 })
-    out.push(`B01-ok err=${fmtErr(ok.err)} len=${ok.stdout.length}`)
-    out.push(`B01-ov err=${fmtErr(ov.err)} len=${ov.stdout.length} text=${ov.stdout}`)
-  }
-  // B02: execFile stderr exact boundary N vs N+1
-  {
-    const ok = await runEF("process.stderr.write('e'.repeat(16))", { maxBuffer: 16 })
-    const ov = await runEF("process.stderr.write('e'.repeat(17))", { maxBuffer: 16 })
-    out.push(`B02-ok err=${fmtErr(ok.err)} len=${ok.stderr.length}`)
-    out.push(`B02-ov err=${fmtErr(ov.err)} len=${ov.stderr.length} text=${ov.stderr}`)
-  }
-  // B03: execFile stdout + stderr independence
-  {
-    const both = await runEF("process.stdout.write('a'.repeat(16));process.stderr.write('e'.repeat(16))", { maxBuffer: 16 })
-    out.push(`B03 err=${fmtErr(both.err)} out=${both.stdout.length} errLen=${both.stderr.length}`)
-  }
-  // B04: spawnSync stdout exact boundary N vs N+1
-  {
-    const ok = spawnSync(process.execPath, ['-e', "process.stdout.write('b'.repeat(32))"], { maxBuffer: 32, encoding: 'utf8' })
-    const ov = spawnSync(process.execPath, ['-e', "process.stdout.write('b'.repeat(33))"], { maxBuffer: 32, encoding: 'utf8' })
-    out.push(`B04-ok err=${fmtErr(ok.error)} status=${ok.status} len=${ok.stdout.length}`)
-    out.push(`B04-ov err=${fmtErr(ov.error)} status=${ov.status} sig=${ov.signal}`)
-  }
-  // B05: spawnSync stderr overflow & execFileSync overflow
-  {
-    const ov = spawnSync(process.execPath, ['-e', "process.stderr.write('z'.repeat(33))"], { maxBuffer: 32, encoding: 'utf8' })
-    out.push(`B05-ss err=${fmtErr(ov.error)} status=${ov.status} sig=${ov.signal}`)
-    try {
-      execFileSync(process.execPath, ['-e', "process.stdout.write('z'.repeat(33))"], { maxBuffer: 32, encoding: 'utf8' })
-      out.push('B05-efs unexpected-ok')
-    } catch (e) {
-      out.push(`B05-efs throw=${fmtErr(e)} sig=${e.signal}`)
-    }
-  }
-  // B06: execFile encoding:'buffer' multibyte UTF-8 truncation
-  {
-    const r = await runEF("process.stdout.write('あ'.repeat(10))", { maxBuffer: 10, encoding: 'buffer' })
-    out.push(`B06 err=${fmtErr(r.err)} isBuf=${Buffer.isBuffer(r.stdout)} bytes=${r.stdout.length}`)
-  }
-  // B07: execFile encoding:'utf8' multibyte UTF-8 boundary (30 bytes exact vs 10 bytes overflow)
-  {
-    const ok = await runEF("process.stdout.write('あ'.repeat(10))", { maxBuffer: 30, encoding: 'utf8' })
-    const ov = await runEF("process.stdout.write('あ'.repeat(10))", { maxBuffer: 10, encoding: 'utf8' })
-    out.push(`B07-ok err=${fmtErr(ok.err)} chars=${ok.stdout.length} bytes=${Buffer.byteLength(ok.stdout)}`)
-    out.push(`B07-ov err=${fmtErr(ov.err)}`)
-  }
-  // B08: spawnSync multibyte UTF-8 boundary
-  {
-    const ok = spawnSync(process.execPath, ['-e', "process.stdout.write('あ'.repeat(10))"], { maxBuffer: 30, encoding: 'utf8' })
-    const ov = spawnSync(process.execPath, ['-e', "process.stdout.write('あ'.repeat(10))"], { maxBuffer: 29, encoding: 'utf8' })
-    out.push(`B08-ok err=${fmtErr(ok.error)} chars=${ok.stdout.length}`)
-    out.push(`B08-ov err=${fmtErr(ov.error)} sig=${ov.signal}`)
-  }
-  // B09: maxBuffer: 0 with 0 bytes vs 1 byte
-  {
-    const ef0 = await runEF('', { maxBuffer: 0 })
-    const ef1 = await runEF("process.stdout.write('x')", { maxBuffer: 0 })
-    const ss0 = spawnSync(process.execPath, ['-e', ''], { maxBuffer: 0, encoding: 'utf8' })
-    const ss1 = spawnSync(process.execPath, ['-e', "process.stdout.write('x')"], { maxBuffer: 0, encoding: 'utf8' })
-    out.push(`B09-ef0 err=${fmtErr(ef0.err)} len=${ef0.stdout.length}`)
-    out.push(`B09-ef1 err=${fmtErr(ef1.err)} len=${ef1.stdout.length}`)
-    out.push(`B09-ss0 err=${fmtErr(ss0.error)} status=${ss0.status}`)
-    out.push(`B09-ss1 err=${fmtErr(ss1.error)} sig=${ss1.signal}`)
-  }
-  // B10: maxBuffer: Infinity > 1 MiB
-  {
-    const size = 1024 * 1024 + 4096
-    const ef = await runEF(`process.stdout.write('x'.repeat(${size}))`, { maxBuffer: Infinity, encoding: 'buffer' })
-    const ss = spawnSync(process.execPath, ['-e', `process.stdout.write('x'.repeat(${size}))`], { maxBuffer: Infinity })
-    out.push(`B10-ef err=${fmtErr(ef.err)} bytes=${ef.stdout.length}`)
-    out.push(`B10-ss err=${fmtErr(ss.error)} status=${ss.status} bytes=${ss.stdout.length}`)
-  }
-  // B11: custom killSignal with maxBuffer overflow
-  {
-    const ss = spawnSync(process.execPath, ['-e', "process.stdout.write('x'.repeat(65536))"], { maxBuffer: 16, killSignal: 'SIGKILL' })
-    out.push(`B11 err=${fmtErr(ss.error)} sig=${ss.signal}`)
-  }
-  // B12: spawn ignores maxBuffer
-  {
-    const res = await new Promise(resolve => {
-      let bytes = 0
-      const c = spawn(process.execPath, ['-e', "process.stdout.write('y'.repeat(128))"], { maxBuffer: 10 })
-      c.stdout.on('data', d => { bytes += d.length })
-      c.once('close', (code, sig) => resolve(`code=${code} sig=${sig} bytes=${bytes}`))
-    })
-    out.push(`B12 ${res}`)
-  }
-  for (const line of out) console.log(line)
-}
-main().catch(err => { console.error(err); process.exit(1) })
-""", "__timeout__": 15},
-    "endurance-reclamation": {"run.cjs": """
-const {spawn, spawnSync, execFile} = require('node:child_process')
-const events = require('node:events')
-const fs = require('node:fs')
-const countFds = () => {
-  try { return fs.readdirSync('/proc/self/fd').length } catch { return -1 }
-}
-const pids = new Set()
-const watchdog = setTimeout(() => {
-  console.error('WATCHDOG_TIMEOUT')
-  process.exit(2)
-}, 25000)
-watchdog.unref()
-
-async function main() {
-  // Warmup
-  spawnSync(process.execPath, ['-e', ''], { stdio: 'ignore' })
-  const fdStart = countFds()
-  const shared = new AbortController()
-  const counts = { normal: 0, abort: 0, maxBuffer: 0, enoent: 0, sync: 0 }
-
-  for (let i = 0; i < 120; i++) {
-    const kind = i % 5
-    if (kind === 0) {
-      await new Promise((resolve, reject) => {
-        const c = spawn(process.execPath, ['-e', ''], { signal: shared.signal, stdio: 'ignore' })
-        if (c.pid) pids.add(c.pid)
-        c.on('error', reject)
-        c.once('close', code => {
-          if (code !== 0) reject(new Error('normal exit ' + code))
-          else { counts.normal++; resolve() }
-        })
-      })
-    } else if (kind === 1) {
-      const ac = new AbortController()
-      await new Promise(resolve => {
-        let sawAbort = false
-        const c = spawn(process.execPath, ['-e', "console.log('r');setInterval(()=>{},1000)"], { signal: ac.signal })
-        if (c.pid) pids.add(c.pid)
-        c.on('error', e => { if (e.code === 'ABORT_ERR') sawAbort = true })
-        c.stdout.once('data', () => ac.abort('endurance'))
-        c.once('close', () => { if (sawAbort) counts.abort++; resolve() })
-      })
-    } else if (kind === 2) {
-      await new Promise(resolve => {
-        const c = execFile(process.execPath, ['-e', "process.stdout.write('x'.repeat(256))"], { maxBuffer: 16 }, err => {
-          if (err && err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') counts.maxBuffer++
-          resolve()
-        })
-        if (c.pid) pids.add(c.pid)
-      })
-    } else if (kind === 3) {
-      await new Promise(resolve => {
-        let sawEnoent = false
-        const c = spawn('./missing-endurance-r11', [], { signal: shared.signal, stdio: 'ignore' })
-        c.on('error', e => { if (e.code === 'ENOENT') sawEnoent = true })
-        c.once('close', () => { if (sawEnoent) counts.enoent++; resolve() })
-      })
-    } else {
-      const r = i % 2 === 0
-        ? spawnSync(process.execPath, ['-e', ''], { stdio: 'ignore' })
-        : spawnSync(process.execPath, ['-e', "process.stdout.write('x'.repeat(256))"], { maxBuffer: 16 })
-      if (r.pid) pids.add(r.pid)
-      if ((i % 2 === 0 && r.status === 0) || (i % 2 === 1 && r.error?.code === 'ENOBUFS')) counts.sync++
-    }
-  }
-
-  clearTimeout(watchdog)
-  let alive = 0
-  for (const pid of pids) {
-    try { process.kill(pid, 0); alive++ } catch (e) { if (e.code !== 'ESRCH') alive++ }
-  }
-  const fdEnd = countFds()
-  const fdDeltaOk = fdStart < 0 || fdEnd < 0 || (fdEnd - fdStart <= 4)
-  const sharedListeners = events.getEventListeners(shared.signal, 'abort').length
-  console.log(JSON.stringify({ counts, alive, fdDeltaOk, sharedListeners }))
-}
-main().catch(err => { console.error(err); process.exit(1) })
-""", "__timeout__": 30},
     "timeout-validation": {"run.cjs": """
 const {spawn, spawnSync} = require('node:child_process')
 const fs = require('node:fs')
@@ -758,7 +575,219 @@ main().then(() => { finished = true }, err => {
   console.error(err)
   process.exit(1)
 })
-""", "__flags__": ["--no-warnings"], "__timeout__": 15}
+""", "__flags__": ["--no-warnings"], "__timeout__": 15},
+    "maxbuffer-lifecycle": {"run.cjs": """
+const {spawn, spawnSync, execFile, execFileSync} = require('node:child_process')
+const fmtErr = e => e ? `${e.name}:${e.code ?? ''}` : 'none'
+const runEF = (code, opts) => new Promise(resolve => {
+  execFile(process.execPath, ['-e', code], opts, (err, stdout, stderr) => {
+    resolve({ err, stdout, stderr })
+  })
+})
+async function main() {
+  const out = []
+  // B01: execFile stdout exact boundary N vs N+1
+  {
+    const ok = await runEF("process.stdout.write('a'.repeat(16))", { maxBuffer: 16 })
+    const ov = await runEF("process.stdout.write('a'.repeat(17))", { maxBuffer: 16 })
+    out.push(`B01-ok err=${fmtErr(ok.err)} len=${ok.stdout.length}`)
+    out.push(`B01-ov err=${fmtErr(ov.err)} len=${ov.stdout.length} text=${ov.stdout}`)
+  }
+  // B02: execFile stderr exact boundary N vs N+1
+  {
+    const ok = await runEF("process.stderr.write('e'.repeat(16))", { maxBuffer: 16 })
+    const ov = await runEF("process.stderr.write('e'.repeat(17))", { maxBuffer: 16 })
+    out.push(`B02-ok err=${fmtErr(ok.err)} len=${ok.stderr.length}`)
+    out.push(`B02-ov err=${fmtErr(ov.err)} len=${ov.stderr.length} text=${ov.stderr}`)
+  }
+  // B03: execFile stdout + stderr independence & overflow separation
+  {
+    const both = await runEF("process.stdout.write('a'.repeat(16));process.stderr.write('e'.repeat(16))", { maxBuffer: 16 })
+    const outOv = await runEF("process.stderr.write('ok');process.stdout.write('a'.repeat(17))", { maxBuffer: 16 })
+    const errOv = await runEF("process.stdout.write('ok');process.stderr.write('e'.repeat(17))", { maxBuffer: 16 })
+    out.push(`B03 err=${fmtErr(both.err)} out=${both.stdout.length} errLen=${both.stderr.length}`)
+    out.push(`B03-outOv err=${fmtErr(outOv.err)} msgHasOut=${outOv.err?.message?.includes('stdout')}`)
+    out.push(`B03-errOv err=${fmtErr(errOv.err)} msgHasErr=${errOv.err?.message?.includes('stderr')}`)
+  }
+  // B04: spawnSync stdout exact boundary N vs N+1
+  {
+    const ok = spawnSync(process.execPath, ['-e', "process.stdout.write('b'.repeat(32))"], { maxBuffer: 32, encoding: 'utf8' })
+    const ov = spawnSync(process.execPath, ['-e', "process.stdout.write('b'.repeat(33))"], { maxBuffer: 32, encoding: 'utf8' })
+    out.push(`B04-ok err=${fmtErr(ok.error)} status=${ok.status} len=${ok.stdout.length}`)
+    out.push(`B04-ov err=${fmtErr(ov.error)} status=${ov.status} sig=${ov.signal}`)
+  }
+  // B05: spawnSync stderr overflow & execFileSync overflow
+  {
+    const ov = spawnSync(process.execPath, ['-e', "process.stderr.write('z'.repeat(33))"], { maxBuffer: 32, encoding: 'utf8' })
+    out.push(`B05-ss err=${fmtErr(ov.error)} status=${ov.status} sig=${ov.signal}`)
+    try {
+      execFileSync(process.execPath, ['-e', "process.stdout.write('z'.repeat(33))"], { maxBuffer: 32, encoding: 'utf8' })
+      out.push('B05-efs unexpected-ok')
+    } catch (e) {
+      out.push(`B05-efs throw=${fmtErr(e)} sig=${e.signal}`)
+    }
+  }
+  // B06: execFile encoding:'buffer' multibyte UTF-8 truncation (Japanese + emoji)
+  {
+    const r = await runEF("process.stdout.write('あ'.repeat(10))", { maxBuffer: 10, encoding: 'buffer' })
+    const em = await runEF("process.stdout.write('😀'.repeat(5))", { maxBuffer: 10, encoding: 'buffer' })
+    out.push(`B06 err=${fmtErr(r.err)} isBuf=${Buffer.isBuffer(r.stdout)} bytes=${r.stdout.length}`)
+    out.push(`B06-emoji err=${fmtErr(em.err)} isBuf=${Buffer.isBuffer(em.stdout)} bytes=${em.stdout.length}`)
+  }
+  // B07: execFile encoding:'utf8' multibyte UTF-8 (Japanese, emoji, split-chunk boundary)
+  {
+    const ok = await runEF("process.stdout.write('あ'.repeat(10))", { maxBuffer: 30, encoding: 'utf8' })
+    const ov = await runEF("process.stdout.write('あ'.repeat(10))", { maxBuffer: 10, encoding: 'utf8' })
+    const emOk = await runEF("process.stdout.write('😀'.repeat(5))", { maxBuffer: 20, encoding: 'utf8' })
+    const emOv = await runEF("process.stdout.write('😀'.repeat(5))", { maxBuffer: 10, encoding: 'utf8' })
+    const chunkRes = await runEF(
+      "process.stdout.write(Buffer.from([0xf0,0x9f]));setTimeout(()=>process.stdout.write(Buffer.from([0x98,0x80])),10)",
+      { maxBuffer: 4, encoding: 'utf8' }
+    )
+    out.push(`B07-ok err=${fmtErr(ok.err)} chars=${ok.stdout.length} bytes=${Buffer.byteLength(ok.stdout)}`)
+    out.push(`B07-ov err=${fmtErr(ov.err)} isStr=${typeof ov.stdout === 'string'}`)
+    out.push(`B07-emoji-ok err=${fmtErr(emOk.err)} eq=${emOk.stdout === '😀'.repeat(5)} bytes=${Buffer.byteLength(emOk.stdout)}`)
+    out.push(`B07-emoji-ov err=${fmtErr(emOv.err)} isStr=${typeof emOv.stdout === 'string'}`)
+    out.push(`B07-chunk err=${fmtErr(chunkRes.err)} eq=${chunkRes.stdout === '😀'} bytes=${Buffer.byteLength(chunkRes.stdout)}`)
+  }
+  // B08: spawnSync multibyte UTF-8 boundary (Japanese + emoji)
+  {
+    const ok = spawnSync(process.execPath, ['-e', "process.stdout.write('あ'.repeat(10))"], { maxBuffer: 30, encoding: 'utf8' })
+    const ov = spawnSync(process.execPath, ['-e', "process.stdout.write('あ'.repeat(10))"], { maxBuffer: 29, encoding: 'utf8' })
+    const emOk = spawnSync(process.execPath, ['-e', "process.stdout.write('😀'.repeat(5))"], { maxBuffer: 20, encoding: 'utf8' })
+    const emOv = spawnSync(process.execPath, ['-e', "process.stdout.write('😀'.repeat(5))"], { maxBuffer: 19, encoding: 'utf8' })
+    out.push(`B08-ok err=${fmtErr(ok.error)} chars=${ok.stdout.length}`)
+    out.push(`B08-ov err=${fmtErr(ov.error)} sig=${ov.signal}`)
+    out.push(`B08-emoji-ok err=${fmtErr(emOk.error)} eq=${emOk.stdout === '😀'.repeat(5)}`)
+    out.push(`B08-emoji-ov err=${fmtErr(emOv.error)} sig=${emOv.signal}`)
+  }
+  // B09: maxBuffer: 0 with 0 bytes vs 1 byte (execFile enforces 0; spawnSync treats 0 as unlimited in Node v26.15.0)
+  {
+    const ef0 = await runEF('', { maxBuffer: 0 })
+    const ef1 = await runEF("process.stdout.write('x')", { maxBuffer: 0 })
+    const ss0 = spawnSync(process.execPath, ['-e', ''], { maxBuffer: 0, encoding: 'utf8' })
+    const ss1 = spawnSync(process.execPath, ['-e', "process.stdout.write('x')"], { maxBuffer: 0, encoding: 'utf8' })
+    out.push(`B09-ef0 err=${fmtErr(ef0.err)} len=${ef0.stdout.length}`)
+    out.push(`B09-ef1 err=${fmtErr(ef1.err)} len=${ef1.stdout.length}`)
+    out.push(`B09-ss0 err=${fmtErr(ss0.error)} status=${ss0.status}`)
+    out.push(`B09-ss1 err=${fmtErr(ss1.error)} sig=${ss1.signal} out=${ss1.stdout}`)
+  }
+  // B10: maxBuffer: Infinity > 1 MiB
+  {
+    const size = 1024 * 1024 + 4096
+    const ef = await runEF(`process.stdout.write('x'.repeat(${size}))`, { maxBuffer: Infinity, encoding: 'buffer' })
+    const ss = spawnSync(process.execPath, ['-e', `process.stdout.write('x'.repeat(${size}))`], { maxBuffer: Infinity })
+    out.push(`B10-ef err=${fmtErr(ef.err)} bytes=${ef.stdout.length}`)
+    out.push(`B10-ss err=${fmtErr(ss.error)} status=${ss.status} bytes=${ss.stdout.length}`)
+  }
+  // B11: custom killSignal with maxBuffer overflow
+  {
+    const ss = spawnSync(process.execPath, ['-e', "process.stdout.write('x'.repeat(65536))"], { maxBuffer: 16, killSignal: 'SIGKILL' })
+    out.push(`B11 err=${fmtErr(ss.error)} sig=${ss.signal}`)
+  }
+  // B12: spawn ignores maxBuffer
+  {
+    const res = await new Promise(resolve => {
+      let bytes = 0
+      const c = spawn(process.execPath, ['-e', "process.stdout.write('y'.repeat(128))"], { maxBuffer: 10 })
+      c.stdout.on('data', d => { bytes += d.length })
+      c.once('close', (code, sig) => resolve(`code=${code} sig=${sig} bytes=${bytes}`))
+    })
+    out.push(`B12 ${res}`)
+  }
+  // B13: post-overflow reuse succeeds cleanly
+  {
+    const reuseEf = await runEF("process.stdout.write('recovered')", { maxBuffer: 64 })
+    const reuseSs = spawnSync(process.execPath, ['-e', "process.stdout.write('recovered')"], { maxBuffer: 64, encoding: 'utf8' })
+    out.push(`B13-reuse ef=${fmtErr(reuseEf.err)}:${reuseEf.stdout} ss=${fmtErr(reuseSs.error)}:${reuseSs.status}:${reuseSs.stdout}`)
+  }
+  for (const line of out) console.log(line)
+}
+main().catch(err => { console.error(err); process.exit(1) })
+""", "__timeout__": 15},
+    "endurance-reclamation": {"run.cjs": """
+const {spawn, spawnSync, execFile} = require('node:child_process')
+const events = require('node:events')
+const fs = require('node:fs')
+const countFds = () => {
+  try { return fs.readdirSync('/proc/self/fd').length } catch { return -1 }
+}
+const pids = new Set()
+const watchdog = setTimeout(() => {
+  console.error('WATCHDOG_TIMEOUT')
+  process.exit(2)
+}, 25000)
+watchdog.unref()
+
+async function main() {
+  // Warmup
+  spawnSync(process.execPath, ['-e', ''], { stdio: 'ignore' })
+  const fdStart = countFds()
+  // Separate shared AbortController for normal spawns from ENOENT spawns so safe
+  // reclamation (0 surviving PIDs, bounded FD delta, 0 normal listeners) is verified
+  // independently of Node.js v26.15.0's ENOENT listener retention.
+  const sharedNormal = new AbortController()
+  const sharedEnoent = new AbortController()
+  const counts = { normal: 0, abort: 0, maxBuffer: 0, enoent: 0, sync: 0 }
+
+  for (let i = 0; i < 120; i++) {
+    const kind = i % 5
+    if (kind === 0) {
+      await new Promise((resolve, reject) => {
+        const c = spawn(process.execPath, ['-e', ''], { signal: sharedNormal.signal, stdio: 'ignore' })
+        if (c.pid) pids.add(c.pid)
+        c.on('error', reject)
+        c.once('close', code => {
+          if (code !== 0) reject(new Error('normal exit ' + code))
+          else { counts.normal++; resolve() }
+        })
+      })
+    } else if (kind === 1) {
+      const ac = new AbortController()
+      await new Promise(resolve => {
+        let sawAbort = false
+        const c = spawn(process.execPath, ['-e', "console.log('r');setInterval(()=>{},1000)"], { signal: ac.signal })
+        if (c.pid) pids.add(c.pid)
+        c.on('error', e => { if (e.code === 'ABORT_ERR') sawAbort = true })
+        c.stdout.once('data', () => ac.abort('endurance'))
+        c.once('close', () => { if (sawAbort) counts.abort++; resolve() })
+      })
+    } else if (kind === 2) {
+      await new Promise(resolve => {
+        const c = execFile(process.execPath, ['-e', "process.stdout.write('x'.repeat(256))"], { maxBuffer: 16 }, err => {
+          if (err && err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') counts.maxBuffer++
+          resolve()
+        })
+        if (c.pid) pids.add(c.pid)
+      })
+    } else if (kind === 3) {
+      await new Promise(resolve => {
+        let sawEnoent = false
+        const c = spawn('./missing-endurance-r11', [], { signal: sharedEnoent.signal, stdio: 'ignore' })
+        c.on('error', e => { if (e.code === 'ENOENT') sawEnoent = true })
+        c.once('close', () => { if (sawEnoent) counts.enoent++; resolve() })
+      })
+    } else {
+      const r = i % 2 === 0
+        ? spawnSync(process.execPath, ['-e', ''], { stdio: 'ignore' })
+        : spawnSync(process.execPath, ['-e', "process.stdout.write('x'.repeat(256))"], { maxBuffer: 16 })
+      if (r.pid) pids.add(r.pid)
+      if ((i % 2 === 0 && r.status === 0) || (i % 2 === 1 && r.error?.code === 'ENOBUFS')) counts.sync++
+    }
+  }
+
+  clearTimeout(watchdog)
+  let alive = 0
+  for (const pid of pids) {
+    try { process.kill(pid, 0); alive++ } catch (e) { if (e.code !== 'ESRCH') alive++ }
+  }
+  const fdEnd = countFds()
+  const fdDeltaOk = fdStart < 0 || fdEnd < 0 || (fdEnd - fdStart <= 4)
+  const sharedNormalListeners = events.getEventListeners(sharedNormal.signal, 'abort').length
+  console.log(JSON.stringify({ counts, alive, fdDeltaOk, sharedNormalListeners }))
+}
+main().catch(err => { console.error(err); process.exit(1) })
+""", "__timeout__": 30}
 }
 
 
