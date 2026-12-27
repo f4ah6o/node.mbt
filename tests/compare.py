@@ -425,6 +425,187 @@ child.on('error',e=>console.log(e.name,e.code,e.cause.message))
 child.once('spawn',()=>controller.abort(new Error('cancel')))
 child.once('close',(code,sig)=>console.log(code,sig,child.stdout,child.stdin))
 """},
+    "abort-lifecycle": {"run.cjs": """
+const {spawn, execFile} = require('node:child_process')
+const {promisify} = require('node:util')
+const events = require('node:events')
+const fs = require('node:fs')
+const path = require('node:path')
+const execFileAsync = promisify(execFile)
+const fmtErr = e => e ? `${e.name}:${e.code ?? ''}` : 'none'
+const liveChildren = new Set()
+const markers = []
+const reclaim = () => {
+  for (const c of liveChildren) { try { c.kill('SIGKILL') } catch {} }
+  liveChildren.clear()
+}
+const watchdog = setTimeout(() => {
+  reclaim()
+  console.error('WATCHDOG_TIMEOUT')
+  process.exit(2)
+}, 10000)
+watchdog.unref()
+
+function waitSpawnAbort(opts, trigger) {
+  return new Promise(resolve => {
+    const errors = []
+    let spawned = false
+    const c = spawn(process.execPath, ['-e', "console.log('ready');setInterval(()=>{},1000)"], opts)
+    liveChildren.add(c)
+    c.on('spawn', () => { spawned = true })
+    c.on('error', e => errors.push(`${e.name}:${e.code}:${e.cause instanceof Error ? e.cause.name + ':' + e.cause.message : String(e.cause)}`))
+    if (trigger === 'ready') {
+      c.stdout.once('data', () => opts._onReady())
+    }
+    c.once('close', (code, sig) => {
+      liveChildren.delete(c)
+      resolve({ spawned, errors, code, sig, killed: c.killed })
+    })
+  })
+}
+
+async function main() {
+  const out = []
+  try {
+    // A01: running spawn aborted mid-flight with Error reason
+    {
+      const ac = new AbortController()
+      const r = await waitSpawnAbort({ signal: ac.signal, _onReady: () => ac.abort(new Error('stop-a01')) }, 'ready')
+      out.push(`A01 spawned=${r.spawned} errs=${r.errors.join('|')} code=${r.code} sig=${r.sig} killed=${r.killed} listeners=${events.getEventListeners(ac.signal, 'abort').length}`)
+    }
+    // A02: already-aborted signal passed to spawn & execFile
+    {
+      const sig = AbortSignal.abort(new Error('pre-a02'))
+      const r = await waitSpawnAbort({ signal: sig }, 'none')
+      out.push(`A02-spawn errs=${r.errors.join('|')} code=${r.code} sig=${r.sig} killed=${r.killed}`)
+      const ef = await new Promise(resolve => {
+        let calls = 0
+        execFile(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { signal: sig }, err => {
+          calls++
+          resolve(`calls=${calls} err=${fmtErr(err)} cause=${err?.cause?.message}`)
+        })
+      })
+      out.push(`A02-execFile ${ef}`)
+    }
+    // A03: custom killSignal (string and numeric)
+    {
+      const ac1 = new AbortController()
+      const r1 = await waitSpawnAbort({ signal: ac1.signal, killSignal: 'SIGKILL', _onReady: () => ac1.abort('ks-str') }, 'ready')
+      out.push(`A03-str errs=${r1.errors.join('|')} sig=${r1.sig} killed=${r1.killed}`)
+      const ac2 = new AbortController()
+      const r2 = await waitSpawnAbort({ signal: ac2.signal, killSignal: 9, _onReady: () => ac2.abort('ks-num') }, 'ready')
+      out.push(`A03-num errs=${r2.errors.join('|')} sig=${r2.sig} killed=${r2.killed}`)
+    }
+    // A04: execFile callback + promisify aborted mid-flight
+    {
+      const ac1 = new AbortController()
+      const cbRes = await new Promise(resolve => {
+        let calls = 0
+        const c = execFile(process.execPath, ['-e', "console.log('ready');setInterval(()=>{},1000)"], { signal: ac1.signal }, (err, stdout, stderr) => {
+          calls++
+          resolve(`calls=${calls} err=${fmtErr(err)} cause=${err?.cause?.message} out=${stdout.trim()} errOut=${stderr.trim()}`)
+        })
+        c.stdout.once('data', () => ac1.abort(new Error('ef-cb')))
+      })
+      out.push(`A04-cb ${cbRes}`)
+      const ac2 = new AbortController()
+      const p = execFileAsync(process.execPath, ['-e', "console.log('ready');setInterval(()=>{},1000)"], { signal: ac2.signal })
+      p.child.stdout.once('data', () => ac2.abort(new Error('ef-prom')))
+      try {
+        await p
+        out.push('A04-prom unexpected-resolve')
+      } catch (e) {
+        out.push(`A04-prom err=${fmtErr(e)} cause=${e.cause?.message} out=${e.stdout.trim()}`)
+      }
+    }
+    // A05: abort after natural exit emits no error
+    {
+      const ac = new AbortController()
+      const errors = []
+      const res = await new Promise(resolve => {
+        const c = spawn(process.execPath, ['-e', 'process.exit(0)'], { signal: ac.signal, stdio: 'ignore' })
+        c.on('error', e => errors.push(fmtErr(e)))
+        c.once('close', (code, sig) => {
+          ac.abort(new Error('too-late'))
+          setImmediate(() => resolve(`code=${code} sig=${sig} errs=${errors.length} listeners=${events.getEventListeners(ac.signal, 'abort').length}`))
+        })
+      })
+      out.push(`A05 ${res}`)
+    }
+    // A06: repeated abort() calls emit only once
+    {
+      const ac = new AbortController()
+      const r = await waitSpawnAbort({
+        signal: ac.signal,
+        _onReady: () => { ac.abort('first'); ac.abort('second') },
+      }, 'ready')
+      out.push(`A06 count=${r.errors.length} errs=${r.errors.join('|')} sig=${r.sig}`)
+    }
+    // A07: already-aborted signal + nonexistent binary (ENOENT vs ABORT_ERR priority)
+    {
+      const sig = AbortSignal.abort(new Error('pre-a07'))
+      const res = await new Promise(resolve => {
+        const errs = []
+        const c = spawn('./definitely-missing-r11-bin', [], { signal: sig, stdio: 'ignore' })
+        c.on('error', e => errs.push(fmtErr(e)))
+        c.once('close', (code, s) => resolve(`errs=${errs.join('|')} code=${code} sig=${s}`))
+      })
+      out.push(`A07 ${res}`)
+    }
+    // A08 & A09: listener cleanup across 10 sequential spawns sharing one AbortController, then 11th aborted
+    {
+      const ac = new AbortController()
+      for (let i = 0; i < 10; i++) {
+        await new Promise(resolve => {
+          const c = spawn(process.execPath, ['-e', ''], { signal: ac.signal, stdio: 'ignore' })
+          c.once('close', resolve)
+        })
+      }
+      const after10 = events.getEventListeners(ac.signal, 'abort').length
+      const r = await waitSpawnAbort({ signal: ac.signal, _onReady: () => ac.abort('eleventh') }, 'ready')
+      const afterAbort = events.getEventListeners(ac.signal, 'abort').length
+      out.push(`A08-A09 after10=${after10} afterAbort=${afterAbort} errs=${r.errors.join('|')} sig=${r.sig}`)
+    }
+    // A10: AbortSignal.timeout
+    {
+      const sig = AbortSignal.timeout(50)
+      const r = await waitSpawnAbort({ signal: sig }, 'none')
+      out.push(`A10 errs=${r.errors.join('|')} sig=${r.sig} killed=${r.killed}`)
+    }
+    // A11: AbortSignal.any
+    {
+      const c1 = new AbortController()
+      const c2 = new AbortController()
+      const combined = AbortSignal.any([c1.signal, c2.signal])
+      const r = await waitSpawnAbort({ signal: combined, _onReady: () => c2.abort('any-reason') }, 'ready')
+      out.push(`A11 errs=${r.errors.join('|')} sig=${r.sig} killed=${r.killed}`)
+    }
+    // A12: incomplete signal-like objects must throw ERR_INVALID_ARG_TYPE without spawning
+    for (const [label, val] of [
+      ['aborted-false', { aborted: false }],
+      ['aborted-true', { aborted: true }],
+      ['bad-aborted', { aborted: 'yes', addEventListener() {} }],
+    ]) {
+      for (const [api, fn] of [['spawn', spawn], ['execFile', execFile]]) {
+        const marker = path.join(process.cwd(), `a12-${api}-${label}.marker`)
+        markers.push(marker)
+        try {
+          fn(process.execPath, ['-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)},'1')`], { signal: val, stdio: 'ignore' })
+          out.push(`A12 ${api} ${label} unexpected-no-throw spawned=${fs.existsSync(marker)}`)
+        } catch (e) {
+          out.push(`A12 ${api} ${label} throw=${fmtErr(e)} spawned=${fs.existsSync(marker)}`)
+        }
+      }
+    }
+  } finally {
+    clearTimeout(watchdog)
+    reclaim()
+    for (const m of markers) fs.rmSync(m, { force: true })
+  }
+  for (const line of out) console.log(line)
+}
+main().catch(err => { console.error(err); process.exit(1) })
+""", "__timeout__": 15},
     "timeout-validation": {"run.cjs": """
 const {spawn, spawnSync} = require('node:child_process')
 const fs = require('node:fs')
