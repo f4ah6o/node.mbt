@@ -27,7 +27,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential binutils python3 curl ca-certificates xz-utils \
+            build-essential binutils python3 perl curl ca-certificates xz-utils \
             libuv1-dev libssl-dev libnghttp2-dev libbrotli-dev libzstd-dev libicu-dev \
             openssl strace
 
@@ -120,6 +120,13 @@ jobs:
             build/addon/node_api.h \
             build/addon/js_native_api.h \
             build/compat-zlib/manifest.json \
+            build/compat-uv/libuv.a \
+            build/compat-uv/manifest.json \
+            build/compat-uv/include/uv.h \
+            build/compat-uv/include/uv/version.h \
+            build/compat-openssl/libssl.a \
+            build/compat-openssl/libcrypto.a \
+            build/compat-openssl/manifest.json \
             build/sqlite/manifest.json \
             build/amaro; do
             test -e "$p" || { echo "ERROR: missing required verify/audit input: $p" >&2; exit 1; }
@@ -131,6 +138,13 @@ jobs:
             build/addon/node_api.h \
             build/addon/js_native_api.h \
             build/compat-zlib/manifest.json \
+            build/compat-uv/libuv.a \
+            build/compat-uv/manifest.json \
+            build/compat-uv/include/uv.h \
+            build/compat-uv/include/uv/version.h \
+            build/compat-openssl/libssl.a \
+            build/compat-openssl/libcrypto.a \
+            build/compat-openssl/manifest.json \
             build/sqlite/manifest.json \
             > build-out/verify-inputs.sha256
 
@@ -140,6 +154,7 @@ jobs:
           name: node-mbt-normal-candidate
           path: |
             dist/node-mbt
+            dist/node-mbt.manifest.json
             build/node-mbt.browser.js
             build-out/
           retention-days: 3
@@ -153,6 +168,8 @@ jobs:
             build/host.a
             build/addon/
             build/compat-zlib/
+            build/compat-uv/
+            build/compat-openssl/
             build/sqlite/
             build/amaro/
           retention-days: 3
@@ -177,7 +194,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential binutils python3 curl ca-certificates xz-utils \
+            build-essential binutils python3 perl curl ca-certificates xz-utils \
             libuv1-dev libssl-dev libnghttp2-dev libbrotli-dev libzstd-dev libicu-dev \
             openssl strace
 
@@ -423,7 +440,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential binutils python3 curl ca-certificates xz-utils \
+            build-essential binutils python3 perl curl ca-certificates xz-utils \
             libuv1-dev libssl-dev libnghttp2-dev libbrotli-dev libzstd-dev libicu-dev \
             openssl strace
 

@@ -1,6 +1,7 @@
 // Each thread owns its QuickJS context and libuv loop. Cross-thread queues
 // contain serialized values and retained shared stores, never JS handles.
 #include "host.h"
+#include "net.h"
 #include <dlfcn.h>
 #include <errno.h>
 #include <math.h>
@@ -11,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <unistd.h>
 
 void nm_retain_shared(void *bytes);
 void nm_release_shared(void *bytes);
@@ -70,6 +72,8 @@ typedef struct {
 typedef struct {
     int32_t fd;
     int64_t lease;
+    uint32_t reservation, received;
+    int copy;
 } FileTicket;
 
 typedef struct {
@@ -93,7 +97,7 @@ struct Port {
     Agent *owner;
     Port *next, *peer, *in_transit_to;
     Packet *head, *tail;
-    bool enabled, referenced, control;
+    bool enabled, referenced, control, closing;
     char *topic;
     size_t topic_length;
 };
@@ -110,7 +114,7 @@ struct Worker {
     atomic_bool cancelled, cpu_requested;
     CpuUsage cpu;
     uint32_t id;
-    bool online, done, exhausted, cpu_ready, heap_requested;
+    bool online, done, exhausted, cpu_ready, heap_requested, has_failure_status;
     int status;
 };
 
@@ -120,7 +124,7 @@ struct Agent {
     uv_loop_t *loop;
     uint64_t loop_start;
     JSContext *ctx;
-    JSValue dispatch;
+    JSValue dispatch, failure;
     AsyncWait *first_wait, *last_wait;
     LockRequest *revoked;
     Worker *workers;
@@ -347,10 +351,18 @@ static void update_reference(void) {
     else uv_unref((uv_handle_t *)&local->signal);
 }
 
+static void discard_files(Packet *packet) {
+    if (packet->file_count) nm_fs_discard(packet);
+    for (size_t i = 0; i < packet->file_count; ++i) {
+        FileTicket *item = &packet->files[i];
+        if (item->reservation && item->copy >= 0) close(item->copy);
+    }
+    free(packet->files);
+}
+
 static void free_packet(Packet *packet) {
     if (!packet) return;
-    if (packet->file_count) nm_fs_discard(packet);
-    free(packet->files);
+    discard_files(packet);
     for (size_t i = 0; i < packet->store_count; i++)
         nm_release_shared(packet->stores[i]);
     free(packet->stores);
@@ -615,6 +627,18 @@ static int collect_files(JSContext *ctx, Packet *packet, JSValueConst files) {
         JSValue lease = JS_GetPropertyUint32(ctx, ticket, 1);
         rc = JS_ToInt32(ctx, &packet->files[i].fd, fd);
         if (!rc) rc = JS_ToInt64(ctx, &packet->files[i].lease, lease);
+        /* File leases are non-zero. A TCP reservation carries its own
+           loop-local id instead, and never goes through fs adoption. */
+        if (!rc && !packet->files[i].lease) {
+            JSValue id = JS_GetPropertyUint32(ctx, ticket, 2);
+            rc = JS_ToUint32(ctx, &packet->files[i].reservation, id);
+            JS_FreeValue(ctx, id);
+            if (!rc && !packet->files[i].reservation) {
+                JS_ThrowTypeError(ctx, "Invalid socket reservation");
+                rc = -1;
+            }
+            packet->files[i].copy = -1;
+        }
         JS_FreeValue(ctx, lease);
         JS_FreeValue(ctx, fd);
         JS_FreeValue(ctx, ticket);
@@ -626,8 +650,15 @@ static int collect_files(JSContext *ctx, Packet *packet, JSValueConst files) {
 
 static bool transfer_files(Packet *packet) {
     for (size_t i = 0; i < packet->file_count; ++i) {
-        FileTicket file = packet->files[i];
-        if (nm_fs_transfer(local->ctx, file.fd, file.lease, packet) < 0) {
+        FileTicket *file = &packet->files[i];
+        int rc;
+        if (file->reservation) {
+            file->copy = nm_net_dup_reservation(local->ctx, file->reservation, file->fd);
+            rc = file->copy;
+        } else {
+            rc = nm_fs_transfer(local->ctx, file->fd, file->lease, packet);
+        }
+        if (rc < 0) {
             nm_fs_rollback(local->ctx, packet);
             return false;
         }
@@ -639,7 +670,14 @@ static JSValue adopt_files(JSContext *ctx, Packet *packet) {
     JSValue files = JS_NewArray(ctx);
     if (JS_IsException(files)) return files;
     for (size_t i = 0; i < packet->file_count; ++i) {
-        int fd = packet->files[i].fd;
+        FileTicket *file = &packet->files[i];
+        if (file->reservation) {
+            JSValue info = nm_net_receive_reservation(ctx, file->copy, &file->received);
+            file->copy = -1;
+            if (JS_IsException(info) || JS_SetPropertyUint32(ctx, files, i, info) < 0) goto fail;
+            continue;
+        }
+        int fd = file->fd;
         int64_t lease = nm_fs_adopt(ctx, fd, packet);
         if (!lease) {
             JS_ThrowTypeError(ctx, "FileHandle became unavailable during transfer");
@@ -657,6 +695,10 @@ static JSValue adopt_files(JSContext *ctx, Packet *packet) {
     packet->file_count = 0;
     return files;
 fail:
+    for (size_t i = 0; i < packet->file_count; ++i) {
+        uint32_t id = packet->files[i].received;
+        if (id) nm_net_drop_reservation(ctx, id);
+    }
     JS_FreeValue(ctx, files);
     return JS_EXCEPTION;
 }
@@ -666,7 +708,7 @@ fail:
 static bool transfer_ports(Packet *packet, uint32_t *indices, Port *src, Port *to) {
     for (size_t i = 0; i < packet->port_count; i++) {
         Port *p = lookup(indices[i]);
-        if (!p || p == src || p->control) return false;
+        if (!p || p == src || p->control || p->closing) return false;
         for (Port *target = to; target; target = target->in_transit_to)
             if (target == p) return false;
         for (size_t j = 0; j < i; j++)
@@ -741,8 +783,7 @@ BIND(move_files) {
         if (transfer_files(&packet)) result = adopt_files(ctx, &packet);
         else JS_ThrowTypeError(ctx, "Invalid FileHandle transfer");
     }
-    if (packet.file_count) nm_fs_discard(&packet);
-    free(packet.files);
+    discard_files(&packet);
     return result;
 }
 
@@ -885,14 +926,13 @@ static bool drop_requests(LockRequest **first, LockRequest **last, int32_t id) {
     return removed;
 }
 
-// id == 0 removes every request for a departing agent. AbortSignal can only
-// cancel a pending request. A concurrent grant wins if it acquired gate first.
-static int release_locks(int32_t id, bool pending_only) {
+// id == 0 removes every request for a departing agent.
+static int release_locks(int32_t id) {
     if (drop_requests(&local->revoked, NULL, id) && id) return -1;
     for (ResourceLock **slot = &locks; *slot;) {
         ResourceLock *group = *slot;
         bool removed = drop_requests(&group->first, &group->last, id);
-        if (!pending_only && drop_requests(&group->held, NULL, id)) removed = true;
+        if (drop_requests(&group->held, NULL, id)) removed = true;
         if (removed) {
             bool removed_group = trim_locks(slot);
             if (id) return 1;
@@ -905,11 +945,10 @@ static int release_locks(int32_t id, bool pending_only) {
 
 BIND(release_lock) {
     int32_t id;
-    if (argc < 2 || JS_ToInt32(ctx, &id, argv[0]) < 0 || id <= 0)
+    if (argc < 1 || JS_ToInt32(ctx, &id, argv[0]) < 0 || id <= 0)
         return JS_ThrowTypeError(ctx, "Invalid lock request");
-    bool pending_only = JS_ToBool(ctx, argv[1]);
     pthread_mutex_lock(&gate);
-    int result = release_locks(id, pending_only);
+    int result = release_locks(id);
     pthread_mutex_unlock(&gate);
     return JS_NewInt32(ctx, result);
 }
@@ -1053,6 +1092,17 @@ BIND(broadcast) {
     return ok ? JS_UNDEFINED : JS_ThrowOutOfMemory(ctx);
 }
 
+// The main thread looks up the destination before JS transfer-list and
+// payload getters run. Do not keep a pointer across those callbacks.
+BIND(has_thread) {
+    uint32_t id;
+    if (JS_ToUint32(ctx, &id, argv[0])) return JS_EXCEPTION;
+    pthread_mutex_lock(&gate);
+    bool present = find_inbox(id) != NULL;
+    pthread_mutex_unlock(&gate);
+    return JS_NewBool(ctx, present);
+}
+
 BIND(post_to_thread) {
     uint32_t id, sequence;
     if (JS_ToUint32(ctx, &id, argv[0]) || JS_ToUint32(ctx, &sequence, argv[1]))
@@ -1192,19 +1242,18 @@ BIND(change_port) {
             case 1: port->referenced = true; break;
             case 2: port->referenced = false; break;
             case 3:
+                if (port->closing) break;
                 port->enabled = true;
                 if (port->head || !port->peer) notify(local);
                 break;
             case 4: port->enabled = false; break;
             case 5:
-                // A close from inside dispatch finishes the already queued
-                // messages, but no further remote writes can join the batch.
-                if (port->peer) {
-                    port->peer->peer = NULL;
-                    notify(port->peer->owner);
-                    port->peer = NULL;
-                }
-                port->enabled = false;
+            case 6:
+                // Suppress new dispatches, except for the remainder of
+                // an already running receive loop. Keep both ends paired
+                // until JS processes the handle's close callback.
+                port->closing = true;
+                if (action == 5) port->enabled = false;
                 break;
         }
     }
@@ -1226,7 +1275,7 @@ BIND(send_port) {
     }
     pthread_mutex_lock(&gate);
     Port *src = lookup(id);
-    Port *to = src ? src->peer : NULL;
+    Port *to = src && !src->closing ? src->peer : NULL;
     bool connected = to != NULL;
     bool self_target = false;
     if (to) {
@@ -1266,6 +1315,19 @@ static void cancel(Worker *w) {
     notify(w->child);
 }
 
+// Only the child writes these fields until run_worker publishes done under
+// the gate. The exit listeners can replace the default exception status,
+// including with zero, before the parent receives the error and exit events.
+BIND(worker_failure) {
+    int32_t code;
+    if (JS_ToInt32(ctx, &code, argv[0]) < 0) return JS_EXCEPTION;
+    current->status = code;
+    current->has_failure_status = true;
+    JS_FreeValue(ctx, local->failure);
+    local->failure = JS_DupValue(ctx, argv[1]);
+    return JS_UNDEFINED;
+}
+
 static void run_worker(void *data) {
     Worker *w = current = data;
     void *engine = nm_open_raw(w->argv, w->argv_length);
@@ -1289,7 +1351,8 @@ static void run_worker(void *data) {
         discard(w->child_end);
         w->child_end = NULL;
     }
-    w->status = atomic_load_explicit(&w->cancelled, memory_order_acquire) ? 1 : status;
+    if (atomic_load_explicit(&w->cancelled, memory_order_acquire)) w->status = 1;
+    else if (!w->has_failure_status) w->status = status;
     w->done = true;
     notify(w->parent);
     pthread_mutex_unlock(&gate);
@@ -1543,10 +1606,11 @@ BIND(poll_worker) {
             }
             goto ready;
         }
-        if (!p->peer && !p->head && !p->control) {
+        if (p->closing && !p->head) p->enabled = false;
+        if (!p->peer && !p->head && !p->control && !p->closing) {
             id = p->id;
-            discard(p);
-            kind = "close";
+            p->closing = true;
+            kind = "closing";
             goto ready;
         }
     }
@@ -1590,9 +1654,9 @@ ready:
     return result;
 }
 
-int nm_worker_error(JSContext *ctx, JSValueConst error) {
-    if (!current) return 0;
-    if (nm_worker_cancelled()) return 1;
+// Primitive throws, bootstrap failures and errors with uncloneable values
+// can arrive without a prepared JS descriptor table.
+static JSValue basic_worker_error(JSContext *ctx, JSValueConst error) {
     JSValue record = JS_NewObject(ctx);
     if (JS_IsSymbol(error)) {
         JSAtom symbol = JS_ValueToAtom(ctx, error);
@@ -1611,6 +1675,19 @@ int nm_worker_error(JSContext *ctx, JSValueConst error) {
                 JS_FreeValue(ctx, field);
             }
         }
+    }
+    return record;
+}
+
+int nm_worker_error(JSContext *ctx, JSValueConst error) {
+    if (!current) return 0;
+    if (nm_worker_cancelled()) return 1;
+    JSValue record;
+    if (local && !JS_IsUndefined(local->failure)) {
+        record = local->failure;
+        local->failure = JS_UNDEFINED;
+    } else {
+        record = basic_worker_error(ctx, error);
     }
     Packet *packet = serialize(ctx, record);
     JS_FreeValue(ctx, record);
@@ -1640,7 +1717,7 @@ int nm_install_worker(JSContext *ctx, JSValueConst host) {
     }
     agent->ctx = ctx;
     agent->loop = nm_loop(ctx);
-    agent->dispatch = JS_UNDEFINED;
+    agent->dispatch = agent->failure = JS_UNDEFINED;
     int rc = uv_async_init(agent->loop, &agent->signal, dispatch);
     if (rc < 0) {
         free(agent);
@@ -1698,6 +1775,7 @@ int nm_install_worker(JSContext *ctx, JSValueConst host) {
         JSValue state = event(ctx, "startup", p->id, initial, 0);
         if (JS_IsException(state)) return -1;
         if (JS_SetPropertyStr(ctx, host, "workerState", state) < 0 ||
+            nm_bind(ctx, host, "workerFailure", worker_failure, 2) < 0 ||
             JS_SetPropertyStr(ctx, host, "threadId", JS_NewUint32(ctx, current->id)) < 0)
             return -1;
     }
@@ -1710,9 +1788,10 @@ int nm_install_worker(JSContext *ctx, JSValueConst host) {
         {"workerLoop", loop_times, 1}, {"uvMetricsInfo", loop_events, 1},
         {"workerTerminate", terminate_worker, 1}, {"workerPoll", poll_worker, 0},
         {"workerSubscribe", subscribe, 1}, {"workerBroadcast", broadcast, 2},
-        {"workerPost", post_to_thread, 5}, {"workerAck", acknowledge_thread, 3},
+        {"workerHasThread", has_thread, 1}, {"workerPost", post_to_thread, 5},
+        {"workerAck", acknowledge_thread, 3},
         {"workerEnv", worker_environment, 3},
-        {"workerLock", request_lock, 5}, {"workerUnlock", release_lock, 2},
+        {"workerLock", request_lock, 5}, {"workerUnlock", release_lock, 1},
         {"workerLockEvent", next_lock_event, 0}, {"workerLocks", query_locks, 0},
     };
     for (size_t i = 0; i < sizeof(methods)/sizeof(methods[0]); i++)
@@ -1734,7 +1813,7 @@ void nm_shutdown_worker(JSContext *ctx) {
     }
     pthread_mutex_lock(&gate);
     local->closing = true;
-    release_locks(0, false);
+    release_locks(0);
     Agent **slot = &agents;
     while (*slot && *slot != local) slot = &(*slot)->next;
     if (*slot) *slot = local->next;
@@ -1759,6 +1838,7 @@ void nm_shutdown_worker(JSContext *ctx) {
     while (local->ports) discard(local->ports);
     pthread_mutex_unlock(&gate);
     JS_FreeValue(ctx, local->dispatch);
+    JS_FreeValue(ctx, local->failure);
     uv_close((uv_handle_t *)&local->signal, release_agent);
     local = NULL;
 }

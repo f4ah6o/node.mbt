@@ -51,6 +51,12 @@ dist/node-mbt "$SEMVER" -r '^3.0.0' 2.0.0
 `child_process.fork` は標準で同じ独立実行ファイルを起動します。
 `serialization: 'advanced'` では循環参照、Map、Set、BigInt、Buffer などを含むメッセージを送受信できます。
 実際の子プロセス間で JSON とバイナリの両形式を検証できます。
+非同期の stdio 配列では任意の1か所に IPC を割り当てられます。追加の pipe は双方向で、spawnSync の追加出力は output の同じ添字に入ります。
+stdio 配列の上限は4,096要素です。プロセスごとの FD 上限も適用されます。
+子の net.Socket({ fd }) が取り込めるのは、3以上で exec 時に引き継いだ接続済みの無名 UNIX ソケット対の端点に限ります。
+ファイルに転送した標準出力と標準エラーには Writable を使い、パイプには Socket を使います。標準出力の低水準の書き込みは引き続き同期式です。
+`--stack-size` と `--stack_size` は主ランタイムの QuickJS スタック上限を KiB 単位で設定します。指定できる値は 64 から 4096 までで、Worker のスタックには別の制限を使用します。
+`uid` と `gid` は実 ID と実効 ID の両方に一致する値だけを受け付けます。
 
 ```sh
 bash tests/scripts_smoke.sh --process
@@ -77,6 +83,15 @@ python3 tests/compare.py --node "$NODE26" --out /tmp/node-mbt-loader.json option
 `--experimental-test-module-mocks` で `node:test` のモジュール差し替えを有効にできます。
 `NODE_OPTIONS` から指定できる引数は `process.allowedNodeEnvironmentFlags` にあります。
 
+### 環境ファイル
+
+`--env-file=ファイル` は起動時に環境変数を読み込みます。複数のファイルに同じキーがあれば後の値を採用します。親から渡された値は空文字列でも維持します。
+`--env-file-if-exists` では、ファイルが見つからないときに標準エラーに通知して処理を続けます。
+起動時に読み込んだ `NODE_OPTIONS` は通常の許可リストに従います。設定ファイルは信頼できるものを使用してください。
+node.mbt ではスクリプト名より前のオプションだけを起動設定として読みます。Node.js v26.15.0 がスクリプト引数内の同名の指定も探索する場合には差があります。
+`process.loadEnvFile(path)` は実行中に未設定の変数を追加します。パス省略時はカレントディレクトリの `.env` を読み、起動オプションは再処理しません。
+文字列の解析だけを行う場合は `node:util` の `parseEnv` が使えます。
+
 ## ネイティブ拡張
 
 `require()` と `process.dlopen()` は Node-API の C ABI を使う拡張を読み込みます。
@@ -84,7 +99,9 @@ python3 tests/compare.py --node "$NODE26" --out /tmp/node-mbt-loader.json option
 拡張にはプロセスと同じ権限があるため、信頼できるものだけを使用してください。
 [比較試験](../tests/addon/run.py)では bufferutil、utf-8-validate、Snappy の公開エントリーポイントから実際に `.node` が選ばれたことも確認します。
 V8 と Node.js の C++ ABI、`RTLD_GLOBAL` と `RTLD_DEEPBIND` を要する拡張には未対応です。
-外部文字列は QuickJS が内部形式にコピーし、呼び出し元に `copied=true` を返します。
+Node-API の外部 Latin-1 文字列と外部 UTF-16 文字列は、呼び出し元が提供した変更不可の領域を参照し、`copied=false` を返します。
+空文字列の領域は作成中に解放します。空でない文字列のファイナライザーは所有するスレッドのキューから実行し、終了時に残る参照も解放します。
+ビルド後に `make test-external-strings` で外部領域の参照と解放を直接検査できます。
 
 ### オプトイン互換モード（`--node-mbt-compat=dsh`）
 
@@ -95,6 +112,77 @@ V8 と Node.js の C++ ABI、`RTLD_GLOBAL` と `RTLD_DEEPBIND` を要する拡�
 - 起動用 5 モジュール: `internal/modules/cjs/loader`、`internal/modules/esm/loader`、`internal/modules/helpers`、`internal/modules/esm/utils`、`internal/modules/esm/resolve`
 - HMR 用 3 モジュール: `internal/bootstrap/realm`（`internalBinding('modules')` のみに限定）、`internal/modules/package_json_reader`、`internal/modules/esm/module_map`（実 `ResolveCache`）
 - 既定モード、`--no-addons` によるネイティブ拡張の拒否、および公開 Node-API 経路の挙動は変更しません。
+
+## プロセスと警告
+
+[プロセス](../lib/process.js) の終了時は、通常終了と明示的な `process.exit()` のどちらでも `exit` リスナーが設定した最終的な `exitCode` を使います。
+明示的な終了では `process.reallyExit` を呼びます。未捕捉例外をアプリが処理したときはイベントループを継続し、中断した次の tick とマイクロタスクをコールバックの境界で再開します。
+
+[警告](../lib/warnings.js) は次の tick で `warning` イベントとして届きます。
+`--no-warnings` は既定の出力を止め、アプリが登録したリスナーには通知します。
+`--disable-warning` では警告名かコードを指定できます。`--redirect-warnings=ファイル名` または `NODE_REDIRECT_WARNINGS` はファイルへの追記を指定し、開けないときは標準エラーへ出力します。
+`--no-deprecation` は非推奨の警告を抑止します。`--throw-deprecation` は非推奨の警告を次の tick で例外として送出します。
+
+通常ビルドでは、メインスレッドで `process.env.TZ` に IANA のタイムゾーン名を設定すると、既存の Date の現地時刻、新たに作る Intl.DateTimeFormat、Temporal.Now の既定のゾーンが切り替わります。
+既存のフォーマッターは作成時のゾーンを使い続けます。タイムゾーンの別名、過去の時差や夏時間の規則はシステムの ICU のデータにも依存します。
+この処理はランタイム内の設定を更新します。ネイティブ拡張が直接参照する libc の環境は変更しません。
+
+```sh
+python3 tests/compare.py --node "$NODE26" --out /tmp/node-mbt-options.json options rejections
+python3 tests/upstream/run.py --node "$NODE26" --group process --out /tmp/node-mbt-process.json
+```
+
+## タイマーと非同期コンテキスト
+
+[タイマー](../lib/timers.js) の予約、期限順の取り出し、イベントループを維持する参照数は [MoonBit のスケジューラー](../src/runtime/scheduler.mbt) で管理します。
+`setTimeout()` と `setInterval()` は Timeout、`setImmediate()` は Immediate を返します。Timeout には `refresh()` と数値への変換があり、両方の種類で `ref()`、`unref()`、`hasRef()`、`[Symbol.dispose]()` が使えます。
+遅延時間の NaN と負数に対する警告は、通常のタイマーと Promise 版で共有し、それぞれ最初の1回だけ発行します。32ビット符号付き整数の上限を超えた場合は毎回警告します。
+
+`node:timers/promises` のタイマーと scheduler.wait は AbortSignal と ref 指定に対応します。中断時は AbortError の cause に中断理由が入ります。
+非同期コンテキストは既定で有効です。`--no-async-context-frame` では AsyncLocalStorage の従来形式でタイマーに値を関連付けます。CLI、NODE_OPTIONS、Worker の execArgv で切り替えられます。
+
+```sh
+python3 tests/compare.py --node "$NODE26" --out /tmp/node-mbt-async.json async
+python3 tests/upstream/run.py --node "$NODE26" --group timers --out /tmp/node-mbt-timers.json
+```
+
+## 同期 I/O の追跡
+
+`--trace-sync-io` を指定すると、起動時のスクリプトと直後の nextTick・Promise の処理を終えてから、同期 API の利用を標準エラーに表示します。
+`--no-trace-sync-io` で無効にできます。環境変数 NODE_OPTIONS と Worker の execArgv でも指定できます。
+ファイル操作、プロセスの同期起動、暗号処理の同期ジョブ、圧縮処理で利用します。内部のフレームとソース位置には実行エンジンによる違いがあります。
+非同期の読み書きを調べるには `--trace-event-categories=node.fs.async` を使います。一括のファイル操作では、個々のシステムコールではなくジョブ単位で開始と終了を記録します。
+
+## 暗号処理と非同期ジョブ
+
+通常版の `node:crypto` は OpenSSL のプロバイダーを使います。`getHashes()` に出る別名や `getFips()` の値は有効なプロバイダーに依存します。
+`pbkdf2` と `hkdf` は引数の部分ビューを含めて呼び出し時に入力を確保し、libuv のワーカープールで処理します。コールバックは呼び出し元のイベントループで実行します。
+`pbkdf2Sync` は Buffer、`hkdfSync` は ArrayBuffer を返します。非同期版の成功コールバックの第2引数も同じ型です。
+HKDF の info は最大 1,024 バイトで、出力長はダイジェストの長さの 255 倍までです。QuickJS の ArrayBuffer 上限を超える長さはネイティブ整数に変換する前に拒否します。
+
+[Cipheriv と Decipheriv](../lib/crypto_stream.js) は、OpenSSL の EVP コンテキストをインスタンスごとに持ちます。
+`getCiphers()` と `getCipherInfo()` は使用中のプロバイダーから方式、別名、モード、鍵長などを取得します。
+`update()` と `final()` のほか、Transform ストリームとしても利用できます。復号中の出力は、認証が成功するまで信頼できません。
+認証付き暗号では `final()` の正常終了を確認してから平文を利用してください。CCM の復号は空のメッセージでも `update()` の呼び出しが必要です。
+CryptoKey の利用時には、生成・インポート時に指定した AES の方式と encrypt または decrypt の用途を確認します。
+
+乱数の生成にも OpenSSL を使います。`randomFill` はビューの内部のオフセット、長さ、要素幅を使い、処理結果は所有元のループで反映します。長さゼロのコールバックは同期的に実行します。
+`randomInt` では、読み出し中のバッファと非同期の補充先を分けています。Web Crypto の `getRandomValues` は共有・サイズ変更可能なバッファを受け付けず、1回の呼び出しで 65,536 バイトまで処理します。
+ハッシュをストリームとして読み終えたあとも、公開メソッドの `digest()` から1回だけ結果を取得できます。HMAC で同じ処理をすると空の結果を返します。
+
+`scrypt` と `scryptSync` は OpenSSL の実装に処理を渡します。オプションの別名と競合、必要なメモリーの上限を渡す前に検証します。
+`createPrivateKey` は PEM と DER を読み込みます。暗号化された鍵の処理に渡されたパスフレーズだけを使い、端末から入力を求めません。
+公開鍵を得るときは公開情報のみを別ハンドルに保持します。
+
+[Web Crypto](../lib/webcrypto.js) では、ダイジェスト、PBKDF2 と HKDF、HMAC、AES、対応する鍵の生成・複製・入出力を実装しています。
+AES-GCM と AES-OCB は認証が成功したあとで復号結果を渡します。鍵の利用権限は、JavaScript から変更できる metadata とは別に保存します。
+非対称鍵は生成、getPublicKey による公開鍵の取得と SPKI・PKCS8 の出力に対応しています。すべての署名・暗号化・鍵共有の処理をサポートしているわけではありません。
+プロバイダーが SHAKE だけに対応する環境での cSHAKE は、関数名とカスタマイズ文字列がいずれも空の場合に限ります。
+非抽出の CryptoKey から KeyObject への変換は引き続き拒否します。
+
+```sh
+python3 tests/compare.py --node "$NODE26" --out /tmp/node-mbt-crypto.json crypto
+```
 
 ## SQLite と保存先
 
@@ -130,7 +218,7 @@ python3 tests/compare.py --node "$NODE26" --out /tmp/node-mbt-sqlite.json sqlite
 
 ## 既知の実装差と診断契約（R3）
 
-- **外部 Latin1 文字列（`TestLatin1External`）**: QuickJS の `JSString` は文字配列を構造体末尾にインライン保持するため、`native/addon_values.h` の `node_api_create_external_string_latin1` / `utf16` は Node-API 仕様どおりコピーして `*copied = true` を返し、`finalize` を即時実行します。V8 のゼロコピー外部文字列を前提とする上流 `test/js-native-api/test_string/test.js`（`TestLatin1External`）は未達（FAIL）として別集計します。
+- 外部文字列をキーにしたとき、V8 は内部化に伴い元の領域を早期に解放する場合があります。QuickJS の解放時期は参照の寿命に依存します。
 - **`Function.prototype.toString`**: 組み込み関数（`Object`・`Array`・`Math.sin` 等）、通常関数、bound 関数は Node.js v26.15.0 と一致します。bound 関数の `name` プロパティは `"bound <name>"` のままですが、`toString()` は Node.js と同じく無名の native 関数として表示します。
 - **診断ビルド（`make diag` / `NM_DUMP_LEAKS=1`）**: 終了時に `node-mbt: uv_loop_close returned <rc> (<reason>)`（成功時は `0 (OK)`）および QuickJS リーク時の構造化タグ `nm-leak: gc_type=... ref=... id=... origin=... detached=... val_tag=... mod_id=... idx=...` と `nm-leak: summary total=... truncated=...` を `stderr` へ出力します（ヒープアドレスや秘匿情報は含みません）。通常版（`dist/node-mbt`）では無効です。
 

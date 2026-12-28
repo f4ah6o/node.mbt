@@ -75,6 +75,7 @@ fn install_traces() -> Unit {
     () => lifetimes.types.clear(),
     directory_op,
     trace_sync_name,
+    trace_async_name,
   )
 }
 
@@ -124,13 +125,23 @@ fn trace_sync_name(op : String) -> String {
 }
 
 ///|
+fn trace_async_name(op : String) -> String {
+  match op {
+    "readFileJob" => "read"
+    "writeFileJob" => "write"
+    _ => op
+  }
+}
+
+///|
 extern "js" fn bind_trace_operations(
   init : (Int32, String) -> Unit,
   lookup : (Int32, Bool) -> String,
   reset : () -> Unit,
   directory : (String) -> Bool,
   sync_name : (String) -> String,
+  async_name : (String) -> String,
 ) -> Unit =
-  #| (init, lookup, reset, directory, syncName) => {
-  #|   Object.assign(globalThis.__nodeMbt.traceCore, { init, lookup, reset, directory, syncName });
+  #| (init, lookup, reset, directory, syncName, asyncName) => {
+  #|   Object.assign(globalThis.__nodeMbt.traceCore, { init, lookup, reset, directory, syncName, asyncName });
   #| }

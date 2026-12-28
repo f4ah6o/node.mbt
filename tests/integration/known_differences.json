@@ -98,14 +98,6 @@
   },
   "entries": [
     {
-      "group": "official-addon",
-      "suite": "addon-upstream",
-      "name": "js-native-api/test_string/test.js",
-      "expectedStatus": "FAIL",
-      "docRef": "docs/runtime.md",
-      "reason": "QuickJS inline JSString copies external Latin-1 strings (*copied = true) instead of zero-copy external string backing in TestLatin1External."
-    },
-    {
       "group": "standalone",
       "suite": "apps",
       "name": "protobuf/help",
@@ -180,26 +172,10 @@
     {
       "group": "standalone",
       "suite": "worker",
-      "name": "worker/broadcast",
-      "expectedStatus": "DIFF",
-      "docRef": "tests/worker/README.md",
-      "reason": "NUL byte in BroadcastChannel name is preserved by node.mbt vs truncated by Node.js v26.15.0."
-    },
-    {
-      "group": "standalone",
-      "suite": "worker",
       "name": "worker/locks-release",
       "expectedStatus": "DIFF",
       "docRef": "tests/worker/README.md",
       "reason": "node.mbt releases held locks on throw and worker termination vs Node.js v26.15.0 keeping them held/pending."
-    },
-    {
-      "group": "standalone",
-      "suite": "worker",
-      "name": "worker/locks",
-      "expectedStatus": "DIFF",
-      "docRef": "tests/worker/README.md",
-      "reason": "node.mbt preserves AsyncLocalStorage across queued locks.request vs Node.js v26.15.0 returning null."
     }
   ]
 }

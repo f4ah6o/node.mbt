@@ -97,6 +97,53 @@ test "a reserved TCP source must connect before it can read" {
 }
 
 ///|
+test "connect options can be corrected before a request starts" {
+  for reserved in [false, true] {
+    let s = new_socket()
+    if reserved {
+      assert_true(socket_step(s, "reserve"))
+    }
+    for _ in 0..<2 {
+      assert_true(socket_step(s, "prepare"))
+      assert_eq(socket_step(s, "reserved"), reserved)
+      assert_true(socket_step(s, "connecting"))
+      assert_true(socket_step(s, "pending"))
+      assert_eq(ready_state(s, true, true), "opening")
+      assert_false(socket_step(s, "read"))
+    }
+    assert_true(socket_step(s, "start"))
+    assert_false(socket_step(s, "prepare"))
+    assert_false(socket_step(s, "reserved"))
+    assert_true(socket_step(s, "retry"))
+    assert_true(socket_step(s, "prepare"))
+    assert_eq(socket_step(s, "reserved"), reserved)
+    assert_true(socket_step(s, "start"))
+    assert_true(socket_step(s, "connected"))
+    assert_false(socket_step(s, "retry"))
+    assert_false(socket_step(s, "prepare"))
+  }
+  let s = new_socket()
+  assert_true(socket_step(s, "prepare"))
+  assert_true(socket_step(s, "destroy"))
+  assert_true(socket_step(s, "close"))
+  assert_true(socket_step(s, "prepare"))
+}
+
+///|
+test "a failed address stays visible until destroy without accepting reads" {
+  let s = new_socket()
+  assert_true(socket_step(s, "start"))
+  assert_true(socket_step(s, "failed"))
+  assert_false(socket_step(s, "connecting"))
+  assert_false(socket_step(s, "pending"))
+  assert_eq(ready_state(s, true, true), "open")
+  assert_false(socket_step(s, "read"))
+  assert_false(socket_step(s, "connected"))
+  assert_true(socket_step(s, "destroy"))
+  assert_true(socket_step(s, "close"))
+}
+
+///|
 test "socket read pressure and one-shot close" {
   let s = new_socket()
   assert_true(socket_step(s, "start"))
@@ -139,6 +186,12 @@ test "TCP traffic class and keepalive units" {
   assert_eq(tcp_seconds(-1.0), 0)
   assert_eq(tcp_seconds(999.0), 0)
   assert_eq(tcp_seconds(5999.9), 5)
+  assert_eq(tcp_seconds(-2001.0), -2)
+  assert_eq(tcp_seconds(2147483648000.0), -2147483648)
+  assert_eq(tcp_seconds(-2147483649000.0), 2147483647)
+  assert_eq(tcp_seconds(4294967297000.0), 1)
+  assert_eq(tcp_seconds(0.0 / 0.0), 0)
+  assert_eq(tcp_seconds(1.0 / 0.0), 0)
 }
 
 ///|
@@ -158,6 +211,11 @@ test "BlockList maps IPv4 peers and checks arbitrary prefix lengths" {
     change_rule(rules, true, "Address", "loopback", loopback, loopback, 0),
   )
   assert_true(blocked(rules, mapped))
+  assert_true(change_rule(rules, true, "Address", "mapped", mapped, mapped, 0))
+  let labels : Array[String] = []
+  list_rules(rules, label => labels.push(label))
+  assert_eq(labels.length(), 1)
+  assert_eq(labels[0], "mapped")
   assert_true(
     change_rule(rules, false, "Address", "loopback", loopback, loopback, 0),
   )

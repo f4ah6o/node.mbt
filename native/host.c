@@ -51,6 +51,7 @@ extern const uint8_t nm_bootstrap[], nm_bootstrap_end[];
 extern const uint8_t nm_amaro[], nm_amaro_end[];
 #endif
 extern char **environ;
+extern void nm_qjs_clear_kept(JSRuntime *rt);
 
 #if NM_COMPRESS_ASSETS
 static uint8_t *nm_inflate_asset(const uint8_t *src, size_t src_len, size_t *out_len) {
@@ -307,6 +308,15 @@ static void finish_error(Engine *e, JSValueConst error, int status) {
     JSContext *ctx = e->ctx;
     if (e->stopped) return;
     if (!nm_worker_error(ctx, error)) {
+        // An exit listener can set exitCode, including zero, after the
+        // default uncaught-exception handler sets the initial status.
+        // An exception raised by the handler itself keeps its own status.
+        if (status == 1 && JS_IsObject(e->runtime)) {
+            JSValue code = call_runtime(e, "uncaughtStatus", 0, NULL);
+            if (JS_VALUE_GET_TAG(code) == JS_TAG_INT) status = JS_VALUE_GET_INT(code);
+            if (JS_IsException(code)) JS_FreeValue(ctx, JS_GetException(ctx));
+            JS_FreeValue(ctx, code);
+        }
         report(ctx, error);
         if (JS_IsObject(e->runtime)) {
             // Preserve the original exception if the trace writer fails.
@@ -607,6 +617,9 @@ static void dispose(void *opaque) {
 #endif
     if (e->ctx) nm_shutdown_child(e->ctx);
     if (e->ctx) nm_shutdown_dns(e->ctx);
+#if NM_FEAT_TLS
+    if (e->ctx) nm_shutdown_crypto(e->ctx);
+#endif
     if (e->ctx) nm_shutdown_signals(e->ctx);
     if (e->ctx) nm_shutdown_worker(e->ctx);
     if (e->ctx) nm_shutdown_fs(e->ctx);
@@ -657,6 +670,10 @@ static void dispose(void *opaque) {
 
 Engine *nm_open(moonbit_bytes_t args) {
     signal(SIGPIPE, SIG_IGN);
+#ifdef SIGXFSZ
+    // Let write(2) report EFBIG when the process file-size limit is hit.
+    signal(SIGXFSZ, SIG_IGN);
+#endif
     return nm_open_raw((const char *)args, Moonbit_array_length(args));
 }
 
@@ -770,7 +787,20 @@ int32_t nm_invoke(Engine *e, moonbit_bytes_t stage) {
         result = call_runtime(e, name, 0, NULL);
     }
     int32_t rc = 0;
-    if (JS_IsException(result) || JS_ToInt32(e->ctx, &rc, result) < 0) exception(e);
+    if (JS_IsException(result) || JS_ToInt32(e->ctx, &rc, result) < 0) {
+        exception(e);
+        // Distinguish a callback that unwound into the uncaught handler
+        // from a tick drain or beforeExit that completed normally.
+        if (atom == e->atom_ticks) {
+            // A caught nextTick error ends this checkpoint without
+            // executing the remaining Promise jobs. Drop its WeakRef
+            // roots after, not during, the uncaught exception handler.
+            if (!e->stopped) nm_qjs_clear_kept(e->rt);
+            rc = -1;
+        } else if (length == 10 && !memcmp(raw, "beforeExit", 10)) {
+            rc = -1;
+        }
+    }
     JS_FreeValue(e->ctx, result);
     return rc;
 }

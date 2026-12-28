@@ -22,6 +22,7 @@ import {
   "f4ah6o/node/web",
   "f4ah6o/node/worker",
   "f4ah6o/node/stream",
+  "f4ah6o/node/temporal",
   "f4ah6o/node/path",
 }
 

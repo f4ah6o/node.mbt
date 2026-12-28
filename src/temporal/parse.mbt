@@ -137,21 +137,23 @@ fn month_day_only(raw : String) -> Bool {
 
 ///|
 fn date_like_time(raw : String) -> Bool {
-  if raw.length() > 7 || !raw.all(c => c is ('0'..<='9') || c == '-') {
-    return false
-  }
+  // A compact time without a leading T is ambiguous even when only its
+  // prefix resembles a month-day or year-month. A trailing UTC offset
+  // doesn't disambiguate the prefix. The v26 reader treats DD=00 as
+  // ambiguous too, but only for actual months.
   let parse = () => {
     let reader = Reader::new(raw)
-    if month_day_only(raw) {
-      let month = reader.digits(2)
-      ignore(reader.take("-"))
-      let day = reader.digits(2)
-      reader.done() && day >= 1 && day <= days_in_month(1972, month)
+    let month = reader.digits(2)
+    let separated = reader.take("-")
+    let day = reader.digits(2)
+    if month >= 1 && month <= 12 && day <= days_in_month(1972, month) {
+      true
+    } else if separated {
+      false
     } else {
-      ignore(reader.digits(4))
       ignore(reader.take("-"))
-      let month = reader.digits(2)
-      reader.done() && month >= 1 && month <= 12
+      let last = reader.digits(2)
+      last >= 1 && last <= 12
     }
   }
   parse() catch {
@@ -243,7 +245,7 @@ fn parse_iso(
     (
       text.has_prefix("+") ||
       text.has_prefix("-") ||
-      text[4] == 45 ||
+      (text.length() >= 10 && text[4] == 45 && text[7] == 45) ||
       text[:8].all(c => c is ('0'..<='9'))
     )
   if kind == "time" && !looks_full {

@@ -46,6 +46,44 @@ function binary() {
   return [[...source], [...result]];
 }
 
+function strings() {
+  const api = load();
+  const held = [];
+  for (const wide of [false, true]) {
+    const inputs = ['', 'zero', 'one\0two', 'éÀÿ', 'é'.repeat(111)];
+    if (wide) inputs.push('東京🐟', '\ud83d\0🐟', '\udfff', '界'.repeat(111));
+    for (const input of inputs) {
+      for (const automatic of [false, true]) {
+        const expected = automatic ? input.split('\0')[0] : input;
+        const [value, copied] = api.externalString(input, wide, automatic);
+        held.push({value, copied, expected});
+      }
+    }
+  }
+  // Only empty values release storage at construction. Check before using
+  // the strings as keys, since each engine may internalize keys differently.
+  const empty = held.filter(item => item.expected.length === 0).length;
+  assert.equal(fs.readFileSync('finalizers.log', 'utf8'), 'S'.repeat(empty));
+  const results = [];
+  for (const {value, copied, expected} of held) {
+    assert.equal(copied, false);
+    assert.equal(value, expected);
+    assert.equal(value.length, expected.length);
+    assert.equal(JSON.stringify(value), JSON.stringify(expected));
+    assert.equal(Buffer.from(value).toString('hex'), Buffer.from(expected).toString('hex'));
+    assert.equal(value.slice(1, -1), expected.slice(1, -1));
+    assert.equal('x' + value + 'y', 'x' + expected + 'y');
+    assert.deepEqual([...value.matchAll(/./gu)].map(m => m.index),
+                     [...expected.matchAll(/./gu)].map(m => m.index));
+    assert.equal(new Map([[value, 'v']]).get(expected), 'v');
+    assert.equal({ [value]: 5 }[expected], 5);
+    results.push([copied, value.length, value.indexOf('é'), value.isWellFormed()]);
+  }
+  // exercise() also compares the contents of finalizers.log after exit.
+  globalThis.externalStrings = held.filter((_, index) => index % 2 === 0);
+  return results;
+}
+
 async function work() {
   const api = load();
   const store = new AsyncLocalStorage();
@@ -140,7 +178,7 @@ async function main() {
     parentPort.postMessage(await api.work(api.add(4, 10)));
     return;
   }
-  const tests = { basic, binary, work, thread, lifetime, loading, workers,
+  const tests = { basic, binary, strings, work, thread, lifetime, loading, workers,
     errors: () => errors(false), disabled: () => errors(true) };
   console.log(JSON.stringify(await tests[process.argv[2]]()));
 }

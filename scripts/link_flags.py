@@ -22,9 +22,16 @@ def build_flags(args: argparse.Namespace) -> list[str]:
     flags = ["build/host.a"]
     if args.wasm:
         flags.append(args.wasm_lib)
-    flags.append("-l:libuv.so.1")
+    if args.addon:
+        # Native addons may call libuv functions through its public ABI even
+        # if no built-in adapter directly references those symbols.
+        flags.extend(["-Wl,--whole-archive", "build/compat-uv/libuv.a", "-Wl,--no-whole-archive",
+                      "-Wl,--export-dynamic-symbol=uv_*"])
+    else:
+        flags.append("build/compat-uv/libuv.a")
+    flags.extend(["-ldl", "-lrt"])
     if args.tls:
-        flags.extend(["-lssl", "-lcrypto"])
+        flags.extend(["build/compat-openssl/libssl.a", "build/compat-openssl/libcrypto.a"])
     flags.append("-lresolv")
     if args.http2:
         flags.append("-lnghttp2")

@@ -2,6 +2,8 @@
 from pathlib import Path
 import sys
 from quickjs_async import adapt_async
+from quickjs_dates import adapt_dates
+from quickjs_strings import adapt_strings
 from quickjs_utilities import adapt_utilities
 from quickjs_worker import adapt_worker
 from quickjs_wasm import adapt_wasm
@@ -497,4 +499,5 @@ adapt(
 )
 source = "#ifdef NM_DUMP_LEAKS\n#define DUMP_LEAKS 1\n#endif\n" + source
 
-Path(sys.argv[2]).write_text(adapt_wasm(adapt_worker(adapt_utilities(adapt_async(source)))))
+source = adapt_wasm(adapt_worker(adapt_utilities(adapt_async(source))))
+Path(sys.argv[2]).write_text(adapt_dates(adapt_strings(source)))

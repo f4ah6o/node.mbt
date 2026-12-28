@@ -7,6 +7,11 @@ fn web_digest(label : String) -> String {
     "sha-256" => "SHA256"
     "sha-384" => "SHA384"
     "sha-512" => "SHA512"
+    "sha3-256" => "SHA3-256"
+    "sha3-384" => "SHA3-384"
+    "sha3-512" => "SHA3-512"
+    "cshake128" => "SHAKE128"
+    "cshake256" => "SHAKE256"
     _ => ""
   }
 }
@@ -102,6 +107,49 @@ fn uuid7(bytes : FixedArray[Byte], milliseconds : Double) -> String {
 }
 
 ///|
+fn cipher_iv_length(mode : String, bytes : Int32, fixed : Int32) -> Bool {
+  match mode {
+    "ccm" => bytes >= 7 && bytes <= 13
+    "ocb" => bytes >= 1 && bytes <= 15
+    "gcm" => bytes > 0
+    _ => bytes == fixed
+  }
+}
+
+///|
+/// -1 denotes an omitted option. The decryption side requires the
+/// negotiated length and never infers a shorter tag from the data.
+fn cipher_tag_length(mode : String, bytes : Int32) -> Int32 {
+  match mode {
+    "gcm" =>
+      if bytes == -1 {
+        16
+      } else if bytes == 4 || bytes == 8 || (bytes >= 12 && bytes <= 16) {
+        bytes
+      } else {
+        -1
+      }
+    "ccm" =>
+      if bytes >= 4 && bytes <= 16 && bytes % 2 == 0 {
+        bytes
+      } else {
+        -1
+      }
+    "ocb" => if bytes >= 0 && bytes <= 16 { bytes } else { -1 }
+    "chacha20-poly1305" =>
+      if bytes == -1 {
+        16
+      } else if bytes >= 1 && bytes <= 16 {
+        bytes
+      } else {
+        -1
+      }
+    "siv" | "gcm-siv" => if bytes == -1 || bytes == 16 { 16 } else { -1 }
+    _ => 0
+  }
+}
+
+///|
 extern "js" fn expose_crypto(
   web : (String) -> String,
   uuid : (FixedArray[Byte]) -> String,
@@ -111,16 +159,18 @@ extern "js" fn expose_crypto(
   size : (String, Int32) -> Int32,
   block : (String) -> Int32,
   usage : (String) -> Int32,
+  iv_length : (String, Int32, Int32) -> Bool,
+  tag_length : (String, Int32) -> Int32,
 ) -> Unit =
-  #| (web, uuid, uuid7, state, action, size, block, usage) => {
-  #|   globalThis.__nodeMbt.crypto = { web, uuid, uuid7, state, action, size, block, usage }
+  #| (web, uuid, uuid7, state, action, size, block, usage, ivLength, tagLength) => {
+  #|   globalThis.__nodeMbt.crypto = { web, uuid, uuid7, state, action, size, block, usage, ivLength, tagLength }
   #| }
 
 ///|
 fn install_crypto() -> Unit {
   expose_crypto(
     web_digest, uuid4, uuid7, hash_state, hash_action, secret_bytes, hmac_default_bits,
-    hmac_permission,
+    hmac_permission, cipher_iv_length, cipher_tag_length,
   )
 }
 
@@ -152,6 +202,10 @@ test "secret key units and HMAC operation permissions" {
 test "digest aliases are specific to the web and node APIs" {
   assert_eq(web_digest("sHa-384"), "SHA384")
   assert_eq(web_digest("SHA384"), "")
+  assert_eq(web_digest("sHa3-384"), "SHA3-384")
+  assert_eq(web_digest("SHA3-224"), "")
+  assert_eq(web_digest("cShake128"), "SHAKE128")
+  assert_eq(web_digest("SHAKE128"), "")
   let state = hash_state(false)
   assert_eq(hash_action(state, false), "ok")
   assert_eq(hash_action(state, true), "ok")
@@ -163,4 +217,24 @@ test "digest aliases are specific to the web and node APIs" {
     uuid4(FixedArray::make(16, 0xff)),
     "ffffffff-ffff-4fff-bfff-ffffffffffff",
   )
+}
+
+///|
+test "authenticated cipher lengths require a negotiated tag and valid nonce" {
+  assert_true(cipher_iv_length("gcm", 12, 12))
+  assert_false(cipher_iv_length("gcm", 0, 12))
+  assert_true(cipher_iv_length("ccm", 7, 12))
+  assert_true(cipher_iv_length("ccm", 13, 12))
+  assert_false(cipher_iv_length("ccm", 14, 12))
+  assert_false(cipher_iv_length("ocb", 16, 12))
+  assert_false(cipher_iv_length("cbc", 15, 16))
+  assert_eq(cipher_tag_length("gcm", -1), 16)
+  assert_eq(cipher_tag_length("gcm", 11), -1)
+  assert_eq(cipher_tag_length("gcm", 12), 12)
+  assert_eq(cipher_tag_length("ccm", -1), -1)
+  assert_eq(cipher_tag_length("ccm", 5), -1)
+  assert_eq(cipher_tag_length("ccm", 10), 10)
+  assert_eq(cipher_tag_length("ocb", -1), -1)
+  assert_eq(cipher_tag_length("siv", 15), -1)
+  assert_eq(cipher_tag_length("chacha20-poly1305", -1), 16)
 }

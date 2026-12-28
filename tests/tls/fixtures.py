@@ -59,7 +59,9 @@ def make_credentials(directory: Path, *, names=False, intermediate=False, expire
             openssl("req", "-new", *pair, "-keyout", role + ".key", "-out", csr,
                     "-subj", "/CN=" + subject)
             issuer = "intermediate" if intermediate and role == "server" else "ca"
-            days = "-1" if expired and role == "server" else "1"
+            # OpenSSL 3.5 rejects a negative lifetime. At zero days notAfter
+            # is the issuance time, so verification sees the leaf as expired.
+            days = "0" if expired and role == "server" else "1"
             openssl("x509", "-req", "-in", csr, "-CA", issuer + ".pem",
                     "-CAkey", str(root / (issuer + ".key")),
                     "-set_serial", serial, "-days", days, "-sha256", "-extfile", str(ext),

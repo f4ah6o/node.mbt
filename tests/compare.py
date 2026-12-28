@@ -967,16 +967,18 @@ async function main() {
   // B04: spawnSync stdout exact boundary N vs N+1
   {
     const ok = spawnSync(process.execPath, ['-e', "process.stdout.write('b'.repeat(32))"], { maxBuffer: 32, encoding: 'utf8' })
-    const ov = spawnSync(process.execPath, ['-e', "process.stdout.write('b'.repeat(33))"], { maxBuffer: 32, encoding: 'utf8' })
+    const ov = spawnSync(process.execPath, ['-e', "process.stdout.write('b'.repeat(33));setInterval(()=>{},1000)"], { maxBuffer: 32, encoding: 'utf8' })
     out.push(`B04-ok err=${fmtErr(ok.error)} status=${ok.status} len=${ok.stdout.length}`)
     out.push(`B04-ov err=${fmtErr(ov.error)} status=${ov.status} sig=${ov.signal}`)
   }
-  // B05: spawnSync stderr overflow & execFileSync overflow
+  // B05: keep overflowing children alive until maxBuffer terminates them;
+  // natural exit races would make signal null or SIGTERM nondeterministic.
+  // spawnSync stderr overflow & execFileSync overflow
   {
-    const ov = spawnSync(process.execPath, ['-e', "process.stderr.write('z'.repeat(33))"], { maxBuffer: 32, encoding: 'utf8' })
+    const ov = spawnSync(process.execPath, ['-e', "process.stderr.write('z'.repeat(33));setInterval(()=>{},1000)"], { maxBuffer: 32, encoding: 'utf8' })
     out.push(`B05-ss err=${fmtErr(ov.error)} status=${ov.status} sig=${ov.signal}`)
     try {
-      execFileSync(process.execPath, ['-e', "process.stdout.write('z'.repeat(33))"], { maxBuffer: 32, encoding: 'utf8' })
+      execFileSync(process.execPath, ['-e', "process.stdout.write('z'.repeat(33));setInterval(()=>{},1000)"], { maxBuffer: 32, encoding: 'utf8' })
       out.push('B05-efs unexpected-ok')
     } catch (e) {
       out.push(`B05-efs throw=${fmtErr(e)} sig=${e.signal}`)
@@ -1180,6 +1182,24 @@ main().catch(err => { console.error(err); process.exit(1) })
 
 
 CASES["crypto"] = {
+    "xof-defaults": {"run.cjs": """
+const {hash, createHash} = require('node:crypto')
+// Capture warning data without embedding the process-specific pid in stderr.
+process.on('warning', w => console.log(w.name, w.code, w.message))
+for (const algorithm of ['shake128','SHAKE-128','shake256','SHAKE-256','sha256']) {
+  for (const outputLength of [undefined, 0, 17, 32, 64, null, -1, 1.5, '4', NaN]) {
+    const options = {outputLength}
+    for (const run of [
+      () => hash(algorithm, 'abc', {...options,outputEncoding:'base64url'}),
+      () => createHash(algorithm, options).update('ab').update('c').digest('base64url'),
+      () => createHash(algorithm, options).update('abc').copy().digest('base64url')
+    ]) {
+      try { console.log(algorithm,outputLength,run()) }
+      catch (e) { console.log(algorithm,outputLength,e.name,e.code) }
+    }
+  }
+}
+""", "__flags__": ["--no-warnings"]},
     "hash": {"run.cjs": """
 const {createHash, hash, getHashes, createHmac} = require('node:crypto')
 const input = Buffer.from([1,2,3,4,5]).subarray(1,4)
@@ -1485,8 +1505,39 @@ CASES["inline"] = {
     "stdin-print": {"__entry__":"--print", "__stdin__":"6 * 7"},
     "repeat-eval": {"__entry__":"-p", "__args__":["1+2","-e","2+3"]},
 }
+CASES["temporal"] = runpy.run_path(str(ROOT / "tests/temporal/cases.py"))["CASES"]
 CASES["sqlite"] = runpy.run_path(str(ROOT / "tests/sqlite/cases.py"))["CASES"]
+for name in ("lifetime", "promises", "warnings", "resume", "workers"):
+    CASES["async"]["timers-" + name] = {
+        "main.cjs": (ROOT / "tests/timers" / (name + ".cjs")).read_text(encoding="utf-8"),
+    }
+# The fixture asserts the complete warning sequence without the process ID.
+CASES["async"]["timers-warnings"]["__flags__"] = ["--no-warnings"]
+CASES["async"]["weak-checkpoint"] = {
+    "main.cjs": (ROOT / "tests/process/weak-checkpoint.cjs").read_text(encoding="utf-8"),
+    "__flags__": ["--expose-internals", "--expose-gc"],
+}
+CASES["async"]["domain-stack"] = {
+    "main.cjs": (ROOT / "tests/process/domain-stack.cjs").read_text(encoding="utf-8"),
+}
+for flag in ("--async-context-frame", "--no-async-context-frame"):
+    CASES["async"]["timers-" + flag[2:]] = {
+        "main.cjs": (ROOT / "tests/timers/context.cjs").read_text(encoding="utf-8"),
+        "__flags__": ["--expose-internals", flag],
+    }
 CASES["options"] = runpy.run_path(str(ROOT / "tests/loader/options.py"))["CASES"]
+for name in ("arguments", "exit", "warnings", "environment", "redirect", "timezone", "recovery",
+             "env-file", "env-file-cli", "env-file-worker"):
+    CASES["options"]["process-" + name] = {
+        "main.cjs": (ROOT / "tests/process" / (name + ".cjs")).read_text(encoding="utf-8"),
+        "__timeout__": 25 if name in {"exit", "redirect", "recovery"} else 8,
+    }
+CASES["options"]["process-warnings"]["__flags__"] = ["--no-warnings"]
+CASES["options"]["process-environment"]["__node_options__"] = "--pending-deprecation --no-warnings"
+CASES["options"]["trace-sync-io"] = {
+    "main.cjs": (ROOT / "tests/loader/trace-sync-io.cjs").read_text(encoding="utf-8"),
+    "__timeout__": 15,
+}
 CASES["rejections"] = runpy.run_path(str(ROOT / "tests/loader/rejections.py"))["CASES"]
 CASES["resolution"] = runpy.run_path(str(ROOT / "tests/loader/cases.py"))["CASES"]
 CASES["typescript"] = runpy.run_path(str(ROOT / "tests/loader/typescript.py"))["CASES"]
@@ -1495,6 +1546,31 @@ CASES["signals"] = runpy.run_path(str(ROOT / "tests/loader/signals.py"))["CASES"
 CASES["cluster"] = runpy.run_path(str(ROOT / "tests/loader/cluster.py"))["CASES"]
 CASES["resources"] = runpy.run_path(str(ROOT / "tests/loader/resources.py"))["CASES"]
 CASES["ipc"].update(runpy.run_path(str(ROOT / "tests/loader/cluster.py"))["IPC"])
+for name in (
+    "kdf-inputs", "kdf-errors", "kdf-lifecycle", "kdf-workers", "scrypt",
+    "digest-aliases", "digest-stream", "random-views", "random-callbacks", "random-validation",
+    "web-digest", "web-derivation", "web-aes", "web-keygen", "web-getters", "web-public",
+    "cipher-state", "cipher-stream", "cipher-options",
+):
+    CASES["crypto"][name] = {
+        "main.cjs": (ROOT / "tests/crypto" / (name + ".cjs")).read_text(encoding="utf-8"),
+        "__timeout__": 15,
+    }
+# Observe the warning objects in the fixture without the PID-dependent
+# process prefix used by the default stderr warning renderer.
+for name in ("digest-stream", "web-digest", "web-aes", "cipher-options"):
+    CASES["crypto"][name]["__flags__"] = ["--no-warnings"]
+for name in ("stdio-positions", "stdio-pipes", "stdio-incomplete"):
+    CASES["ipc"][name] = {
+        "main.cjs": (ROOT / "tests/child" / (name + ".cjs")).read_text(encoding="utf-8"),
+        "__timeout__": 15,
+    }
+for name in ("options", "encoding", "large-output", "raw", "stack", "stdio-sync", "stdio-output", "file-size-limit"):
+    CASES["child"][name] = {
+        "main.cjs": (ROOT / "tests/child" / (name + ".cjs")).read_text(encoding="utf-8"),
+        "__timeout__": 35 if name == "encoding" else 15,
+    }
+
 
 
 def digest(path):

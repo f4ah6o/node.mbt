@@ -16,7 +16,7 @@ NATIVE = {
     '@napi-rs/snappy-linux-x64-gnu/snappy.linux-x64-gnu.node':
         'dbb886eaa194ed6acc961afe8f37a6079d91c4d36f0ccdbc1ade0dd3a24c357d',
 }
-CASES = ('basic', 'binary', 'work', 'thread', 'lifetime', 'loading', 'workers', 'errors', 'disabled')
+CASES = ('basic', 'binary', 'strings', 'work', 'thread', 'lifetime', 'loading', 'workers', 'errors', 'disabled')
 PACKAGES = ('bufferutil', 'utf8', 'snappy', 'workers')
 
 
@@ -67,6 +67,12 @@ def exercise(opts, cwd, script, name):
 
     reference, runtime = one(opts.node), one(opts.runtime)
     status = classify(reference, runtime)
+    if status == 'PASS' and name == 'strings':
+        expected = 'S' * len(json.loads(reference['stdout']))
+        if reference['finalizers'] != expected:
+            status = 'REFERENCE_FAILURE'
+        elif runtime['finalizers'] != expected:
+            status = 'DIFF'
     if status == 'PASS' and reference['effects'] != runtime['effects']:
         status = 'DIFF'
     return dict(name=('native/' if script == 'cases.cjs' else 'npm/') + name,

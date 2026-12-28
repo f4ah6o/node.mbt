@@ -35,15 +35,20 @@ FIXTURES = {
     "snapshot/typescript.js", "test-runner/test-runner-global-hooks.mjs",
     "repl-load-multiline.js", "repl-load-multiline-no-trailing-newline.js",
     "value.cjs", "es-modules/message.mjs", "node_modules/bar.js", "simple.wasm", "shared-memory.wasm",
+    "child-process-spawn-node.js", "child-process-echo-options.js", "child-process-message-and-exit.js",
+    "GH-1899-output.js", "exit.js", "child_process_should_emit_error.js", "echo.js", "print-chars.js",
+    "cycles/root.js", "cycles/folder/foo.js", "nested-index/one/index.js", "printA.js",
+    "test-fs-readfile-error.js", "keys/Makefile", "keys/ec_p256_private.pem", "readfile_pipe_test.txt",
     "empty.txt", "x.txt", "loop.js", "baz.js", "a.js", "path-resolve.js",
     "mime-whatwg.js", "mime-whatwg-generated.js", "url-tests-additional.js",
     "url-searchparams.js", "url-setter-tests-additional.js", "wpt/url/resources/urltestdata.json",
     "wpt/url/resources/urltestdata-javascript-only.json", "wpt/url/resources/setters_tests.json",
     "worker-data.cjs", "worker-data.mjs", "pseudo-multimember-gzip.z",
-    "pseudo-multimember-gzip.gz", "person.jpg",
+    "pseudo-multimember-gzip.gz", "person.jpg", "sample.png",
+    "crypto/hmac.js", "crypto/aes_cbc.js", "crypto/aes_ctr.js", "crypto/aes_gcm.js", "crypto/aes_ocb.js",
     "person.jpg.gz", "person.jpg.br", "person.jpg.zst",
     "dotenv/valid.env", "pss-vectors.json",
-    "test-nodetiming-uvmetricsinfo.js", "worker-script.mjs",
+    "test-nodetiming-uvmetricsinfo.js", "worker-script.mjs", "worker-script.ts", "syntax/bad_syntax.js",
     "es-modules/import-process-exit.mjs", "es-modules/process-exit.mjs",
     "es-modules/tla/terminate-worker.mjs", "es-modules/tla/terminate-worker-tla.mjs",
     "elipses.txt", "assert-first-line.js", "assert-long-line.js",
@@ -69,17 +74,71 @@ def sha(file):
     return h.hexdigest()
 
 
+SERIAL_DIRS = {"sequential", "pummel"}
+
+
 def source_path(name, spec):
     directory = spec.get("directory", "parallel")
-    if directory not in {"parallel", "module-hooks", "es-module", "async-hooks"} or Path(name).name != name:
+    # Directories can contain different tests with the same basename.
+    # Preserve all existing identifiers and qualify serial test IDs.
+    leaf = Path(name).name
+    expected = f"{directory}/{leaf}" if directory in SERIAL_DIRS else leaf
+    if (directory not in {"parallel", "module-hooks", "es-module", "async-hooks", *SERIAL_DIRS}
+            or not leaf or leaf in {".", ".."} or name != expected):
         raise ValueError(f"Unreviewed source location: {directory}/{name}")
-    return f"{directory}/{name}"
+    return f"{directory}/{leaf}"
+
+
+# Test helpers are source files, not separately executed cases.
+ASYNC_HOOKS_HELPERS = {
+    "async-hooks/verify-graph.js": "a5a95b1c97d9922a40a21a5883bce2086acea767450f835113198c26eccec6bb",
+    "async-hooks/init-hooks.js": "40dd54924376cd1c42543c05ef428aaea5c9ae452c9b9ee34e1351b2ea41c8db",
+    "async-hooks/hook-checks.js": "c2f78b9bfca5ce7e089e11ac6fa2f7553188b1dec54daae608df0466b3ce3b31"
+}
 
 
 def prepare(archive, destination, tests):
     if sha(archive) != SHA:
         raise ValueError(f"Use the unmodified nodejs.org/dist/{VERSION}/{ARCHIVE}")
     wanted = {source_path(key, spec) for key, spec in tests.items()} | {"fixtures/" + key for key in FIXTURES}
+    helpers = dict(ASYNC_HOOKS_HELPERS) if any(
+        spec.get("directory") == "async-hooks" for spec in tests.values()) else {}
+    if any(name.startswith("test-webworker-") or name == "test-worker-spec-differences.js" for name in tests):
+        helpers.update({
+            "fixtures/web-worker/classic.mjs": "68874a3b5f01261226279f3876a27679ddff589cb1b2d461d1e735112fcc4fdc",
+            "fixtures/web-worker/close.js": "39ee68707c66b481ebf8f14f98e2cddbe800b7a96c0afb46b3cd5e66f9666edf",
+            "fixtures/web-worker/echo.js": "f2228c5c8731c7c09c2d384c02e8d27e356c1d26af3d9517c0edb662d601c9b7",
+            "fixtures/web-worker/import-scheme.js": "1e60b7c9e1ab766061054608a97e63f4435fb819457ba935e37ef123e2fe2243",
+            "fixtures/web-worker/module-dependency.mjs": "1e9b5c9910fe722ab2686f251dabb0faa442a7a997ac38d20366fbdf688e744b",
+            "fixtures/web-worker/module.cjs": "77ba366e1d2d0795b9b46874b1f22178399c5cf1d49a2452365a794241995896",
+            "fixtures/web-worker/no-events.js": "21fdf675df5d915556309a61f138f7a0a3f216d5f82927e78e845e6ec8f8a152",
+            "fixtures/web-worker/relative.js": "cb50eee4a0a9679502a757bfc39523988733f2d960c00f502d0da89ef9fec54d",
+            "fixtures/web-worker/typescript/dependency.ts": "f4ce5df2e0467218f5a3a348ee2319944a53477d3c717dc0d667eaee23977af8",
+            "fixtures/web-worker/typescript/entry.ts": "a937f5a9d19f4eb370fca107e9015c3c8ec01f564140edbc08dab94d4fd07ee7",
+            "fixtures/web-worker/typescript/module.ts": "d053385cb21cf2b51d2b25bd3d5595dca509c6198d2c442451d606bb9787602d",
+        })
+    if "test-dotenv.js" in tests:
+        helpers["fixtures/dotenv/valid.env"] = (
+            "2630934c3515ecf460aa2cec305630f6fce0666f14de661c51ac3bd602882ce8")
+    if "test-crypto-authenticated.js" in tests:
+        helpers["fixtures/aead-vectors.js"] = "336456ce59114a8648725577bf4980535d3f4bd8c7d467f3efa6e3772f3cd3ec"
+    if "sequential/test-fs-stat-sync-overflow.js" in tests:
+        helpers["fixtures/test-fs-stat-sync-overflow.js"] = (
+            "0b2a5a155db5f2bbcb236a28e12d51ecdbe99267bed024b1b1b208d20df4d364")
+    if "sequential/test-stream2-fs.js" in tests:
+        helpers["fixtures/x1024.txt"] = "49abd65bbf7f7e40c7055093ed2e3fd75f2f602f2c5fcf955c213e3135eb03f7"
+    if {"test-process-redirect-warnings.js", "test-process-redirect-warnings-env.js"} & set(tests):
+        helpers["fixtures/warnings.js"] = "d478a4547ea6444ad42a5c0840794a46d85cdbd7b107daafcf0d99da398c3358"
+    if "test-process-uncaught-exception-monitor.js" in tests:
+        helpers["fixtures/uncaught-exceptions/uncaught-monitor1.js"] = (
+            "960fb6c04d38748eacb38fe1ab56d91e184711d0ff9b3810d5294b970d42e459")
+        helpers["fixtures/uncaught-exceptions/uncaught-monitor2.js"] = (
+            "c2824102229e8ffafe874ffc07ae99f3c498e0b9cf7ebdc02702adae675f22bd")
+    if "test-process-warnings.mjs" in tests:
+        helpers["fixtures/disable-warning.js"] = "e497ee4773d30a1e37222e2658f032dca0e8fbc21e59f507550eca01c78e1e16"
+        helpers["fixtures/disable-warning-worker.js"] = (
+            "93e0b4d9045a975be768525c8bec88b94b9ab346ff32b4080a3706d0eac9c982")
+    wanted.update(helpers)
     hashes = {}
     prefix = f"node-{VERSION}/test/"
     with tarfile.open(archive, "r|xz") as tar:
@@ -111,6 +170,9 @@ def prepare(archive, destination, tests):
     for name, spec in tests.items():
         if hashes.get(source_path(name, spec)) != spec["sha256"]:
             raise ValueError(f"Mismatched source: {name}")
+    for path, expected in helpers.items():
+        if hashes.get(path) != expected:
+            raise ValueError(f"Mismatched helper: {path}")
     if not {"common/index.js", "common/tmpdir.js"} <= set(hashes):
         raise ValueError("Missing test helper")
     return hashes
@@ -302,16 +364,28 @@ def classify(a, b, diff):
     return "PASS"
 
 
-def exercise(source, spec, opts):
-    name = source.name
-    row = dict(name=name, **spec)
-    flags = [arg for line in source.read_text().splitlines() if line.startswith("// Flags:")
-             for arg in line.split()[2:]]
-    if set(flags) - {"--expose-gc", "--expose_gc", "--expose-internals", "--no-warnings", "--zero-fill-buffers",
+def reviewed_flags(flags, spec):
+    # Treat the env-file pair as a unit. Neither arbitrary paths nor
+    # environment flags from an unreviewed test may enter the CLI.
+    if flags == ["--env-file", "test/fixtures/dotenv/valid.env"]:
+        return spec.get("project_fixtures") == ["dotenv"]
+    if flags in (["--experimental-web-worker"], ["--experimental-web-worker", "--no-strip-types"]):
+        return True
+    return set(flags) <= {"--expose-gc", "--expose_gc", "--expose-internals", "--no-warnings", "--zero-fill-buffers",
                      "--experimental-test-module-mocks", "--experimental-require-module", "--enable-source-maps",
                      "--network-family-autoselection-attempt-timeout=123", "--no-network-family-autoselection",
                      "--no-node-snapshot", "--pending-deprecation", "--experimental-stream-iter",
-                     "--no-experimental-strip-types", "--experimental-eventsource", "--no-experimental-websocket", "--test-only", "--no-deprecation"}:
+                     "--unhandled-rejections=warn", "--disable-warning=ExperimentalWarning",
+                     "--no-experimental-strip-types", "--experimental-eventsource", "--no-experimental-websocket", "--test-only", "--no-deprecation"}
+
+
+def exercise(source, spec, opts):
+    directory = spec.get("directory")
+    name = f"{directory}/{source.name}" if directory in SERIAL_DIRS else source.name
+    row = dict(name=name, **spec)
+    flags = [arg for line in source.read_text().splitlines() if line.startswith("// Flags:")
+             for arg in line.split()[2:]]
+    if not reviewed_flags(flags, spec):
         return dict(row, status="NOT_RUN", reason=f"Unreviewed upstream flags: {flags}")
     with tempfile.TemporaryDirectory(prefix="node-mbt-official-") as work:
         cwd = Path(work) / "cwd"
@@ -336,6 +410,17 @@ def exercise(source, spec, opts):
         right = one(opts.runtime)
         diff = diff_runs(name, left, right, console_time=spec.get("console_time", False))
         return dict(row, reference=left, candidate=right, status=classify(left, right, diff), differences=diff)
+
+
+def scheduled(tests, compare, jobs):
+    """Finish all ordinary jobs before the sequential and pummel tests."""
+    ordinary, sequential = [], []
+    for name, spec in tests.items():
+        (sequential if spec.get("directory") in SERIAL_DIRS else ordinary).append(name)
+    with ThreadPoolExecutor(max_workers=jobs) as executor:
+        yield from executor.map(compare, ordinary)
+    for name in sequential:
+        yield compare(name)
 
 
 def main():
@@ -366,15 +451,14 @@ def main():
     with tempfile.TemporaryDirectory(prefix="node-mbt-node-source-") as tmp:
         tree = Path(tmp)
         report["source_sha256"] = prepare(opts.archive, tree, tests)
-        with ThreadPoolExecutor(max_workers=opts.jobs) as executor:
-            def compare(name):
-                return exercise(tree / "test" / source_path(name, tests[name]), tests[name], opts)
-            for row in executor.map(compare, tests):
-                report["tests"].append(row)
-                if row["status"] != "PASS":
-                    print(row["status"], row["name"], row.get("differences", []), flush=True)
-                if len(report["tests"]) % 20 == 0:
-                    opts.out.write_text(json.dumps(report, ensure_ascii=False) + "\n")
+        def compare(name):
+            return exercise(tree / "test" / source_path(name, tests[name]), tests[name], opts)
+        for row in scheduled(tests, compare, opts.jobs):
+            report["tests"].append(row)
+            if row["status"] != "PASS":
+                print(row["status"], row["name"], row.get("differences", []), flush=True)
+            if len(report["tests"]) % 20 == 0:
+                opts.out.write_text(json.dumps(report, ensure_ascii=False) + "\n")
     if report["runtime_sha256"] != sha(opts.runtime):
         raise RuntimeError("Runtime changed during the run")
     report["summary"] = dict(Counter(t["status"] for t in report["tests"]))

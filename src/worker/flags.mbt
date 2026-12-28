@@ -12,6 +12,7 @@ fn worker_flags(
   let mut i = 0
   let mut format = ""
   let mut rejection = None
+  let mut expose_internals = false
   while i < flags.length() {
     let flag = flags[i]
     if flag == "--" || flag == "-" || !flag.has_prefix("-") {
@@ -24,10 +25,16 @@ fn worker_flags(
     }
     let key = raw.replace_all(old="_", new="-")
     match key {
-      "--trace-warnings"
+      "--expose-internals" => expose_internals = true
+      "--no-expose-internals" => expose_internals = false
+      "--trace-sync-io"
+      | "--no-trace-sync-io"
+      | "--trace-warnings"
       | "--no-trace-warnings"
       | "--trace-deprecation"
       | "--no-trace-deprecation"
+      | "--throw-deprecation"
+      | "--no-throw-deprecation"
       | "--warnings"
       | "--no-warnings"
       | "--deprecation"
@@ -53,16 +60,27 @@ fn worker_flags(
       | "--no-experimental-eventsource"
       | "--experimental-websocket"
       | "--no-experimental-websocket"
+      | "--experimental-web-worker"
+      | "--no-experimental-web-worker"
+      | "--experimental-global-navigator"
+      | "--no-experimental-global-navigator"
+      | "--async-context-frame"
+      | "--no-async-context-frame"
+      | "--experimental-detect-module"
+      | "--no-experimental-detect-module"
       | "--network-family-autoselection"
       | "--no-network-family-autoselection"
       | "--enable-network-family-autoselection"
       | "--webstorage"
       | "--no-webstorage" => apply(key)
-      "--require"
+      "--env-file"
+      | "--env-file-if-exists"
+      | "--require"
       | "-r"
       | "--import"
       | "--conditions"
       | "--disable-warning"
+      | "--redirect-warnings"
       | "--unhandled-rejections"
       | "--dns-result-order"
       | "--network-family-autoselection-attempt-timeout"
@@ -81,6 +99,11 @@ fn worker_flags(
             invalid(flag + " requires an argument")
             return i
           }
+        }
+        // Env files belong to process startup. Workers validate the
+        // argument and retain it in execArgv without reopening the file.
+        if key == "--env-file" || key == "--env-file-if-exists" {
+          continue
         }
         if key == "--input-type" {
           format = value
@@ -115,6 +138,9 @@ fn worker_flags(
       "--check" | "-c" | "--interactive" | "-i" => ()
       _ => if !inherited { invalid(flag) }
     }
+  }
+  if expose_internals {
+    apply("--expose-internals")
   }
   match format {
     "" => ()

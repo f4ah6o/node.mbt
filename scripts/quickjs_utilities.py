@@ -192,6 +192,18 @@ static int nm_read_only(JSContext *ctx, JSValueConst receiver, JSAtom prop, int 
 }
 
 """ + field)
+    # Strict deletion should identify the failing receiver without
+    # consulting user-defined getters. Use the same descriptor-only
+    # labels as assignment errors and the original borrowed receiver.
+    replace('        JS_ThrowTypeError(ctx, "could not delete property");', """
+        char name[ATOM_GET_STR_BUF_SIZE], key[ATOM_GET_STR_BUF_SIZE + 9], label[384];
+        const char *text = JS_AtomGetStr(ctx, name, sizeof(name), prop);
+        if (!JS_AtomIsString(ctx, prop)) {
+            snprintf(key, sizeof(key), "Symbol(%s)", text);
+            text = key;
+        }
+        nm_assignment_label(ctx, obj, label, sizeof(label));
+        JS_ThrowTypeError(ctx, "Cannot delete property '%s' of %s", text, label);""")
     replace("return JS_ThrowTypeErrorReadOnly(ctx, flags, prop);",
             "return nm_read_only(ctx, this_obj, prop, flags);")
     old = "return JS_ThrowTypeErrorReadOnly(ctx, flags, JS_ATOM_length);"
@@ -237,7 +249,7 @@ static int nm_read_only(JSContext *ctx, JSValueConst receiver, JSAtom prop, int 
     int nm_kept_size, nm_kept_capacity;
     uint64_t nm_kept_epoch;""")
     field = "BOOL JS_IsJobPending(JSRuntime *rt)"
-    replace(field, """static void nm_clear_kept(JSRuntime *rt)
+    replace(field, """void nm_qjs_clear_kept(JSRuntime *rt)
 {
     if (rt->nm_kept_size == 0)
         return;
@@ -254,10 +266,10 @@ static int nm_read_only(JSContext *ctx, JSValueConst receiver, JSAtom prop, int 
 """ + field)
     field = "    if (list_empty(&rt->job_list)) {\n        if (pctx)"
     replace(field, """    if (list_empty(&rt->job_list))
-        nm_clear_kept(rt);
+        nm_qjs_clear_kept(rt);
 """ + field)
     field = "    JS_FreeValueRT(rt, rt->current_exception);"
-    replace(field, """    nm_clear_kept(rt);
+    replace(field, """    nm_qjs_clear_kept(rt);
     js_free_rt(rt, rt->nm_kept);
     rt->nm_kept = NULL;
 """ + field)

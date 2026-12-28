@@ -1,4 +1,24 @@
 ///|
+test "synchronous adapters retry partial operations with the whole remainder" {
+  let read = new_transfer(true, false, 0, false, synchronous=true)
+  assert_eq(read.step(0, false, false), "fstat")
+  assert_eq(read.step(524300, false, false), "read")
+  assert_eq(read.amount, 524300)
+  assert_eq(read.step(4, false, false), "read")
+  assert_eq(read.amount, 524296)
+  assert_eq(read.step(0, false, false), "done")
+  let pipe = new_transfer(true, false, 0, false, synchronous=true)
+  assert_eq(pipe.step(0, false, false), "fstat")
+  assert_eq(pipe.step(0, false, false), "read")
+  assert_eq(pipe.amount, 8192)
+  let write = new_transfer(false, false, 524310, false, synchronous=true)
+  assert_eq(write.step(0, false, false), "write")
+  assert_eq(write.amount, 524310)
+  assert_eq(write.step(13, false, false), "write")
+  assert_eq(write.amount, 524297)
+}
+
+///|
 test "read closes only after last partial read" {
   let state = new_transfer(true, true, 0, false)
   assert_eq(state.step(0, false, false), "open")
@@ -28,6 +48,18 @@ test "a borrowed regular file can be positioned before a short tail" {
   assert_eq(state.step(23, false, false), "read")
   assert_eq(state.step(8, false, false), "done")
   assert_eq(state.position, 8)
+}
+
+///|
+test "a borrowed callback retries a short tail until EOF" {
+  let state = new_transfer(true, false, 0, false)
+  state.bound_read(-1, true)
+  assert_eq(state.step(0, false, false), "fstat")
+  assert_eq(state.step(23, false, false), "read")
+  assert_eq(state.step(8, false, false), "read")
+  assert_eq(state.position, 8)
+  assert_eq(state.amount, 15)
+  assert_eq(state.step(0, false, false), "done")
 }
 
 ///|
@@ -65,6 +97,41 @@ test "failure or abort after opening closes exactly once" {
 }
 
 ///|
+test "a final write completes before a late abort and still flushes" {
+  let fd = new_transfer(false, false, 524289, true, callback_writer=true)
+  assert_eq(fd.step(0, false, false), "write")
+  assert_eq(fd.amount, 524289)
+  assert_eq(fd.step(524289, false, true), "fsync")
+  assert_eq(fd.step(0, false, true), "done")
+  let handle = new_transfer(false, false, 524289, false)
+  assert_eq(handle.step(0, false, false), "write")
+  assert_eq(handle.amount, 524288)
+  assert_eq(handle.step(524288, false, true), "abort")
+  assert_eq(handle.step(0, true, false), "done")
+}
+
+///|
+test "callback writers submit empty writes and retry a short zero result" {
+  let empty = new_transfer(false, true, 0, true, callback_writer=true)
+  assert_eq(empty.step(0, false, false), "open")
+  assert_eq(empty.step(0, false, false), "measure")
+  assert_eq(empty.step(0, false, false), "write")
+  assert_eq(empty.amount, 0)
+  assert_eq(empty.step(0, false, false), "fsync")
+  assert_eq(empty.step(0, false, false), "close")
+  let fd = new_transfer(false, false, 3, false, callback_writer=true)
+  assert_eq(fd.step(0, false, false), "write")
+  assert_eq(fd.step(0, false, false), "write")
+  assert_eq(fd.position, 0)
+  assert_eq(fd.amount, 3)
+  assert_eq(fd.step(3, false, false), "done")
+  let owned = new_transfer(false, true, 0, true, callback_writer=true)
+  assert_eq(owned.step(0, false, false), "open")
+  assert_eq(owned.step(0, false, false), "measure")
+  assert_eq(owned.step(0, true, false), "close")
+}
+
+///|
 test "a stream end position is inclusive" {
   assert_eq(read_size(3, 3, 512), 1)
   assert_eq(read_size(4, 3, 512), 0)
@@ -81,6 +148,20 @@ test "directories retain verbatim parents and mode categories" {
   assert_eq(file_type(0xa1ff), 3)
   assert_eq(retryable("EBUSY"), true)
   assert_eq(retryable("ENOENT"), false)
+}
+
+///|
+test "delegated watcher ref calls apply to the current children" {
+  let refs : Array[(Int32, Int32)] = []
+  let watch = WatchSet::new(true, (id, state) => refs.push((id, state)))
+  watch.attach("", 1)
+  watch.ref_children(false)
+  watch.ref_children(false)
+  watch.attach("child", 2)
+  watch.ref_children(true)
+  watch.detach("child")
+  watch.ref_children(false)
+  assert_eq(refs, [(1, 0), (1, 0), (1, 1), (2, 1), (2, -1), (1, 0)])
 }
 
 ///|
@@ -133,6 +214,24 @@ test "directory operations queue reads before close and reject sync overlap" {
 }
 
 ///|
+test "directory drains deep queues of buffered results iteratively" {
+  let directory = Directory::new()
+  let mut completed = 0
+  let read = fn() {
+    completed += 1
+    directory.finish()
+  }
+  assert_eq(directory.reserve(false, false, read), "ready")
+  for _ in 0..<4096 {
+    assert_eq(directory.reserve(false, false, read), "queued")
+  }
+  directory.finish()
+  assert_eq(completed, 4096)
+  assert_false(directory.busy)
+  assert_false(directory.draining)
+}
+
+///|
 test "copy decisions precede filesystem mutations" {
   assert_eq(copy_step(2, 0, false, true, true, true, false), "descendant")
   assert_eq(copy_step(1, 1, true, false, true, true, false), "same")
@@ -154,6 +253,18 @@ test "copy decisions precede filesystem mutations" {
 }
 
 ///|
+test "unfiltered copy separates a link entry from its physical target" {
+  assert_eq(sync_copy_collision(1, 3, 2, false, false, false), "invalidParent")
+  assert_eq(sync_copy_collision(1, 3, 1, true, false, false), "sameTarget")
+  assert_eq(sync_copy_collision(1, 1, 1, true, false, false), "sameTarget")
+  assert_eq(sync_copy_collision(2, 1, 1, false, false, false), "occupiedEntry")
+  assert_eq(sync_copy_collision(2, 1, 1, false, true, false), "descend")
+  assert_eq(sync_copy_collision(3, 3, 1, false, false, false), "continue")
+  assert_eq(sync_copy_collision(3, 3, 0, false, false, false), "occupiedParent")
+  assert_eq(sync_copy_collision(3, 3, 1, false, false, true), "occupiedParent")
+}
+
+///|
 test "globstar keeps short and long paths live without following dot directories" {
   let matcher = (name, token) => name == token
   let prefixed = GlobCursor::new(["lib", "**", "index.js"])
@@ -172,6 +283,19 @@ test "globstar keeps short and long paths live without following dot directories
 }
 
 ///|
+test "glob parent and literal-link continuations respect the active prefix" {
+  let matcher = (name, token) => name == token
+  let parent = GlobCursor::new(["a", "**", "..", "file"])
+  assert_eq(parent.after_parent(), -1)
+  assert_eq(parent.advance("a", matcher).after_parent(), 3)
+  let direct = GlobCursor::new(["**", "link", "**"])
+  assert_eq(direct.after_literal("link"), -1)
+  let named = GlobCursor::new(["**", "dir", "link", "**"])
+  assert_eq(named.after_literal("link"), -1)
+  assert_eq(named.advance("dir", matcher).after_literal("link"), 3)
+}
+
+///|
 test "Utf8Stream preserves a split Unicode character" {
   assert_eq(written_prefix("abc中def", 4), 3)
   assert_eq(written_prefix("abc中def", 6), 4)
@@ -182,6 +306,12 @@ test "Utf8Stream preserves a split Unicode character" {
 ///|
 test "Utf8Stream close and flush order" {
   assert_eq(writer_step(1, 2, false, false, false, false, false), "idle")
+  assert_eq(writer_step(2, 2, false, false, false, false, false), "idle")
+  assert_eq(
+    writer_step(2, 2, false, false, false, false, false, submitted=true),
+    "write",
+  )
+  assert_eq(writer_step(3, 2, false, false, false, false, false), "write")
   assert_eq(writer_step(1, 2, false, false, false, true, false), "write")
   assert_eq(writer_step(1, 2, false, false, false, false, true), "write")
   assert_eq(writer_step(1, 2, false, true, false, false, true), "close")
@@ -258,6 +388,26 @@ test "file handle transfer requires exclusive idle ownership" {
   assert_eq(handle.begin(), -1)
   assert_eq(handle.release(), -1)
   assert_eq(handle.transfer_status(), "transferred")
+}
+
+///|
+test "closing retains an attached stream until its queued operations finish" {
+  let handle = Handle::new(14)
+  handle.stream(true)
+  assert_true(handle.close())
+  assert_eq(handle.begin(), -1)
+  assert_eq(handle.release(), -1)
+  assert_eq(handle.retain(), 14)
+  assert_false(handle.finish())
+  assert_eq(handle.retain(), 14)
+  handle.stream(false)
+  assert_eq(handle.release(), -1)
+  assert_eq(handle.retain(), 14)
+  assert_false(handle.finish())
+  assert_true(handle.finish())
+  assert_eq(handle.retain(), -1)
+  assert_eq(handle.release(), 14)
+  assert_eq(handle.retain(), -1)
 }
 
 ///|
@@ -401,4 +551,18 @@ test "watchFile counts references across subscriptions and ignores stopped handl
   listeners.hold(true)
   listeners.subscribe(true)
   assert_eq(controls, [(7, 0), (7, 1), (7, 0), (7, -1)])
+}
+
+///|
+test "removing all watchFile listeners releases every outstanding ref" {
+  let controls : Array[(Int32, Int32)] = []
+  let set = WatchSet::new(true, (id, action) => controls.push((id, action)))
+  set.attach("", 9)
+  let listeners = PollRefs::new(set)
+  listeners.subscribe(true)
+  listeners.clear()
+  listeners.hold(true)
+  assert_false(set.referenced)
+  assert_true(set.close())
+  assert_eq(controls, [(9, 0), (9, -1)])
 }

@@ -8,7 +8,6 @@ priv type Value
 priv struct Entry {
   deliver : (String, Value, Value) -> Unit
   mut referenced : Bool
-  mut listening : Bool
   mut started : Bool
 }
 
@@ -26,7 +25,7 @@ extern "js" fn expose(
   change_ref : (Int32, Bool) -> Unit,
   has_ref : (Int32) -> Bool,
   start : (Int32) -> Unit,
-  listening : (Int32, Bool) -> Unit,
+  stop : (Int32) -> Unit,
   release : (Int32, Bool) -> Unit,
   receive : (String, Int32, Value, Value) -> Unit,
   request : ((Int32) -> Unit) -> Int32,
@@ -39,9 +38,9 @@ extern "js" fn expose(
     (String) -> Unit,
   ) -> Int32,
 ) -> Unit =
-  #| (open, changeRef, hasRef, start, listening, release, receive, request, acknowledge, flags) => {
+  #| (open, changeRef, hasRef, start, stop, release, receive, request, acknowledge, flags) => {
   #|   globalThis.__nodeMbt.workerCore = {
-  #|     open, changeRef, hasRef, start, listening, release, receive, request, acknowledge, flags
+  #|     open, changeRef, hasRef, start, stop, release, receive, request, acknowledge, flags
   #|   };
   #| }
 
@@ -66,17 +65,10 @@ pub fn install() -> Unit {
       control(id, 3)
     }
   }
-  fn listening(id : Int32, active : Bool) -> Unit {
-    guard entries.get(id) is Some(entry) && entry.listening != active else {
-      return
-    }
-    entry.listening = active
-    // The first message handler starts the port and refs its loop. Adding
-    // another handler must not undo an explicit unref() by the application.
-    change_ref(id, active)
-    if active {
-      start(id)
-    } else if entry.started {
+  // Receiving messages and keeping the loop alive are independent.
+  // The JS listener hooks invoke the port's overridable ref/unref methods.
+  fn stop(id : Int32) -> Unit {
+    if entries.get(id) is Some(entry) && entry.started {
       entry.started = false
       control(id, 4)
     }
@@ -86,14 +78,13 @@ pub fn install() -> Unit {
       entries.set(id, {
         deliver,
         referenced: worker,
-        listening: worker,
         started: worker,
       })
     },
     change_ref,
     id => entries.get(id) is Some(entry) && entry.referenced,
     start,
-    listening,
+    stop,
     (id, close) => {
       if entries.contains(id) {
         entries.remove(id)

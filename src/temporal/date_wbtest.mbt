@@ -71,6 +71,12 @@ test "ISO reader handles annotations, compact offsets and invalid dates" {
   assert_true(read_iso("T123456", "time", sink))
   assert_false(read_iso("0229", "time", sink))
   assert_true(read_iso("2359", "time", sink))
+  assert_false(read_iso("0900", "time", sink))
+  assert_true(read_iso("T0900", "time", sink))
+  assert_false(read_iso("012323", "time", sink))
+  assert_false(read_iso("235912.5", "time", sink))
+  assert_true(read_iso("235913.5", "time", sink))
+  assert_true(read_iso("0132-13:00", "time", sink))
   assert_eq(parse_offset("-04:00:20", true), day_ns)
   assert_eq(parse_offset("-04:00:20", false), -14420000000000N)
 }

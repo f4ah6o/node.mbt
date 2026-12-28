@@ -84,7 +84,10 @@ FEAT_CPPFLAGS := \
 	-DNM_BOOTSTRAP_BYTECODE=$(NM_BOOTSTRAP_BYTECODE) \
 	-DNM_COMPRESS_ASSETS=$(NM_COMPRESS_ASSETS)
 
-CPPFLAGS += -isystem $(QJS) -isystem .deps/libuv-v1.48.0/include -isystem $(MOON_HOME)/include -D_GNU_SOURCE $(FEAT_CPPFLAGS)
+CPPFLAGS += -isystem $(QJS) -isystem build/compat-uv/include -isystem $(MOON_HOME)/include -D_GNU_SOURCE $(FEAT_CPPFLAGS)
+ifeq ($(NM_FEAT_TLS),1)
+CPPFLAGS += -isystem build/compat-openssl/include
+endif
 ifeq ($(NM_DUMP_LEAKS),1)
 CPPFLAGS += -DNM_DUMP_LEAKS
 endif
@@ -162,24 +165,25 @@ DISABLED_ARGS += --disable typescript
 endif
 
 # Ensure ordering matches original bootstrap expectations where crypto/zlib/intl/tls precede http/web/loader
-JS_LIB_FULL := lib/buffer.js lib/events.js lib/path.js lib/process.js lib/trace_events.js \
-	lib/async_hooks.js lib/domain.js lib/utilities.js lib/console.js lib/stream.js \
-	$(if $(filter 1,$(NM_FEAT_TLS)),lib/crypto.js,) lib/readline.js \
+JS_LIB_FULL := lib/buffer.js lib/events.js lib/path.js lib/process.js lib/warnings.js lib/timers.js lib/trace_events.js \
+	lib/async_hooks.js lib/domain.js lib/utilities.js lib/stream.js \
+	$(if $(filter 1,$(NM_FEAT_TLS)),lib/crypto.js lib/crypto_stream.js lib/webcrypto.js,) lib/readline.js \
 	$(if $(filter 1,$(NM_FEAT_ZLIB)),lib/zlib.js lib/zlib_iter.js,) lib/fs.js \
-	$(if $(filter 1,$(NM_FEAT_ZLIB)),lib/zip.js,) lib/stream_iter.js lib/platform.js \
+	$(if $(filter 1,$(NM_FEAT_ZLIB)),lib/zip.js,) lib/stream_iter.js \
+	$(if $(filter 1,$(NM_FEAT_INTL)),lib/temporal.js,) lib/platform.js \
 	$(if $(filter 1,$(NM_FEAT_INTL)),lib/intl.js,) \
 	$(if $(filter 1,$(NM_FEAT_SQLITE)),lib/sqlite.js,) lib/diagnostics.js lib/vm.js \
 	lib/repl.js lib/serialization.js lib/child_process.js lib/ipc.js lib/signals.js \
-	lib/net.js lib/js_stream.js lib/cluster.js lib/dgram.js lib/dns.js \
+	lib/net.js lib/js_stream.js lib/stdio.js lib/console.js lib/cluster.js lib/dgram.js lib/dns.js \
 	$(if $(filter 1,$(NM_FEAT_TLS)),lib/tls.js,) lib/http.js \
 	$(if $(filter 1,$(NM_FEAT_HTTP2)),lib/http2.js,) \
 	$(if $(filter 1,$(NM_FEAT_TLS)),lib/https.js,) lib/web.js lib/webstorage.js \
 	lib/histogram.js $(if $(filter 1,$(NM_FEAT_WASM)),lib/wasm.js,) lib/worker.js \
 	$(if $(filter 1,$(NM_FEAT_ADDON)),lib/addon.js,) lib/websocket.js lib/eventsource.js \
 	lib/test.js lib/test_cli.js lib/performance.js \
-	$(if $(filter 1,$(NM_FEAT_AMARO)),lib/typescript.js,) lib/options.js lib/hooks.js lib/loader.js
+	$(if $(filter 1,$(NM_FEAT_AMARO)),lib/typescript.js,) lib/options.js lib/env_file.js lib/hooks.js lib/loader.js
 
-JS_SRC := $(shell find src/runtime src/addon src/sqlite src/wasm src/console src/repl src/serialization src/diagnostics src/readline src/stream src/path src/buffer src/fs src/utilities src/net src/http src/web src/tls src/worker src/http2 src/async_hooks src/zlib -name '*.mbt' -o -name moon.pkg)
+JS_SRC := $(shell find src/runtime src/addon src/sqlite src/wasm src/console src/repl src/serialization src/diagnostics src/readline src/stream src/path src/buffer src/fs src/utilities src/net src/http src/web src/tls src/worker src/http2 src/async_hooks src/zlib src/temporal -name '*.mbt' -o -name moon.pkg)
 
 ENABLED_FEATS := $(shell python3 -c "f=[('wasm',$(NM_FEAT_WASM)),('amaro',$(NM_FEAT_AMARO)),('sqlite',$(NM_FEAT_SQLITE)),('http2',$(NM_FEAT_HTTP2)),('zlib',$(NM_FEAT_ZLIB)),('tls',$(NM_FEAT_TLS)),('intl',$(NM_FEAT_INTL)),('addon',$(NM_FEAT_ADDON))]; print(','.join(k for k,v in f if v))")
 DISABLED_FEATS := $(shell python3 -c "f=[('wasm',$(NM_FEAT_WASM)),('amaro',$(NM_FEAT_AMARO)),('sqlite',$(NM_FEAT_SQLITE)),('http2',$(NM_FEAT_HTTP2)),('zlib',$(NM_FEAT_ZLIB)),('tls',$(NM_FEAT_TLS)),('intl',$(NM_FEAT_INTL)),('addon',$(NM_FEAT_ADDON))]; print(','.join(k for k,v in f if not v))")
@@ -188,7 +192,7 @@ DISABLED_FEATS := $(shell python3 -c "f=[('wasm',$(NM_FEAT_WASM)),('amaro',$(NM_
 all: dist/node-mbt
 diag:
 	$(MAKE) dist/node-mbt-diag NM_DUMP_LEAKS=1 DEBUG=1 STRIP=0
-deps: $(if $(filter 1,$(NM_FEAT_WASM)),$(WASM_LIB),) .deps/ready .deps/node-v26.15.0.tar.xz
+deps: $(if $(filter 1,$(NM_FEAT_WASM)),$(WASM_LIB),) .deps/ready .deps/node-v26.15.0.tar.xz $(if $(filter 1,$(NM_FEAT_TLS)),.deps/openssl-3.5.10.tar.gz,)
 
 .deps/ready: scripts/dependencies.py
 	python3 $<
@@ -197,7 +201,7 @@ deps: $(if $(filter 1,$(NM_FEAT_WASM)),$(WASM_LIB),) .deps/ready .deps/node-v26.
 build dist:
 	mkdir -p $@
 
-build/quickjs.c: .deps/ready scripts/quickjs.py scripts/quickjs_async.py scripts/quickjs_utilities.py scripts/quickjs_dispose.py scripts/quickjs_worker.py scripts/quickjs_wasm.py | build
+build/quickjs.c: .deps/ready scripts/quickjs.py scripts/quickjs_dates.py scripts/quickjs_async.py scripts/quickjs_utilities.py scripts/quickjs_dispose.py scripts/quickjs_worker.py scripts/quickjs_wasm.py scripts/quickjs_strings.py | build
 	python3 scripts/quickjs.py $(QJS)/quickjs.c $@
 
 build/qjs-quickjs.o: build/quickjs.c build/flags.stamp
@@ -216,6 +220,25 @@ build/intl.o: native/intl.cc native/host.h .deps/ready build/flags.stamp | build
 # Keep our z_* symbols distinct from system zlib used by other libraries.
 .deps/node-v26.15.0.tar.xz: scripts/dependencies.py
 	python3 scripts/dependencies.py --upstream
+
+# Match the pinned Node oracle's actual provider implementations, not merely
+# the host distribution headers. Libraries remain standalone and static.
+NATIVE_DEPS_JOBS ?= 2
+.deps/openssl-3.5.10.tar.gz: scripts/dependencies.py
+	python3 $< --openssl
+
+build/compat-uv/libuv.a: scripts/build_native_deps.py .deps/node-v26.15.0.tar.xz | build
+	python3 $< --kind uv --archive .deps/node-v26.15.0.tar.xz --out build/compat-uv --cc "$(CC)" --ar "$(AR)" --jobs $(NATIVE_DEPS_JOBS)
+
+build/compat-openssl/libssl.a build/compat-openssl/libcrypto.a &: scripts/build_native_deps.py .deps/openssl-3.5.10.tar.gz | build
+	python3 $< --kind openssl --archive .deps/openssl-3.5.10.tar.gz --out build/compat-openssl --cc "$(CC)" --ar "$(AR)" --jobs $(NATIVE_DEPS_JOBS)
+
+# Every native adapter sees the same libuv layout; TLS adapters must never
+# compile against host OpenSSL headers while linking another provider.
+$(filter-out build/embedded.o,$(HOST_OBJ)): build/compat-uv/libuv.a
+ifeq ($(NM_FEAT_TLS),1)
+$(filter-out build/embedded.o,$(HOST_OBJ)): build/compat-openssl/libssl.a build/compat-openssl/libcrypto.a
+endif
 
 build/compat-zlib/libcompat-z.a: scripts/build_zlib.py .deps/node-v26.15.0.tar.xz | build
 	python3 $< --archive .deps/node-v26.15.0.tar.xz --out build/compat-zlib --cc "$(CC)" --ar "$(AR)"
@@ -256,6 +279,8 @@ build/host.o build/fs.o build/net.o build/buffer.o: ADAPTER_CFLAGS = $(HOT_CFLAG
 build/host.o: build/flags.stamp
 build/net.o build/dgram.o build/child.o: native/net.h
 build/tls.o build/x509.o: native/x509.h
+build/x509.o: native/x509_private.h
+build/crypto.o: native/crypto_work.h native/crypto_kdf.h native/crypto_web.h native/crypto_keygen.h native/crypto_cipher.h native/crypto_stream.h native/x509.h
 
 build/%.o: native/%.c native/host.h .deps/ready build/flags.stamp | build
 	$(CC) $(CPPFLAGS) $(ADAPTER_CFLAGS) -Wall -Wextra -Wno-unused-parameter -Werror=implicit-function-declaration -c $< -o $@
@@ -310,7 +335,7 @@ build/link.flags: scripts/link_flags.py build/flags.stamp $(if $(filter 1,$(NM_F
 		--compress-assets $(NM_COMPRESS_ASSETS) \
 		--gc-sections $(NM_GC_SECTIONS)
 
-LINK_DEPS := build/host.a build/link.flags src/native/moon.pkg $(wildcard src/native/*.mbt) moon.mod scripts/moon_build_artifact.py
+LINK_DEPS := build/compat-uv/libuv.a $(if $(filter 1,$(NM_FEAT_TLS)),build/compat-openssl/libssl.a build/compat-openssl/libcrypto.a,) build/host.a build/link.flags src/native/moon.pkg $(wildcard src/native/*.mbt) moon.mod scripts/moon_build_artifact.py scripts/manifest.py
 ifeq ($(NM_FEAT_WASM),1)
 LINK_DEPS += $(WASM_LIB)
 endif
@@ -361,6 +386,15 @@ build/node-mbt.browser.js: build/runtime.js scripts/browser.py lib/browser.js li
 .PHONY: test-core test-js test-apps upstream-deps test-upstream
 test-js:
 	moon test --target js
+
+# Check backing storage and teardown in addition to the public Node-API tests.
+.PHONY: test-external-strings
+test-external-strings: tests/addon/external_string.c build/quickjs.c $(filter-out build/qjs-quickjs.o,$(QJS_OBJ))
+ifneq ($(NM_FEAT_ADDON),1)
+	$(error test-external-strings requires NM_FEAT_ADDON=1)
+endif
+	$(CC) $(CPPFLAGS) -Ibuild -O0 -fno-strict-aliasing -fwrapv $(SANITIZE) $< $(filter %.o,$^) -lm -lpthread -ldl -o build/test-external-strings
+	build/test-external-strings
 
 test-core: all
 	bash tests/scripts_smoke.sh --core

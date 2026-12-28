@@ -10,6 +10,7 @@ struct Datagram {
     JSContext *ctx;
     JSValue callback;
     uint32_t id;
+    int bound;
     Datagram *next, *prev;
 };
 
@@ -116,18 +117,23 @@ static JSValue endpoint(Datagram *s, int peer) {
     return nm_net_address(s->ctx, sa, 1);
 }
 
+static JSValue udp_address(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 2) return JS_ThrowTypeError(ctx, "UDP address required");
+    Datagram *s = get_udp(ctx, argv[0]);
+    return s ? endpoint(s, JS_ToBool(ctx, argv[1])) : JS_EXCEPTION;
+}
+
 static JSValue udp_bind(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     if (argc < 5) return JS_ThrowTypeError(ctx, "Incomplete UDP bind");
     Datagram *s = get_udp(ctx, argv[0]);
     struct sockaddr_storage addr;
     if (!s || nm_net_parse_address(ctx, argv[1], argv[2], &addr, 1) < 0) return JS_EXCEPTION;
     unsigned flags = JS_ToBool(ctx, argv[3]) ? UV_UDP_REUSEADDR : 0;
-    if (addr.ss_family == AF_INET6 && JS_ToBool(ctx, argv[4])) flags |= UV_UDP_IPV6ONLY;
+    if (JS_ToBool(ctx, argv[4])) flags |= UV_UDP_IPV6ONLY;
     int rc = uv_udp_bind(&s->udp, (struct sockaddr *)&addr, flags);
     if (rc < 0) return JS_Throw(ctx, nm_error(ctx, rc, "bind", NULL));
-    rc = uv_udp_recv_start(&s->udp, allocate, received);
-    if (rc < 0) return JS_Throw(ctx, nm_error(ctx, rc, "recvStart", NULL));
-    return endpoint(s, 0);
+    s->bound = 1;
+    return JS_UNDEFINED;
 }
 
 static JSValue udp_connect(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
@@ -229,8 +235,20 @@ static JSValue udp_setting(JSContext *ctx, JSValueConst self, int argc, JSValueC
     if (!strcmp(key, "ref")) {
         if (value) uv_ref(handle);
         else uv_unref(handle);
-    } else if (!strcmp(key, "recv")) rc = uv_recv_buffer_size(handle, &value);
-    else if (!strcmp(key, "send")) rc = uv_send_buffer_size(handle, &value);
+    } else if (!strcmp(key, "fd")) {
+        uv_os_fd_t fd;
+        rc = uv_fileno(handle, &fd);
+        value = rc < 0 ? rc : (int32_t)fd;
+        rc = 0;
+    } else if (!strcmp(key, "receiving")) {
+        /* recv_start on an unbound libuv handle would bind all interfaces.
+           Only enable it after a successful, checked loopback bind. */
+        if (!value) rc = uv_udp_recv_stop(&s->udp);
+        else if (!s->bound) rc = UV_EBADF;
+        else rc = uv_udp_recv_start(&s->udp, allocate, received);
+        if (rc == UV_EALREADY) rc = 0;
+    } else if (!strcmp(key, "recv")) rc = value < 0 ? UV_EINVAL : uv_recv_buffer_size(handle, &value);
+    else if (!strcmp(key, "send")) rc = value < 0 ? UV_EINVAL : uv_send_buffer_size(handle, &value);
     else if (!strcmp(key, "ttl")) rc = uv_udp_set_ttl(&s->udp, value);
     else if (!strcmp(key, "count")) value = (int32_t)uv_udp_get_send_queue_count(&s->udp);
     else if (!strcmp(key, "size")) value = (int32_t)uv_udp_get_send_queue_size(&s->udp);
@@ -242,7 +260,7 @@ static JSValue udp_setting(JSContext *ctx, JSValueConst self, int argc, JSValueC
 
 int nm_install_dgram(JSContext *ctx, JSValueConst host) {
     const struct { const char *name; JSCFunction *func; int argc; } methods[] = {
-        {"udpOpen", udp_open, 1}, {"udpBind", udp_bind, 5},
+        {"udpOpen", udp_open, 1}, {"udpBind", udp_bind, 5}, {"udpAddress", udp_address, 2},
         {"udpConnect", udp_connect, 3}, {"udpSend", udp_send, 5},
         {"udpSetting", udp_setting, 3}, {"udpClose", udp_close, 1}
     };

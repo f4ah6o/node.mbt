@@ -22,6 +22,7 @@ CASES = {
     "context": ["context.cjs"],
     "x509": ["x509.cjs"],
     "keys": ["keys.cjs"],
+    "private-keys": ["private-keys.cjs"],
     "web-keys": ["web-keys.cjs"],
     "names": ["names.cjs"],
     "async-12": ["async-hooks.cjs", "TLSv1.2"],

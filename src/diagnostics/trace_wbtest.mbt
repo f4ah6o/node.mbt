@@ -45,3 +45,11 @@ test "directory cursor operations differ from listing a path" {
   assert_eq(trace_sync_name("readdir"), "fs_dir.sync.readdir")
   assert_eq(trace_sync_name("write"), "fs.sync.write")
 }
+
+///|
+test "whole-file jobs report the operation, not the host request name" {
+  assert_eq(trace_async_name("readFileJob"), "read")
+  assert_eq(trace_async_name("writeFileJob"), "write")
+  assert_eq(trace_async_name("read"), "read")
+  assert_eq(trace_async_name("scandir"), "scandir")
+}

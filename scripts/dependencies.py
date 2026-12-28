@@ -1,4 +1,4 @@
-"""Pin the standalone engine sources and the matching libuv headers."""
+"""Pin standalone engine and native provider sources."""
 import hashlib
 from pathlib import Path
 import subprocess
@@ -37,6 +37,11 @@ if sys.argv[1:] == ["--upstream"]:
             "https://nodejs.org/dist/v26.15.0/node-v26.15.0.tar.xz",
             "b41e7fba2d7ecb25d3a6155bb6a4308023ac1df783e05ae078d3e24340235f4b")
     raise SystemExit(0)
+if sys.argv[1:] == ["--openssl"]:
+    acquire("openssl-3.5.10.tar.gz",
+            "https://www.openssl.org/source/openssl-3.5.10.tar.gz",
+            "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03")
+    raise SystemExit(0)
 if sys.argv[1:] == ["--wasmtime"]:
     prefix = "wasmtime-v51.0.2-x86_64-linux-c-api"
     source = acquire(prefix + ".tar.xz",
@@ -58,19 +63,12 @@ if sys.argv[1:] == ["--wasmtime"]:
             raise SystemExit(f"Missing Wasmtime component: {path}")
     raise SystemExit(0)
 if sys.argv[1:]:
-    raise SystemExit("usage: dependencies.py [--upstream|--wasmtime]")
+    raise SystemExit("usage: dependencies.py [--upstream|--wasmtime|--openssl]")
 
 engine = acquire("quickjs-0.2.4.zip",
                  "https://download.mooncakes.io/user/justjavac/quickjs/0.2.4.zip",
                  "095225082438bd3e643f3c68ffeb9b577b0b487a0fa574a858e0d2c97c3e2287")
-headers = acquire("libuv-v1.48.0.tar.gz",
-                  "https://dist.libuv.org/dist/v1.48.0/libuv-v1.48.0.tar.gz",
-                  "7f1db8ac368d89d1baf163bac1ea5fe5120697a73910c8ae6b2fffb3551d59fb")
 with zipfile.ZipFile(engine) as src:
     for entry in src.namelist():
         if entry.startswith("src/native/") or entry == "LICENSE":
             src.extract(entry, deps / "quickjs")
-with tarfile.open(headers) as src:
-    for entry in src:
-        if entry.name.startswith("libuv-v1.48.0/include/") or entry.name == "libuv-v1.48.0/LICENSE":
-            src.extract(entry, deps, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))

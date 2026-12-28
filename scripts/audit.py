@@ -11,6 +11,7 @@ import build_addon
 import build_amaro
 import build_sqlite
 from build_zlib import ARCHIVE_SHA256, LIBRARY, SOURCES, verify_symbols
+from build_native_deps import NODE_SHA, OPENSSL_SHA
 
 p = argparse.ArgumentParser()
 p.add_argument("--out", required=True, type=Path)
@@ -91,6 +92,20 @@ report["wasmtime_verified"] = (
 )
 report["linked_system_libraries"] = sorted(set(re.findall(
     r"Shared library: \[([^\]]+)\]", (out / "dynamic.txt").read_text())))
+report["native_providers"] = {}
+for component, version, source, libraries, forbidden in (
+    ('uv', '1.52.1', NODE_SHA, ('libuv.a',), ('libuv.so',)),
+    ('openssl', '3.5.10', OPENSSL_SHA, ('libssl.a', 'libcrypto.a'), ('libssl.so', 'libcrypto.so')),
+):
+    directory = root / 'build' / ('compat-' + component)
+    metadata = json.loads((directory / 'manifest.json').read_text())
+    actual = {name: hashlib.sha256((directory / name).read_bytes()).hexdigest() for name in libraries}
+    linked = all(name + '(' in inputs for name in libraries)
+    forbidden_link = any(dep.startswith(forbidden) for dep in report['linked_system_libraries'])
+    verified = (metadata['version'] == version and metadata['archive_sha256'] == source and
+                metadata['libraries'] == actual and linked and not forbidden_link)
+    report['native_providers'][component] = dict(verified=verified, manifest=metadata, actual=actual)
+report['native_providers_verified'] = all(x['verified'] for x in report['native_providers'].values())
 trace = out / "exec.trace"
 guest = args.guest or ["-e", "Promise.resolve(1).then(console.log);setTimeout(()=>console.log(2),2)"]
 with tempfile.TemporaryDirectory() as temp:
@@ -114,5 +129,5 @@ print("libnode/v8", report["libnode_or_v8_hits"], "QuickJS", report["quickjs_lin
       "trace", report["trace"]["status"])
 if (report["libnode_or_v8_hits"] or not report["quickjs_linked"] or
         not report["node_api_verified"] or not report["sqlite_verified"] or not report["wasmtime_verified"] or not report["amaro_verified"] or
-        not report["zlib_verified"] or report["trace"]["status"] == "FAIL"):
+        not report["zlib_verified"] or not report["native_providers_verified"] or report["trace"]["status"] == "FAIL"):
     raise SystemExit(1)

@@ -44,7 +44,11 @@ extern "C" fn Engine::close(engine : Engine) -> Int = "nm_close"
 /// posted *inside* a Promise waits for the entire microtask queue.
 fn Engine::checkpoint(self : Engine) -> Unit {
   while !self.stopped() {
-    ignore(invoke(self, b"ticks"))
+    // A handled throw leaves the remaining ticks ahead of the pending
+    // microtasks. Resume them at the next callback boundary.
+    if invoke(self, b"ticks") < 0 {
+      return
+    }
     while !self.stopped() && self.execute_job() {
       continue
     }
@@ -64,11 +68,14 @@ fn Engine::run(self : Engine) -> Int {
   if !self.stopped() {
     ignore(invoke(self, b"start"))
     self.checkpoint()
+    // Includes beforeExit even if the loop starts without native handles.
+    ignore(invoke(self, b"enterLoop"))
   }
   while !self.stopped() {
     if !self.alive() {
-      ignore(invoke(self, b"beforeExit"))
-      self.checkpoint()
+      if invoke(self, b"beforeExit") >= 0 {
+        self.checkpoint()
+      }
       if self.stopped() || !self.alive() {
         break
       }
@@ -83,14 +90,18 @@ fn Engine::run(self : Engine) -> Int {
       let n = invoke(self, b"beginCheck")
       for i = 0; i < n && !self.stopped(); i = i + 1 {
         ignore(invoke(self, b"immediate"))
-        self.checkpoint()
+        if invoke(self, b"timerInterrupted") == 0 {
+          self.checkpoint()
+        }
       }
     }
     if !self.stopped() {
       let n = invoke(self, b"beginTimers")
       for i = 0; i < n && !self.stopped(); i = i + 1 {
         ignore(invoke(self, b"timer"))
-        self.checkpoint()
+        if invoke(self, b"timerInterrupted") == 0 || i + 1 == n {
+          self.checkpoint()
+        }
       }
     }
   }

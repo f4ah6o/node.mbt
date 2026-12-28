@@ -5,8 +5,10 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -59,10 +61,13 @@ static JSValue save_cursor(JSContext *ctx, uv_dir_t *value) {
 
 typedef struct FsRequest FsRequest;
 
-/* Some operations require system calls with no equivalent in libuv 1.48.
- * Queue those on the same worker pool, retaining the usual fs completion. */
+/* Operations with no direct libuv equivalent share its worker pool and the
+ * usual fs completion. A path read can return bytes or hand an fd back to
+ * the event loop for the chunked protocol. */
 typedef struct {
     uv_work_t work;
+    enum { FS_RESULT_DEFAULT, FS_RESULT_BYTES, FS_RESULT_FD } result;
+    uint64_t size;
 #ifdef __linux__
     struct statfs value;
 #endif
@@ -152,6 +157,28 @@ static int fs_track_open(JSContext *ctx, int fd, int64_t lease) {
     pthread_mutex_unlock(&descriptor_mutex);
     if (duplicate) fs_warn_fd(ctx, fd, 1);
     return 0;
+}
+
+/* A binding FileHandle may be constructed before an invalid descriptor is
+ * discovered. Give it an unmatchable lease in that case, so close reports
+ * EBADF without affecting a later open or another owner's descriptor. */
+static JSValue fs_claim_descriptor(JSContext *ctx, JSValueConst self, int argc,
+                                   JSValueConst *argv) {
+    (void)self;
+    int32_t fd;
+    int64_t lease = -1;
+    if (argc < 1) return JS_ThrowTypeError(ctx, "file descriptor required");
+    if (JS_ToInt32(ctx, &fd, argv[0])) return JS_EXCEPTION;
+    pthread_mutex_lock(&descriptor_mutex);
+    for (FsOwnedFd *entry = owned_descriptors; entry; entry = entry->next) {
+        if (entry->owner == ctx && entry->fd == fd && entry->live &&
+            !entry->lease && !entry->packet) {
+            entry->lease = lease = ++lease_sequence;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&descriptor_mutex);
+    return JS_NewInt64(ctx, lease);
 }
 
 static int fs_track_close(JSContext *ctx, int fd, int64_t lease) {
@@ -386,6 +413,7 @@ static int fs_decode(FsRequest *r, const char *name, int argc, JSValueConst *arg
         {"realpath",  UV_FS_REALPATH,  "p?"},
         {"readlink",  UV_FS_READLINK,  "p?"},
         {"scandir",   UV_FS_SCANDIR,   "p?"},
+        {"readdirRecursive", UV_FS_CUSTOM, "p"},
         {"opendir",   UV_FS_OPENDIR,   "p"},
         {"readdir",   UV_FS_READDIR,   "fa?"},
         {"closedir",  UV_FS_CLOSEDIR,  "f"},
@@ -393,6 +421,8 @@ static int fs_decode(FsRequest *r, const char *name, int argc, JSValueConst *arg
         {"close",     UV_FS_CLOSE,     "fG"},
         {"read",      UV_FS_READ,      "flo"},
         {"write",     UV_FS_WRITE,     "fwo"},
+        {"readFileJob",  UV_FS_CUSTOM, "pabM"},
+        {"writeFileJob", UV_FS_CUSTOM, "pabw"},
         {"access",    UV_FS_ACCESS,    "pa"},
         {"fsync",     UV_FS_FSYNC,     "f"},
         {"fdatasync", UV_FS_FDATASYNC, "f"},
@@ -526,11 +556,272 @@ static void volume_work(uv_work_t *work) {
     while (rc < 0 && errno == EINTR);
     r->req.result = rc < 0 ? uv_translate_sys_error(errno) : 0;
 }
+
+/* libuv 1.48 rounds file timestamps to microseconds. Keep the nanoseconds
+ * observable through stat({ bigint: true }) and Temporal.Instant instead.
+ * Truncate toward zero first, then normalize pre-epoch times for Linux. */
+static int fs_time(double value, struct timespec *out) {
+    if (!isfinite(value)) {
+        *out = (struct timespec){ .tv_nsec = isnan(value) ? UTIME_OMIT : UTIME_NOW };
+        return 0;
+    }
+    if (value < -0x1p63 || value >= 0x1p63) return UV_EINVAL;
+    double whole;
+    long ns = (long)(modf(value, &whole) * 1e9);
+    out->tv_sec = (time_t)whole - (ns < 0);
+    out->tv_nsec = ns < 0 ? ns + 1000000000L : ns;
+    return 0;
+}
+
+static void times_work(uv_work_t *work) {
+    FsRequest *r = work->data;
+    struct timespec times[2];
+    if (fs_time(r->atime, &times[0]) || fs_time(r->mtime, &times[1])) {
+        r->req.result = UV_EINVAL;
+        return;
+    }
+    const int flags = r->op == UV_FS_LUTIME ? AT_SYMLINK_NOFOLLOW : 0;
+    int rc;
+    do {
+        rc = r->op == UV_FS_FUTIME ? futimens(r->fd, times) :
+             utimensat(AT_FDCWD, r->path, times, flags);
+    } while (rc < 0 && errno == EINTR);
+    r->req.result = rc < 0 ? uv_translate_sys_error(errno) : 0;
+}
 #endif
+
+/* Paths and write data are already copied by fs_decode. Keep the descriptor
+ * private to this worker unless a read explicitly hands it back. */
+static int job_open(FsRequest *r, int mode) {
+    uv_fs_t operation;
+    int fd = uv_fs_open(NULL, &operation, r->path, r->a, mode, NULL);
+    uv_fs_req_cleanup(&operation);
+    if (fd < 0) r->req.result = fd;
+    return fd;
+}
+
+static void job_close(FsRequest *r, int fd, int status) {
+    uv_fs_t operation;
+    int rc = uv_fs_close(NULL, &operation, fd, NULL);
+    uv_fs_req_cleanup(&operation);
+    if (status >= 0 && rc < 0) {
+        r->name = "close";
+        status = rc;
+    }
+    r->req.result = status;
+}
+
+static void write_file_work(uv_work_t *work) {
+    FsRequest *r = work->data;
+    int fd = job_open(r, r->b);
+    if (fd < 0) return;
+
+    r->name = "write";
+    int status = 0;
+    uv_fs_t operation;
+    const size_t limit = 256u * 1024u * 1024u;
+    for (size_t offset = 0; offset < r->data.len;) {
+        size_t left = r->data.len - offset;
+        uv_buf_t part = uv_buf_init(r->data.base + offset, (unsigned)(left < limit ? left : limit));
+        int n = uv_fs_write(NULL, &operation, fd, &part, 1, -1, NULL);
+        uv_fs_req_cleanup(&operation);
+        if (n <= 0) {
+            status = n < 0 ? n : UV_EIO;
+            break;
+        }
+        offset += (size_t)n;
+    }
+    job_close(r, fd, status);
+}
+
+static void hand_off_read(FsRequest *r, int fd, uint64_t size) {
+    r->custom->result = FS_RESULT_FD;
+    r->custom->size = size;
+    r->req.result = fd;
+}
+
+static void read_file_work(uv_work_t *work) {
+    FsRequest *r = work->data;
+    int fd = job_open(r, 0666);
+    if (fd < 0) return;
+
+    uv_fs_t operation;
+    r->name = "fstat";
+    int status = uv_fs_fstat(NULL, &operation, fd, NULL);
+    int regular = !status && S_ISREG(operation.statbuf.st_mode);
+    uint64_t size = regular ? operation.statbuf.st_size : 0;
+    uv_fs_req_cleanup(&operation);
+    if (status < 0) {
+        job_close(r, fd, status);
+        return;
+    }
+    if (!regular || size > (uint64_t)r->b) {
+        hand_off_read(r, fd, size);
+        return;
+    }
+
+    /* A regular file with reported size zero can still produce bytes.
+     * Bound each syscall and never grow beyond the JS whole-file limit. */
+    r->name = "read";
+    size_t used = 0, capacity = size ? (size_t)size : 65536;
+    char *data = malloc(capacity);
+    if (!data) status = UV_ENOMEM;
+    while (!status) {
+        if (used == capacity) {
+            if (size) break;
+            if (capacity == INT_MAX) {
+                free(data);
+                hand_off_read(r, fd, (uint64_t)INT_MAX + 1);
+                return;
+            }
+            size_t next = capacity > INT_MAX / 2 ? INT_MAX : capacity * 2;
+            char *larger = realloc(data, next);
+            if (!larger) { status = UV_ENOMEM; break; }
+            data = larger;
+            capacity = next;
+        }
+        const size_t limit = 256u * 1024u * 1024u;
+        size_t available = capacity - used;
+        uv_buf_t part = uv_buf_init(data + used, (unsigned)(available < limit ? available : limit));
+        int n = uv_fs_read(NULL, &operation, fd, &part, 1, -1, NULL);
+        uv_fs_req_cleanup(&operation);
+        if (n <= 0) { status = n; break; }
+        used += (size_t)n;
+    }
+    r->data = uv_buf_init(data, (unsigned)capacity);
+    r->custom->result = FS_RESULT_BYTES;
+    job_close(r, fd, status < 0 ? status : (int)used);
+}
+
+/* Recursive readdir is a single request. Each pending directory owns its
+ * relative bytes. The worker scans in breadth-first order and leaves the
+ * requested text encoding and Dirent construction to the event loop. */
+typedef struct FsScanDir {
+    struct FsScanDir *next;
+    char *relative;
+} FsScanDir;
+
+static char *scan_join(const char *parent, const char *name) {
+    size_t n = strlen(parent);
+    const char *sep = n && *name && parent[n - 1] != '/' ? "/" : "";
+    char *result;
+    if (asprintf(&result, "%s%s%s", parent, sep, name) < 0) return NULL;
+    return result;
+}
+
+/* One tag byte followed by a NUL-terminated raw name. 0xff starts a
+ * directory, all other tags are UV_DIRENT_* values. No POSIX entry name
+ * can contain a NUL. The same request buffer is used by sync and async. */
+static int scan_append(FsRequest *r, unsigned char tag, const char *name) {
+    size_t length = strlen(name) + 1;
+    size_t used = r->custom->size;
+    if (length >= INT_MAX - used) return UV_EFBIG;
+    size_t needed = used + length + 1;
+    if (needed > r->data.len) {
+        size_t cap = r->data.len ? r->data.len : 4096;
+        while (cap < needed) cap = cap > INT_MAX / 2 ? INT_MAX : cap * 2;
+        char *base = realloc(r->data.base, cap);
+        if (!base) return UV_ENOMEM;
+        r->data.base = base;
+        r->data.len = cap;
+    }
+    r->data.base[used] = (char)tag;
+    memcpy(r->data.base + used + 1, name, length);
+    r->custom->size = needed;
+    return 0;
+}
+
+static uv_dirent_type_t scan_type(mode_t mode) {
+    if (S_ISDIR(mode)) return UV_DIRENT_DIR;
+    if (S_ISREG(mode)) return UV_DIRENT_FILE;
+    if (S_ISLNK(mode)) return UV_DIRENT_LINK;
+    if (S_ISFIFO(mode)) return UV_DIRENT_FIFO;
+    if (S_ISSOCK(mode)) return UV_DIRENT_SOCKET;
+    if (S_ISCHR(mode)) return UV_DIRENT_CHAR;
+    if (S_ISBLK(mode)) return UV_DIRENT_BLOCK;
+    return UV_DIRENT_UNKNOWN;
+}
+
+static int scan_directory(FsRequest *r, const char *path, const char *relative, FsScanDir **tail) {
+    int rc = scan_append(r, 0xff, relative);
+    if (rc < 0) return rc;
+    uv_fs_t scan;
+    rc = uv_fs_scandir(NULL, &scan, path, 0, NULL);
+    while (rc >= 0) {
+        uv_dirent_t entry;
+        rc = uv_fs_scandir_next(&scan, &entry);
+        if (rc == UV_EOF) { rc = 0; break; }
+        if (rc < 0) break;
+        int follow = 0;
+        if (entry.type == UV_DIRENT_LINK || entry.type == UV_DIRENT_UNKNOWN) {
+            char *file = scan_join(path, entry.name);
+            if (!file) { rc = UV_ENOMEM; break; }
+            struct stat st;
+            if (entry.type == UV_DIRENT_UNKNOWN && lstat(file, &st) == 0)
+                entry.type = scan_type(st.st_mode);
+            /* Preserve the link type even when its target is a directory.
+             * Broken links and failed lookups remain leaf entries. */
+            if (entry.type == UV_DIRENT_LINK && stat(file, &st) == 0)
+                follow = S_ISDIR(st.st_mode);
+            free(file);
+        }
+        rc = scan_append(r, entry.type, entry.name);
+        if (rc < 0) break;
+        if (entry.type == UV_DIRENT_DIR || follow) {
+            FsScanDir *dir = calloc(1, sizeof(*dir));
+            if (!dir) { rc = UV_ENOMEM; break; }
+            dir->relative = scan_join(relative, entry.name);
+            if (!dir->relative) { free(dir); rc = UV_ENOMEM; break; }
+            (*tail)->next = dir;
+            *tail = dir;
+        }
+    }
+    uv_fs_req_cleanup(&scan);
+    return rc;
+}
+
+static void recursive_readdir_work(uv_work_t *work) {
+    FsRequest *r = work->data;
+    FsScanDir root = { .relative = "" };
+    FsScanDir *tail = &root;
+    int rc = 0;
+    for (FsScanDir *dir = &root; dir;) {
+        if (rc == 0) {
+            char *path = scan_join(r->path, dir->relative);
+            if (!path) rc = UV_ENOMEM;
+            else {
+                rc = scan_directory(r, path, dir->relative, &tail);
+                if (rc < 0) {
+                    /* Surface the directory whose scan failed. */
+                    free(r->path);
+                    r->path = path;
+                } else free(path);
+            }
+        }
+        FsScanDir *next = dir->next;
+        if (dir != &root) {
+            free(dir->relative);
+            free(dir);
+        }
+        dir = next;
+    }
+    r->custom->result = FS_RESULT_BYTES;
+    r->req.result = rc < 0 ? rc : (int)r->custom->size;
+}
+
+/* Only the event-loop thread changes the dispatch type. Cancellation can
+ * inspect it while the worker is still running. Reuse the normal open path
+ * for fd tracking, including shutdown before JS receives the result. */
+static void custom_result(FsRequest *r) {
+    if (r->req.result < 0) return;
+    if (r->custom->result == FS_RESULT_FD) r->op = UV_FS_OPEN;
+    if (r->custom->result == FS_RESULT_BYTES) r->op = UV_FS_READ;
+}
 
 static void custom_done(uv_work_t *work, int status) {
     FsRequest *r = work->data;
     if (status < 0) r->req.result = status;
+    custom_result(r);
     fs_done(&r->req);
 }
 
@@ -541,6 +832,7 @@ static int custom_submit(FsRequest *r, uv_loop_t *loop, uv_fs_cb cb, uv_work_cb 
     work->data = r;
     if (cb) return uv_queue_work(loop, work, fn, custom_done);
     fn(work);
+    custom_result(r);
     return (int)r->req.result;
 }
 
@@ -549,6 +841,15 @@ static int fs_submit(FsRequest *r, uv_loop_t *loop, uv_fs_cb cb) {
     const char *p = r->path;
     q->data = r;
     switch (r->op) {
+    case UV_FS_CUSTOM: {
+        if (!strcmp(r->name, "readdirRecursive")) {
+            r->name = "scandir";
+            return custom_submit(r, loop, cb, recursive_readdir_work);
+        }
+        uv_work_cb fn = !strcmp(r->name, "readFileJob") ? read_file_work : write_file_work;
+        r->name = "open";
+        return custom_submit(r, loop, cb, fn);
+    }
     case UV_FS_OPEN:
         if (r->no_links) return custom_submit(r, loop, cb, open_work);
         return uv_fs_open(loop, q, p, r->a, r->b, cb);
@@ -611,9 +912,15 @@ static int fs_submit(FsRequest *r, uv_loop_t *loop, uv_fs_cb cb) {
     case UV_FS_CHOWN:     return uv_fs_chown(loop, q, p, r->a, r->b, cb);
     case UV_FS_FCHOWN:    return uv_fs_fchown(loop, q, r->fd, r->a, r->b, cb);
     case UV_FS_LCHOWN:    return uv_fs_lchown(loop, q, p, r->a, r->b, cb);
+#ifdef __linux__
+    case UV_FS_UTIME:
+    case UV_FS_FUTIME:
+    case UV_FS_LUTIME:    return custom_submit(r, loop, cb, times_work);
+#else
     case UV_FS_UTIME:     return uv_fs_utime(loop, q, p, r->atime, r->mtime, cb);
     case UV_FS_FUTIME:    return uv_fs_futime(loop, q, r->fd, r->atime, r->mtime, cb);
     case UV_FS_LUTIME:    return uv_fs_lutime(loop, q, p, r->atime, r->mtime, cb);
+#endif
     default:              return UV_EINVAL;
     }
 }
@@ -730,8 +1037,31 @@ static JSValue fs_value(FsRequest *r, int status) {
     JSContext *ctx = r->ctx;
     uv_fs_t *q = &r->req;
     if (status < 0) {
-        JSValue err = nm_error(ctx, status, r->name, r->path);
-        if (r->dest) JS_SetPropertyStr(ctx, err, "dest", JS_NewString(ctx, r->dest));
+        const char *path = r->op == UV_FS_OPENDIR && JS_IsUndefined(r->callback) ? NULL : r->path;
+        if (r->op == UV_FS_CUSTOM && strcmp(r->name, "open") && strcmp(r->name, "scandir"))
+            path = NULL;
+        JSValue err = nm_error(ctx, status, r->name, path);
+        /* Error properties can have inherited setters. Do not replace an
+         * exception raised while constructing the error with the I/O error. */
+        if (JS_HasException(ctx) ||
+            (r->dest && JS_SetPropertyStr(ctx, err, "dest", JS_NewString(ctx, r->dest)) < 0)) {
+            JS_FreeValue(ctx, err);
+            return JS_EXCEPTION;
+        }
+        if (r->dest) {
+            char *text;
+            if (asprintf(&text, "%s: %s, %s '%s' -> '%s'", uv_err_name(status),
+                         uv_strerror(status), r->name, path, r->dest) < 0) {
+                JS_FreeValue(ctx, err);
+                return JS_ThrowOutOfMemory(ctx);
+            }
+            JSValue message = JS_NewString(ctx, text);
+            free(text);
+            if (JS_IsException(message) || JS_SetPropertyStr(ctx, err, "message", message) < 0) {
+                JS_FreeValue(ctx, err);
+                return JS_EXCEPTION;
+            }
+        }
         return JS_Throw(ctx, err);
     }
     switch (r->op) {
@@ -744,7 +1074,8 @@ static JSValue fs_value(FsRequest *r, int status) {
     case UV_FS_MKSTEMP: {
         int64_t lease = r->managed ? ++lease_sequence : 0;
         if (fs_track_open(ctx, status, lease) < 0) return JS_EXCEPTION;
-        if (r->op == UV_FS_OPEN && !lease) return JS_NewInt32(ctx, status);
+        int handoff = r->custom && r->custom->result == FS_RESULT_FD;
+        if (r->op == UV_FS_OPEN && !lease && !handoff) return JS_NewInt32(ctx, status);
         JSValue file = JS_NewObjectProto(ctx, JS_NULL);
         if (JS_IsException(file)) {
             fs_track_close(ctx, status, lease);
@@ -753,6 +1084,7 @@ static JSValue fs_value(FsRequest *r, int status) {
         }
         JS_SetPropertyStr(ctx, file, "fd", JS_NewInt32(ctx, status));
         if (lease) JS_SetPropertyStr(ctx, file, "lease", JS_NewInt64(ctx, lease));
+        if (handoff) JS_SetPropertyStr(ctx, file, "size", JS_NewFloat64(ctx, (double)r->custom->size));
         if (r->op == UV_FS_MKSTEMP)
             JS_SetPropertyStr(ctx, file, "path", fs_name(ctx, q->path, r->raw));
         return file;
@@ -1062,6 +1394,7 @@ int nm_install_fs(JSContext *ctx, JSValueConst host) {
     if (nm_bind(ctx, host, "fsWatch", fs_watch, 3) < 0) return -1;
     if (nm_bind(ctx, host, "fsWatchControl", fs_watch_control, 2) < 0) return -1;
     if (nm_bind(ctx, host, "fsTrackDescriptors", fs_track, 1) < 0) return -1;
+    if (nm_bind(ctx, host, "fsClaimDescriptor", fs_claim_descriptor, 1) < 0) return -1;
     if (nm_bind(ctx, host, "fsSync", fs_sync, 1) < 0) return -1;
     if (nm_bind(ctx, host, "fsCancel", fs_cancel, 1) < 0) return -1;
     return nm_bind(ctx, host, "fsAsync", fs_async, 2);

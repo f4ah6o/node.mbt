@@ -3,6 +3,7 @@ import importlib.util
 import itertools
 from pathlib import Path
 import unittest
+import threading
 
 RUN_PATH = Path(__file__).resolve().with_name("run.py")
 SPEC = importlib.util.spec_from_file_location("upstream_run", RUN_PATH)
@@ -145,6 +146,46 @@ class TestFsReadfileStdoutComparison(unittest.TestCase):
             diff = upstream_run.diff_runs(other_name, reference, swapped)
             self.assertEqual(diff, ["stdout"], f"other test accepted reordered stdout: {other_name}")
             self.assertEqual(upstream_run.classify(reference, swapped, diff), "DIFF")
+
+
+class ReviewedFlagsTests(unittest.TestCase):
+    def test_environment_file_pair(self):
+        approved = ["--env-file", "test/fixtures/dotenv/valid.env"]
+        spec = {"project_fixtures": ["dotenv"]}
+        self.assertTrue(upstream_run.reviewed_flags(approved, spec))
+        self.assertFalse(upstream_run.reviewed_flags(approved, {}))
+        for other in [approved[:1], approved[1:], list(reversed(approved)),
+                      ["--env-file", "../file"], ["--env-file=.env"],
+                      approved + ["--no-warnings"]]:
+            self.assertFalse(upstream_run.reviewed_flags(other, spec))
+
+
+class SequentialSelectionTests(unittest.TestCase):
+    def test_same_basename(self):
+        filename = "test-fs-watch.js"
+        self.assertEqual(upstream_run.source_path(filename, {}), "parallel/" + filename)
+        name = "sequential/" + filename
+        spec = {"directory": "sequential"}
+        self.assertEqual(upstream_run.source_path(name, spec), name)
+        for other in [filename, "sequential/a/b.js", "sequential/../b.js", "sequential/..", "parallel/" + filename]:
+            with self.assertRaises(ValueError):
+                upstream_run.source_path(other, spec)
+        with self.assertRaises(ValueError):
+            upstream_run.source_path(name, {})
+
+    def test_serial_boundary(self):
+        sequential = {"directory": "sequential"}
+        selection = {"sequential/a.js": sequential, "a.js": {}, "b.js": {}, "pummel/b.js": {"directory": "pummel"}}
+        owner = threading.current_thread()
+        completed = []
+        def record(name):
+            if "/" in name:
+                self.assertIs(threading.current_thread(), owner)
+                self.assertCountEqual(completed[:2], ["a.js", "b.js"])
+            completed.append(name)
+            return name
+        rows = list(upstream_run.scheduled(selection, record, 2))
+        self.assertEqual(rows, ["a.js", "b.js", "sequential/a.js", "pummel/b.js"])
 
 
 if __name__ == "__main__":

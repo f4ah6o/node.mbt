@@ -1,5 +1,7 @@
 // A standalone add-on compiled once, then loaded unmodified by both CLIs.
 // The data pointer owned by each callback is never shared between JS engines.
+// This fixture uses node_api_create_buffer_from_arraybuffer (Node-API 10).
+#define NAPI_VERSION 10
 #include <node_api.h>
 #include <assert.h>
 #include <pthread.h>
@@ -79,6 +81,56 @@ static void record(char event) {
     assert(log);
     assert(fputc(event, log) != EOF);
     assert(fclose(log) == 0);
+}
+
+static void release_string(napi_env env, void *data, void *hint) {
+    assert(data == hint);
+    free(data);
+    record('S');
+}
+
+// Supply a caller-owned allocation. With an explicit length its last byte
+// belongs to the payload, so consumers must not assume a NUL terminator.
+static napi_value externalString(napi_env env, napi_callback_info info) {
+    ARGS(3);
+    bool wide, automatic;
+    CHECK(napi_get_value_bool(env, argv[1], &wide));
+    CHECK(napi_get_value_bool(env, argv[2], &automatic));
+    size_t length;
+    if (wide) {
+        CHECK(napi_get_value_string_utf16(env, argv[0], NULL, 0, &length));
+    } else {
+        CHECK(napi_get_value_string_latin1(env, argv[0], NULL, 0, &length));
+    }
+    assert(length < 4096);
+    size_t width = wide ? sizeof(char16_t) : 1;
+    void *input = malloc((length + 1) * width);
+    assert(input);
+    if (wide) {
+        CHECK(napi_get_value_string_utf16(env, argv[0], input, length + 1, NULL));
+    } else {
+        CHECK(napi_get_value_string_latin1(env, argv[0], input, length + 1, NULL));
+    }
+    if (length && !automatic) {
+        void *bytes = malloc(length * width);
+        assert(bytes);
+        memcpy(bytes, input, length * width);
+        free(input);
+        input = bytes;
+    }
+    napi_value value, flag, result;
+    bool copied = true;
+    size_t n = automatic ? NAPI_AUTO_LENGTH : length;
+    napi_status status = wide
+        ? node_api_create_external_string_utf16(env, input, n, release_string, input, &value, &copied)
+        : node_api_create_external_string_latin1(env, input, n, release_string, input, &value, &copied);
+    if (status != napi_ok) free(input);
+    CHECK(status);
+    CHECK(napi_get_boolean(env, copied, &flag));
+    CHECK(napi_create_array_with_length(env, 2, &result));
+    CHECK(napi_set_element(env, result, 0, value));
+    CHECK(napi_set_element(env, result, 1, flag));
+    return result;
 }
 
 static void release_bytes(napi_env env, void *data, void *hint) {
@@ -232,7 +284,7 @@ NAPI_MODULE_INIT() {
     CHECK(napi_set_named_property(env, exports, "version", number));
     CHECK(napi_set_named_property(env, exports, "release", release));
     const napi_property_descriptor props[] = {
-        METHOD(add), METHOD(invoke), METHOD(mutate), METHOD(observe), METHOD(work), METHOD(stream),
+        METHOD(add), METHOD(invoke), METHOD(mutate), METHOD(externalString), METHOD(observe), METHOD(work), METHOD(stream),
     };
     CHECK(napi_define_properties(env, exports, sizeof(props)/sizeof(*props), props));
     return exports;

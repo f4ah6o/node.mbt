@@ -32,7 +32,6 @@ fn same_net(addr : Bytes, target : Bytes, bits : Int32) -> Bool {
 
 ///|
 priv enum Filter {
-  Exact(Bytes)
   Subnet(Bytes, Int32)
   Range(Bytes, Bytes)
 }
@@ -45,23 +44,25 @@ priv struct Rule {
 
 ///|
 priv struct BlockList {
-  addresses : Array[Rule]
+  addresses : Map[Bytes, String]
   subnets : Array[Rule]
   ranges : Array[Rule]
 }
 
 ///|
 fn new_rules() -> BlockList {
-  { addresses: [], subnets: [], ranges: [], }
+  { addresses: Map([]), subnets: [], ranges: [], }
 }
 
 ///|
 fn blocked(rules : BlockList, address : Bytes) -> Bool {
   let ip = as_v6(address)
-  for group in [rules.addresses, rules.subnets, rules.ranges] {
+  if rules.addresses.contains(ip) {
+    return true
+  }
+  for group in [rules.subnets, rules.ranges] {
     for rule in group {
       let matches = match rule.filter {
-        Exact(addr) => ip == addr
         Range(lo, hi) => ip >= lo && ip <= hi
         Subnet(addr, bits) => same_net(ip, addr, bits)
       }
@@ -85,7 +86,16 @@ fn change_rule(
 ) -> Bool {
   let first = as_v6(start)
   let (group, filter) = match kind {
-    "Address" => (rules.addresses, Exact(first))
+    "Address" => {
+      // An IPv4 address and its IPv4-mapped IPv6 spelling share one rule.
+      // The last spelling supplied is the one returned by rules/toJSON.
+      if add {
+        rules.addresses[first] = text
+      } else {
+        rules.addresses.remove(first)
+      }
+      return true
+    }
     "Range" => {
       let last = as_v6(end)
       if first > last {
@@ -103,12 +113,10 @@ fn change_rule(
     _ => return false
   }
   if add {
-    if kind != "Address" || !group.any(r => r.text == text) {
-      group.push({ text, filter, })
-    }
+    group.push({ text, filter, })
   } else {
-    for i, rule in group {
-      if rule.text == text {
+    for i = group.length() - 1; i >= 0; i = i - 1 {
+      if group[i].text == text {
         ignore(group.remove(i))
         break
       }
@@ -119,7 +127,12 @@ fn change_rule(
 
 ///|
 fn list_rules(rules : BlockList, append : (String) -> Unit) -> Unit {
-  for group in [rules.addresses, rules.subnets, rules.ranges] {
+  let addresses : Array[String] = []
+  for _, text in rules.addresses {
+    addresses.push(text)
+  }
+  addresses.rev_each(append)
+  for group in [rules.subnets, rules.ranges] {
     group.rev_each(rule => append(rule.text))
   }
 }

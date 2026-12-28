@@ -31,6 +31,13 @@ module.exports = async function exercise(callbacks, promises) {
       resolve()
     }))
     describe(req)
+    // Observe the completion boundary before the callback shapes the
+    // result. Address replies carry TTLs even when the caller omits ttl.
+    const original = req.oncomplete
+    req.oncomplete = function (...args) {
+      console.log('completion', label, this === req, args.length, JSON.stringify(args))
+      return original.apply(this, args)
+    }
     if (cancel) contexts.run('other', () => callbacks.cancel())
   })
   try {

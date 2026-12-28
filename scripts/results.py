@@ -44,7 +44,7 @@ def summarize(directory, upstream=None, moon_log=None):
         audit = read(path)
         report['binaries'][name] = audit['binary_sha256']
         trace = audit['trace']
-        linked = audit['quickjs_linked'] and not audit['libnode_or_v8_hits']
+        linked = audit['quickjs_linked'] and not audit['libnode_or_v8_hits'] and audit.get('native_providers_verified', False)
         report['audits'][name] = dict(link='PASS' if linked else 'FAIL',
                                       zlib=audit.get('zlib_verified', 'NOT_RUN'),
                                       sqlite=audit.get('sqlite_verified', 'NOT_RUN'),

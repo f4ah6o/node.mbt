@@ -231,19 +231,6 @@ STRINGS(utf8, char, STRING_UTF8)
 STRINGS(utf16, char16_t, STRING_UTF16)
 #undef STRINGS
 
-#define EXTERNAL_STRING(suffix, type, kind) \
-    NAPI(node_api_create_external_string_##suffix)(napi_env env, type *data, size_t len, \
-                node_api_basic_finalize finalize, void *hint, napi_value *out, bool *copied) { \
-        napi_status code = new_string(env, data, len, kind, out); \
-        if (code != napi_ok) return code; \
-        if (copied) *copied = true; \
-        if (finalize) finalize(env, data, hint); \
-        OK(); \
-    }
-EXTERNAL_STRING(latin1, char, STRING_LATIN1)
-EXTERNAL_STRING(utf16, char16_t, STRING_UTF16)
-#undef EXTERNAL_STRING
-
 NAPI(napi_create_symbol)(napi_env env, napi_value description, napi_value *result) {
     CHECK();
     REQUIRE(result);
