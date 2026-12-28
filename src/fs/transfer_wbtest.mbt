@@ -85,6 +85,20 @@ test "failure or abort after opening closes exactly once" {
 }
 
 ///|
+test "a final write completes before a late abort and still flushes" {
+  let fd = new_transfer(false, false, 524289, true, chunked_writer=false)
+  assert_eq(fd.step(0, false, false), "write")
+  assert_eq(fd.amount, 524289)
+  assert_eq(fd.step(524289, false, true), "fsync")
+  assert_eq(fd.step(0, false, true), "done")
+  let handle = new_transfer(false, false, 524289, false)
+  assert_eq(handle.step(0, false, false), "write")
+  assert_eq(handle.amount, 524288)
+  assert_eq(handle.step(524288, false, true), "abort")
+  assert_eq(handle.step(0, true, false), "done")
+}
+
+///|
 test "a stream end position is inclusive" {
   assert_eq(read_size(3, 3, 512), 1)
   assert_eq(read_size(4, 3, 512), 0)
@@ -308,6 +322,26 @@ test "file handle transfer requires exclusive idle ownership" {
 }
 
 ///|
+test "closing retains an attached stream until its queued operations finish" {
+  let handle = Handle::new(14)
+  handle.stream(true)
+  assert_true(handle.close())
+  assert_eq(handle.begin(), -1)
+  assert_eq(handle.release(), -1)
+  assert_eq(handle.retain(), 14)
+  assert_false(handle.finish())
+  assert_eq(handle.retain(), 14)
+  handle.stream(false)
+  assert_eq(handle.release(), -1)
+  assert_eq(handle.retain(), 14)
+  assert_false(handle.finish())
+  assert_true(handle.finish())
+  assert_eq(handle.retain(), -1)
+  assert_eq(handle.release(), 14)
+  assert_eq(handle.retain(), -1)
+}
+
+///|
 test "watch snapshots distinguish replacement, new children, and vanished roots" {
   let stopped : Array[Int32] = []
   let tree = WatchSet::new(true, (id, state) => {
@@ -448,4 +482,18 @@ test "watchFile counts references across subscriptions and ignores stopped handl
   listeners.hold(true)
   listeners.subscribe(true)
   assert_eq(controls, [(7, 0), (7, 1), (7, 0), (7, -1)])
+}
+
+///|
+test "removing all watchFile listeners releases every outstanding ref" {
+  let controls : Array[(Int32, Int32)] = []
+  let set = WatchSet::new(true, (id, action) => controls.push((id, action)))
+  set.attach("", 9)
+  let listeners = PollRefs::new(set)
+  listeners.subscribe(true)
+  listeners.clear()
+  listeners.hold(true)
+  assert_false(set.referenced)
+  assert_true(set.close())
+  assert_eq(controls, [(9, 0), (9, -1)])
 }

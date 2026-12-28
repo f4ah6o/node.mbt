@@ -11,12 +11,13 @@
 #include <string.h>
 #include <time.h>
 
-static JSClassID cert_class, public_class;
+static JSClassID cert_class, public_class, private_class;
 static uv_once_t class_once = UV_ONCE_INIT;
 
 static void register_ids(void) {
     JS_NewClassID(&cert_class);
     JS_NewClassID(&public_class);
+    JS_NewClassID(&private_class);
 }
 
 static void certificate_finalizer(JSRuntime *rt, JSValue value) {
@@ -427,9 +428,11 @@ static JSValue import_public(JSContext *ctx, JSValueConst self, int argc, JSValu
     return wrap_public(ctx, key);
 }
 
+#include "x509_private.h"
+
 static JSValue key_info(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     if (!argc) return JS_ThrowTypeError(ctx, "Public key required");
-    EVP_PKEY *key = JS_GetOpaque2(ctx, argv[0], public_class);
+    EVP_PKEY *key = asymmetric_key(ctx, argv[0]);
     if (!key) return JS_EXCEPTION;
     JSValue out = JS_NewObject(ctx);
     const char *type = EVP_PKEY_get0_type_name(key);
@@ -483,9 +486,9 @@ static JSValue verify(JSContext *ctx, JSValueConst self, int argc, JSValueConst 
 
 static JSValue equal_keys(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     if (argc < 2) return JS_ThrowTypeError(ctx, "Two public keys required");
-    EVP_PKEY *a = JS_GetOpaque2(ctx, argv[0], public_class);
+    EVP_PKEY *a = asymmetric_key(ctx, argv[0]);
     if (!a) return JS_EXCEPTION;
-    EVP_PKEY *b = JS_GetOpaque2(ctx, argv[1], public_class);
+    EVP_PKEY *b = asymmetric_key(ctx, argv[1]);
     if (!b) return JS_EXCEPTION;
     int value = EVP_PKEY_eq(a, b);
     ERR_clear_error();
@@ -497,13 +500,16 @@ int nm_install_x509(JSContext *ctx, JSValueConst host) {
     JSRuntime *rt = JS_GetRuntime(ctx);
     const JSClassDef cert = { .class_name = "X509Certificate", .finalizer = certificate_finalizer };
     const JSClassDef key = { .class_name = "PublicKey", .finalizer = public_finalizer };
-    if ((!JS_IsRegisteredClass(rt, cert_class) && JS_NewClass(rt, cert_class, &cert) < 0) ||
+    const JSClassDef priv = { .class_name = "PrivateKey", .finalizer = private_finalizer };
+    if ((!JS_IsRegisteredClass(rt, private_class) && JS_NewClass(rt, private_class, &priv) < 0) ||
+        (!JS_IsRegisteredClass(rt, cert_class) && JS_NewClass(rt, cert_class, &cert) < 0) ||
         (!JS_IsRegisteredClass(rt, public_class) && JS_NewClass(rt, public_class, &key) < 0))
         return -1;
     const struct { const char *name; JSCFunction *func; int argc; } methods[] = {
         {"x509Decode", decode, 1}, {"x509Encode", encode, 1}, {"x509Describe", describe, 1},
         {"x509Match", match_name, 4}, {"x509Issued", issued, 2},
-        {"x509ImportPublic", import_public, 2},
+        {"x509ImportPublic", import_public, 2}, {"x509ImportPrivate", import_private, 4},
+        {"x509ExportPrivate", export_private, 5}, {"x509CheckPrivate", check_private, 2},
         {"x509PublicKey", public_key, 1}, {"x509KeyInfo", key_info, 1},
         {"x509Verify", verify, 2}, {"x509EqualKeys", equal_keys, 2}
     };

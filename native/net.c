@@ -437,14 +437,24 @@ static JSValue tcp_read(JSContext *ctx, JSValueConst self, int argc, JSValueCons
 /* libuv 1.48 exposes keepalive and initial delay. The per-socket probe
  * interval/count and traffic class use the OS descriptor owned by libuv. */
 static int configure_keepalive(Tcp *s, int enabled, int delay, int interval, int count) {
-    int rc = uv_tcp_keepalive(&s->tcp, enabled, delay > 0 ? (unsigned)delay : 1);
-    if (rc || !enabled || (!interval && !count)) return rc;
-#if defined(TCP_KEEPINTVL) && defined(TCP_KEEPCNT)
     uv_os_fd_t fd;
-    if ((rc = uv_fileno((uv_handle_t *)&s->tcp, &fd)) < 0) return rc;
-    if (interval > 0 && setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof(interval)) < 0)
+    int rc = uv_fileno((uv_handle_t *)&s->tcp, &fd);
+    if (!enabled || rc == UV_EBADF)
+        return uv_tcp_keepalive(&s->tcp, enabled, (unsigned)delay);
+    if (rc < 0) return rc;
+    /* Like uv_tcp_keepalive_ex, set SO_KEEPALIVE before validating the
+     * probe options. In particular zero does not mean a one-second idle. */
+    if (delay == 0 || interval == 0 || count == 0) {
+        if (setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &enabled, sizeof(enabled)) < 0)
+            return uv_translate_sys_error(errno);
+        return UV_EINVAL;
+    }
+    rc = uv_tcp_keepalive(&s->tcp, enabled, (unsigned)delay);
+    if (rc) return rc;
+#if defined(TCP_KEEPINTVL) && defined(TCP_KEEPCNT)
+    if (setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof(interval)) < 0)
         return uv_translate_sys_error(errno);
-    if (count > 0 && setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof(count)) < 0)
+    if (setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof(count)) < 0)
         return uv_translate_sys_error(errno);
     return 0;
 #else
@@ -493,13 +503,11 @@ static JSValue tcp_configure(JSContext *ctx, JSValueConst self, int argc, JSValu
         int value = delay;
         JS_FreeCString(ctx, op);
         rc = traffic_class(s, enabled, &value);
-        if (rc < 0) return fail_uv(ctx, rc, enabled ? "setTypeOfService" : "getTypeOfService");
-        return JS_NewInt32(ctx, value);
+        return JS_NewInt32(ctx, rc || enabled ? rc : value);
     }
     else rc = UV_EINVAL;
     JS_FreeCString(ctx, op);
-    if (rc < 0) return fail_uv(ctx, rc, "setsockopt");
-    return JS_UNDEFINED;
+    return JS_NewInt32(ctx, rc);
 }
 
 typedef struct {

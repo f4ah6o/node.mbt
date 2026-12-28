@@ -9,7 +9,7 @@ async function run(kind, args) {
   let id;
   const hook = hooks.createHook({
     init(i, type, trigger, resource) {
-      if (!['PBKDF2REQUEST', 'DERIVEBITSREQUEST'].includes(type)) return;
+      if (!['PBKDF2REQUEST', 'DERIVEBITSREQUEST', 'SCRYPTREQUEST'].includes(type)) return;
       id = i;
       trace.push(['init', type, trigger === hooks.executionAsyncId(),
         resource.constructor.name, Object.keys(resource)]);
@@ -40,5 +40,6 @@ async function run(kind, args) {
   for (const size of [8, 0]) {
     await run('pbkdf2', ['input', 'salt', 9, size, 'sha256']);
     await run('hkdf', ['sha256', 'input', 'salt', '', size]);
+    await run('scrypt', ['input', 'salt', size, { N: 16, r: 1, p: 1 }]);
   }
 })().catch(error => { console.error(error); process.exitCode = 1; });

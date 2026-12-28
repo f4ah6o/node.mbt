@@ -7,6 +7,11 @@ fn web_digest(label : String) -> String {
     "sha-256" => "SHA256"
     "sha-384" => "SHA384"
     "sha-512" => "SHA512"
+    "sha3-256" => "SHA3-256"
+    "sha3-384" => "SHA3-384"
+    "sha3-512" => "SHA3-512"
+    "cshake128" => "SHAKE128"
+    "cshake256" => "SHAKE256"
     _ => ""
   }
 }
@@ -152,6 +157,10 @@ test "secret key units and HMAC operation permissions" {
 test "digest aliases are specific to the web and node APIs" {
   assert_eq(web_digest("sHa-384"), "SHA384")
   assert_eq(web_digest("SHA384"), "")
+  assert_eq(web_digest("sHa3-384"), "SHA3-384")
+  assert_eq(web_digest("SHA3-224"), "")
+  assert_eq(web_digest("cShake128"), "SHAKE128")
+  assert_eq(web_digest("SHAKE128"), "")
   let state = hash_state(false)
   assert_eq(hash_action(state, false), "ok")
   assert_eq(hash_action(state, true), "ok")

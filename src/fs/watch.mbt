@@ -172,6 +172,13 @@ fn PollRefs::subscribe(self : PollRefs, add : Bool) -> Unit {
 }
 
 ///|
+fn PollRefs::clear(self : PollRefs) -> Unit {
+  self.total = 0
+  self.held = 0
+  self.handles.set_ref(false)
+}
+
+///|
 #external
 priv type Change
 
@@ -221,12 +228,13 @@ extern "js" fn bind_watch(
   poll : (WatchSet) -> PollRefs,
   hold : (PollRefs, Bool) -> Unit,
   subscribe : (PollRefs, Bool) -> Unit,
+  clear : (PollRefs) -> Unit,
   backlog : (Int32, Bool) -> Backlog[Change],
   enqueue : (Backlog[Change], Change) -> String,
   take : (Backlog[Change], Change) -> Change,
 ) -> Unit =
-  #| (create, attach, detach, owns, observe, known, armed, ref, refChildren, close, poll, hold, subscribe, backlog, enqueue, take) => {
-  #|   globalThis.__nodeMbt.fsWatchCore = { create, attach, detach, owns, observe, known, armed, ref, refChildren, close, poll, hold, subscribe, backlog, enqueue, take };
+  #| (create, attach, detach, owns, observe, known, armed, ref, refChildren, close, poll, hold, subscribe, clear, backlog, enqueue, take) => {
+  #|   globalThis.__nodeMbt.fsWatchCore = { create, attach, detach, owns, observe, known, armed, ref, refChildren, close, poll, hold, subscribe, clear, backlog, enqueue, take };
   #| }
 
 ///|
@@ -245,6 +253,7 @@ fn install_watch() -> Unit {
     PollRefs::new,
     PollRefs::hold,
     PollRefs::subscribe,
+    PollRefs::clear,
     Backlog::new,
     Backlog::enqueue,
     Backlog::take,

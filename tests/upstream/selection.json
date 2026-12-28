@@ -715,21 +715,61 @@
     "group": "net",
     "sha256": "14b7685606ce7dd272c2d3261fc7bd71dba5f0cd14b6ed9028fb79fa334df851"
   },
+  "test-crypto-scrypt.js": {
+    "group": "crypto",
+    "sha256": "2ebd30c797e3ef47859b80fadad48cdc7e6706855f4b3352d8e4f77dc6fcfa75"
+  },
   "test-crypto-secret-keygen.js": {
     "group": "crypto",
     "sha256": "0395e7f9707ca7614188e80dc60c13a04dfaa7667960cbfb8df20d54aee9ac7f"
+  },
+  "test-crypto-webcrypto-aes-decrypt-tag-too-small.js": {
+    "group": "crypto",
+    "sha256": "1dddb7c2810795978b03247690a41e33d1a8168a65c218cb085f6354dd24f07f"
   },
   "test-dgram-abort-closed.js": {
     "group": "net",
     "sha256": "4cfe50956d5ba1fb5b882b325cc7eb621cc9b4ebc607b81ee7ae05be7388ccc0"
   },
+  "test-dgram-address.js": {
+    "group": "net",
+    "sha256": "44630f61a6beba46b11dbb45c9f66d213b6e35de7ff2410d3c2edccbc2435914"
+  },
+  "test-dgram-async-dispose.mjs": {
+    "group": "net",
+    "sha256": "6982ffacb2b2e81c9d8d3e990f04fabd67e1d7757b11b68f2cee1e341dd716d4"
+  },
+  "test-dgram-close-in-listening.js": {
+    "group": "net",
+    "sha256": "3668f786c10b8f41b60455ba13478fb6b9d03e62e280586cdb91e55cb455a4e4"
+  },
+  "test-dgram-close-is-not-callback.js": {
+    "group": "net",
+    "sha256": "19cb33360deeb966e47508d889a966f2e92ba2e10815432a36b86a35a83a9d41"
+  },
   "test-dgram-close-signal.js": {
     "group": "net",
     "sha256": "047df664bb9f164926328206e04ff59d35fea3f8f4dd0d264d0a2a40f5e3336d"
   },
+  "test-dgram-close.js": {
+    "group": "net",
+    "sha256": "c7ad4ba6c62516291fe312fff1919ecbe66995b85d76e4c876861c07d83d4189"
+  },
+  "test-dgram-connect-sync.js": {
+    "group": "net",
+    "sha256": "0f111e95e0691d60995becd02a311ab3239217625fe2b788ccdba533192a199a"
+  },
+  "test-dgram-create-socket-handle.js": {
+    "group": "net",
+    "sha256": "5b7e10d3d6dfb0c734b5b5d55a8c19e66853a18ab95309b868396968e59cfee4"
+  },
   "test-dgram-default-lookup-ip.js": {
     "group": "net-loopback",
     "sha256": "02c5b659bad4ee3a6d61b161a538f9e6851dc5b32c4d618e049d0154c64ba06a"
+  },
+  "test-dgram-oob-buffer.js": {
+    "group": "net",
+    "sha256": "2da34a14e3836ef9c5c50d26aa0e83fab490ed0f223f554d06931bb787266bb8"
   },
   "test-dgram-ref.js": {
     "group": "net",
@@ -2875,6 +2915,11 @@
     "group": "fs",
     "sha256": "f05e38fef74a894e415835f6449e30d5dc38647bb4a352dc22bf0962acf4d339"
   },
+  "test-fseventwrap.js": {
+    "group": "async_hooks",
+    "directory": "async-hooks",
+    "sha256": "3b0fd07b00ba9a5bfb68f05c4f8aaf0f24345ec280592712e27572ff3d3c1df3"
+  },
   "test-fsreqcallback-access.js": {
     "group": "async_hooks",
     "directory": "async-hooks",
@@ -2885,9 +2930,19 @@
     "directory": "async-hooks",
     "sha256": "3a564758587847147c7ab12d62e42e44c010970f60cad8ffb3bcea27e1acc66f"
   },
+  "test-getnameinforeqwrap.js": {
+    "directory": "async-hooks",
+    "group": "async_hooks",
+    "sha256": "d8a9dda12c80b6d27b00dcb122510e849a8c0f30facccb52368e4a992ce7c4ae"
+  },
   "test-global-webcrypto.js": {
     "group": "crypto",
     "sha256": "240e8539b13c48488707f6659e281de571e8517e352444e12c9fcd26610fcb9f"
+  },
+  "test-graph.statwatcher.js": {
+    "group": "async_hooks",
+    "directory": "async-hooks",
+    "sha256": "9abace93e8f32f93fd55f968aada99f690e40c6f4146d4afe56db1a981bafc2f"
   },
   "test-http-addrequest-localaddress.js": {
     "group": "http",
@@ -3990,6 +4045,10 @@
   "test-readline.js": {
     "group": "stream",
     "sha256": "3aa755e369f5f8e9b4f6d286ccbc3c4eff0a99dca864ff4a06fb48445d64e3f6"
+  },
+  "test-ref-unref-return.js": {
+    "group": "net",
+    "sha256": "8c126831fab290d14813204daa9827b7c2e5d7eb682916e023ba9d26ba1acc3e"
   },
   "test-repl-completion-on-getters-disabled.js": {
     "group": "stream",
@@ -5386,6 +5445,11 @@
     "timeout": 600,
     "sha256": "85cdd867fb1142cf1d3c265a5227a3a2e1d48da94139b42ad75ffaf14eca6687"
   },
+  "test-udpwrap.js": {
+    "directory": "async-hooks",
+    "group": "async_hooks",
+    "sha256": "0038378f932d776f7f2b1ceb0b95170a97c145ecf3e3b5df8fa2649d7886226e"
+  },
   "test-url-domain-ascii-unicode.js": {
     "group": "utilities",
     "sha256": "062b67f66cfac0085ea891e6851c6cc9e7ef8ad357e460403c46f88538d6e4bc"
@@ -5567,9 +5631,41 @@
     "group": "worker",
     "sha256": "9ca7189b7c94f34a69687c1dc3a1034ab684de2652f4448b06db7cf8e8c6db22"
   },
+  "test-webcrypto-aes-kw-short-input.js": {
+    "group": "crypto",
+    "sha256": "6e3b15514faf9eee0570617d1dd704fdd1a642a26413c76bf69a5b48ce51ea05"
+  },
+  "test-webcrypto-derivebits-hkdf.js": {
+    "group": "crypto",
+    "sha256": "349de5cbcffaf9c8c3b98c2fa3ab52a0321ad094e141b1386ad50671470e9792"
+  },
+  "test-webcrypto-digest.js": {
+    "group": "crypto",
+    "sha256": "c4dab92dcc1e4a6ac22473f8a031617b5c037dab364bdb5e902a8b3aca416880"
+  },
+  "test-webcrypto-encrypt-decrypt-aes.js": {
+    "group": "crypto",
+    "sha256": "8f00665e410bf49c30e38dc749162f79e3519c3c2f0953a82e459a4186d86b0a"
+  },
   "test-webcrypto-getrandomvalues-properties.js": {
     "group": "crypto",
     "sha256": "d37bde4b0116f4ce0658a35d2ccbef0a8265c3f52102c76ddde3cb3b785f13c3"
+  },
+  "test-webcrypto-hash-normalization.js": {
+    "group": "crypto",
+    "sha256": "c9f1e105381f0f7b757e8d1d6ce42aba45073d0f5503c5296d763c9e7e67c1e2"
+  },
+  "test-webcrypto-key-ops-duplicates.js": {
+    "group": "crypto",
+    "sha256": "6880685fc0c09ef30dd53cd5a1acf7046155dab6bc6a3750568ae26a884c5450"
+  },
+  "test-webcrypto-key-prototype.js": {
+    "group": "crypto",
+    "sha256": "33ae548edb6e7bb60c019da9f8ec44c780ce19baaf9e2537804c0a52ceb8c987"
+  },
+  "test-webcrypto-pbkdf2-iteration-limits.js": {
+    "group": "crypto",
+    "sha256": "6d7bf292e0f9fca6fdd558111e6c25ecb375e7f223c4c7fb7ccf1eb4fd4f8619"
   },
   "test-webcrypto-random-backing-buffer.js": {
     "group": "crypto",
@@ -5578,6 +5674,18 @@
   "test-webcrypto-random.js": {
     "group": "crypto",
     "sha256": "f369ac2ca7ad898967c953dda5643416f8c80a00cf3c457f89429edc78ba083c"
+  },
+  "test-webcrypto-sign-verify-hmac.js": {
+    "group": "crypto",
+    "sha256": "ed5c2d20afad2d108c6cc32b4910ae9b826afa87c13587685a2c81aa4b31844f"
+  },
+  "test-webcrypto-supports-overloads.js": {
+    "group": "crypto",
+    "sha256": "5ed503553cb0d6eb3347fd65de35f03e77e9ccd068fb04ba06a34864aa81739a"
+  },
+  "test-webcrypto-supports-receiver.js": {
+    "group": "crypto",
+    "sha256": "fb381e7ed5d1108c3cdcbd2fa3700b3eddc330a204fa10b6c9ec834fe6e27328"
   },
   "test-websocket-disabled.js": {
     "group": "web",

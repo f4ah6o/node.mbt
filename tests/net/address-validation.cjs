@@ -1,5 +1,6 @@
 'use strict'
-const { SocketAddress } = require('node:net')
+const net = require('node:net')
+const { SocketAddress } = net
 function inspect(source, create) {
   try {
     const value = create()
@@ -26,4 +27,26 @@ for (const input of [
   '127.1:80', '[2001:db8::1]:80', '192.168.257:1', '0x.0x.0', '[1:0::]', '127.0.0.1:90/path',
 ]) {
   inspect('parse', () => SocketAddress.parse(input))
+}
+
+for (const method of ['isIP', 'isIPv4', 'isIPv6']) {
+  for (const make of [
+    calls => ({
+      valueOf() { calls.push('number'); return '127.0.0.1' },
+      toString() { calls.push('string'); return '::1' },
+    }),
+    calls => ({
+      valueOf() { calls.push('number'); return '127.0.0.1' },
+      toString() { calls.push('string'); return {} },
+    }),
+    calls => ({ [Symbol.toPrimitive](hint) { calls.push(hint); return hint === 'string' ? '::1' : '127.0.0.1' } }),
+    calls => ({ toString() { calls.push('string'); return calls.length === 1 ? 'bad' : '::1' } }),
+    () => Symbol('address'), () => Object.create(null), () => Object(Symbol('address')),
+    () => ({ toString() { throw new Error('address conversion') } }),
+  ]) {
+    const calls = []
+    const input = make(calls)
+    inspect(method, () => net[method](input))
+    console.log('conversions', calls.join(','))
+  }
 }

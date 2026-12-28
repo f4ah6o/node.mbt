@@ -24,6 +24,7 @@ priv struct Transfer {
   own : Bool
   flush : Bool
   synchronous : Bool
+  chunked_writer : Bool
   mut stage : Stage
   mut total : Int32
   mut position : Int32
@@ -39,12 +40,14 @@ fn new_transfer(
   size : Int32,
   flush : Bool,
   synchronous? : Bool = false,
+  chunked_writer? : Bool = true,
 ) -> Transfer {
   {
     reading,
     own,
     flush,
     synchronous,
+    chunked_writer,
     stage: Pending,
     total: size,
     position: 0,
@@ -108,7 +111,14 @@ fn Transfer::step(
   if failed {
     return self.finish()
   }
-  if aborted {
+  // Signal checks occur between chunks. Once the last write completes,
+  // a borrowed descriptor still needs its requested flush.
+  let cancellable = match self.stage {
+    Writing => result < (self.total - self.position).to_double()
+    Flushing => false
+    _ => true
+  }
+  if aborted && cancellable {
     self.stage = Aborting
     return "abort"
   }
@@ -185,7 +195,7 @@ fn Transfer::step(
   if self.position < self.total {
     self.stage = Writing
     let remaining = self.total - self.position
-    self.amount = if self.synchronous {
+    self.amount = if self.synchronous || !self.chunked_writer {
       remaining
     } else {
       remaining.min(FILE_CHUNK_SIZE)

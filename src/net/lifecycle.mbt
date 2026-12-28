@@ -92,13 +92,15 @@ fn valid_traffic_class(value : Double) -> Bool {
 }
 
 ///|
-/// Node accepts milliseconds, while the kernel uses whole seconds.
+/// Socket.setKeepAlive converts milliseconds to signed 32-bit seconds,
+/// truncating towards zero before wrapping the result.
 fn tcp_seconds(milliseconds : Double) -> Int32 {
-  if milliseconds > 0.0 && milliseconds < 2147483648000.0 {
-    (milliseconds / 1000.0).to_int()
-  } else {
-    0
+  guard milliseconds.is_finite() else { return 0 }
+  let seconds = milliseconds / 1000.0
+  if seconds >= -2147483648.0 && seconds < 2147483648.0 {
+    return seconds.to_int()
   }
+  (seconds % 4294967296.0).to_int64().to_int()
 }
 
 ///|

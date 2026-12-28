@@ -38,13 +38,14 @@ FIXTURES = {
     "child-process-spawn-node.js", "child-process-echo-options.js", "child-process-message-and-exit.js",
     "GH-1899-output.js", "exit.js", "child_process_should_emit_error.js", "echo.js", "print-chars.js",
     "cycles/root.js", "cycles/folder/foo.js", "nested-index/one/index.js", "printA.js",
-    "test-fs-readfile-error.js", "keys/Makefile", "readfile_pipe_test.txt",
+    "test-fs-readfile-error.js", "keys/Makefile", "keys/ec_p256_private.pem", "readfile_pipe_test.txt",
     "empty.txt", "x.txt", "loop.js", "baz.js", "a.js", "path-resolve.js",
     "mime-whatwg.js", "mime-whatwg-generated.js", "url-tests-additional.js",
     "url-searchparams.js", "url-setter-tests-additional.js", "wpt/url/resources/urltestdata.json",
     "wpt/url/resources/urltestdata-javascript-only.json", "wpt/url/resources/setters_tests.json",
     "worker-data.cjs", "worker-data.mjs", "pseudo-multimember-gzip.z",
     "pseudo-multimember-gzip.gz", "person.jpg", "sample.png",
+    "crypto/hmac.js", "crypto/aes_cbc.js", "crypto/aes_ctr.js", "crypto/aes_gcm.js", "crypto/aes_ocb.js",
     "person.jpg.gz", "person.jpg.br", "person.jpg.zst",
     "dotenv/valid.env", "pss-vectors.json",
     "test-nodetiming-uvmetricsinfo.js", "worker-script.mjs", "worker-script.ts", "syntax/bad_syntax.js",
@@ -82,6 +83,7 @@ def source_path(name, spec):
 
 # Test helpers are source files, not separately executed cases.
 ASYNC_HOOKS_HELPERS = {
+    "async-hooks/verify-graph.js": "a5a95b1c97d9922a40a21a5883bce2086acea767450f835113198c26eccec6bb",
     "async-hooks/init-hooks.js": "40dd54924376cd1c42543c05ef428aaea5c9ae452c9b9ee34e1351b2ea41c8db",
     "async-hooks/hook-checks.js": "c2f78b9bfca5ce7e089e11ac6fa2f7553188b1dec54daae608df0466b3ce3b31"
 }

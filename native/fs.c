@@ -417,6 +417,7 @@ static int fs_decode(FsRequest *r, const char *name, int argc, JSValueConst *arg
         {"close",     UV_FS_CLOSE,     "fG"},
         {"read",      UV_FS_READ,      "flo"},
         {"write",     UV_FS_WRITE,     "fwo"},
+        {"writeFileJob", UV_FS_CUSTOM, "pabw"},
         {"access",    UV_FS_ACCESS,    "pa"},
         {"fsync",     UV_FS_FSYNC,     "f"},
         {"fdatasync", UV_FS_FDATASYNC, "f"},
@@ -584,6 +585,42 @@ static void times_work(uv_work_t *work) {
 }
 #endif
 
+/* A whole-file write submitted as one job has no externally held fd.
+ * Keep the open, all short-write retries and the close on this worker.
+ * The path and bytes were copied on the submitting thread by fs_decode. */
+static void write_file_work(uv_work_t *work) {
+    FsRequest *r = work->data;
+    uv_fs_t operation;
+    int fd = uv_fs_open(NULL, &operation, r->path, r->a, r->b, NULL);
+    uv_fs_req_cleanup(&operation);
+    if (fd < 0) {
+        r->req.result = fd;
+        return;
+    }
+
+    r->name = "write";
+    int status = 0;
+    const size_t limit = 256u * 1024u * 1024u;
+    for (size_t offset = 0; offset < r->data.len;) {
+        size_t left = r->data.len - offset;
+        uv_buf_t part = uv_buf_init(r->data.base + offset, (unsigned)(left < limit ? left : limit));
+        int n = uv_fs_write(NULL, &operation, fd, &part, 1, -1, NULL);
+        uv_fs_req_cleanup(&operation);
+        if (n <= 0) {
+            status = n < 0 ? n : UV_EIO;
+            break;
+        }
+        offset += (size_t)n;
+    }
+    int rc = uv_fs_close(NULL, &operation, fd, NULL);
+    uv_fs_req_cleanup(&operation);
+    if (!status && rc < 0) {
+        r->name = "close";
+        status = rc;
+    }
+    r->req.result = status;
+}
+
 static void custom_done(uv_work_t *work, int status) {
     FsRequest *r = work->data;
     if (status < 0) r->req.result = status;
@@ -605,6 +642,9 @@ static int fs_submit(FsRequest *r, uv_loop_t *loop, uv_fs_cb cb) {
     const char *p = r->path;
     q->data = r;
     switch (r->op) {
+    case UV_FS_CUSTOM:
+        r->name = "open";
+        return custom_submit(r, loop, cb, write_file_work);
     case UV_FS_OPEN:
         if (r->no_links) return custom_submit(r, loop, cb, open_work);
         return uv_fs_open(loop, q, p, r->a, r->b, cb);
@@ -793,6 +833,7 @@ static JSValue fs_value(FsRequest *r, int status) {
     uv_fs_t *q = &r->req;
     if (status < 0) {
         const char *path = r->op == UV_FS_OPENDIR && JS_IsUndefined(r->callback) ? NULL : r->path;
+        if (r->op == UV_FS_CUSTOM && strcmp(r->name, "open")) path = NULL;
         JSValue err = nm_error(ctx, status, r->name, path);
         /* Error properties can have inherited setters. Do not replace an
          * exception raised while constructing the error with the I/O error. */

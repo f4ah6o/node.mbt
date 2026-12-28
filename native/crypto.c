@@ -259,6 +259,9 @@ static JSValue digest_step(JSContext *ctx, JSValueConst self, int argc, JSValueC
 
 #include "crypto_work.h"
 #include "crypto_kdf.h"
+#include "crypto_web.h"
+#include "crypto_keygen.h"
+#include "crypto_cipher.h"
 
 static JSValue crypto_fips(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     return JS_NewInt32(ctx, EVP_default_properties_is_fips_enabled(NULL) ? 1 : 0);
@@ -363,10 +366,11 @@ int nm_install_crypto(JSContext *ctx, JSValueConst host) {
     const struct { const char *name; JSCFunction *fn; int argc; } methods[] = {
         {"digestBegin", digest_begin, 2}, {"digestStep", digest_step, 3},
         {"secretKey", secret_key, 1}, {"secretGenerate", secret_generate, 1},
-        {"secretSize", secret_size, 1},
+        {"secretSize", secret_size, 1}, {"keyPair", crypto_keypair, 5},
+        {"secretGenerateAsync", secret_generate_async, 2}, {"cipher", crypto_cipher, 9},
         {"secretEqual", secret_equal, 2}, {"secretExport", secret_export, 1},
-        {"getFips", crypto_fips, 0},
-        {"pbkdf2", crypto_pbkdf2, 6}, {"hkdf", crypto_hkdf, 6},
+        {"getFips", crypto_fips, 0}, {"digestAsync", web_digest_async, 4},
+        {"pbkdf2", crypto_pbkdf2, 6}, {"hkdf", crypto_hkdf, 6}, {"scrypt", crypto_scrypt, 8},
         {"randomBytes", crypto_random, 3}, {"randomBytesAsync", crypto_random_async, 2},
         {"randomInt", crypto_integer, 3},
         {"timingSafeEqual", crypto_equal, 2}, {"hashNames", crypto_hash_names, 0}

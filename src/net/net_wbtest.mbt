@@ -186,6 +186,12 @@ test "TCP traffic class and keepalive units" {
   assert_eq(tcp_seconds(-1.0), 0)
   assert_eq(tcp_seconds(999.0), 0)
   assert_eq(tcp_seconds(5999.9), 5)
+  assert_eq(tcp_seconds(-2001.0), -2)
+  assert_eq(tcp_seconds(2147483648000.0), -2147483648)
+  assert_eq(tcp_seconds(-2147483649000.0), 2147483647)
+  assert_eq(tcp_seconds(4294967297000.0), 1)
+  assert_eq(tcp_seconds(0.0 / 0.0), 0)
+  assert_eq(tcp_seconds(1.0 / 0.0), 0)
 }
 
 ///|

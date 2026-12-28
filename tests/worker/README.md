@@ -39,6 +39,11 @@ python3 -B tests/worker/limits.py --out "$out/limits.json"
   受信中に閉じた場合のマイクロタスクと `close` イベントの順序を検証します。
   [port-resources.cjs](cases/port-resources.cjs) と [broadcast-resources.cjs](cases/broadcast-resources.cjs) は
   転送前後とブロードキャスト受信時に `async_hooks` や `process` から見えるポートを照合します。
+  [realm-close.cjs](cases/realm-close.cjs) は VM 間で 2 回移動したポートの通知、参照順、移動先への配送を、
+  [realm-close-gc.cjs](cases/realm-close-gc.cjs) は閉鎖後の非同期リソースの破棄とラッパーの回収を確かめます。
+  [port-inspection.cjs](cases/port-inspection.cjs) は転送・閉鎖時に `util.inspect.custom` から
+  見える参照状態とユーザー属性を、[port-referencing.cjs](cases/port-referencing.cjs) は
+  受信開始・停止と `ref()`・`unref()` の呼び出し順、配送中のポート一覧を検証します。
   [port-handlers.cjs](cases/port-handlers.cjs) は `onmessage` の差し替えと同じ関数の別登録、
   `emit()` と `dispatchEvent()` で渡す値を検証します。[port-listeners.cjs](cases/port-listeners.cjs) は
   リスナーの解除、参照状態、引数エラー、登録上限を超えたときの警告を確認します。
@@ -50,6 +55,9 @@ python3 -B tests/worker/limits.py --out "$out/limits.json"
   ポートの参照が外れる時点を比較します。[signal-gc.cjs](cases/signal-gc.cjs) では
   `--expose-gc` と `WeakRef` を使い、使用中のシグナルの保持、参照がなくなった対象の回収、
   中断元を共有するシグナルの重複排除と、中断後に弱参照が削除されることを検証します。
+  [util-aborted.cjs](cases/util-aborted.cjs) と [util-aborted-gc.cjs](cases/util-aborted-gc.cjs)
+  は `util.aborted()` の検証順、先行リスナーが通知を止めた場合の解決、弱参照の回収、
+  呼び出し側が関数を保持している場合の通知と登録解除を比較します。
   [signal-transfer.cjs](cases/signal-transfer.cjs) は転送中に getter が中断したシグナルの状態、
   中断理由が自分や別のシグナルを参照する場合の複製、転送失敗時のバッファを検証します。
   [event-classes.cjs](cases/event-classes.cjs) は、ポートに渡す `Event` と `CustomEvent` の
@@ -78,6 +86,9 @@ python3 -B tests/worker/limits.py --out "$out/limits.json"
   環境変数の型変換を照合します。[worker-diagnostics.cjs](cases/worker-diagnostics.cjs) は
   `worker_threads` の診断通知と `process` の `worker` イベントのタイミング、
   作成元の非同期コンテキスト、`SHARE_ENV` のシンボルと環境変数の共有を確認します。
+  [worker-exit-options.cjs](cases/worker-exit-options.cjs) は終了済みの Worker で診断用引数の
+  検証と `ERR_WORKER_NOT_RUNNING` による拒否の順番を比較します。実行中の Worker に対する
+  V8 形式のスナップショットとプロファイル採取は未実装です。
 - 公式試験には 1 万回のポート転送、メッセージを連続送信しながらタイマーが進むこと、
   Web API の配信順、TypeScript の評価、例外時の終了処理を含めています。
 - `apps.py` は Jest Worker、workerpool、Pino と thread-stream、ESLint、Prettier を実行します。
@@ -89,6 +100,10 @@ python3 -B tests/worker/limits.py --out "$out/limits.json"
   `limits.cjs` は V8 とメモリ管理方法が違うため、Node.js 用の差分試験には含めていません。
 
 ## 既知の差
+
+- `moveMessagePortToContext()` で移動元のラッパーだけが残ったとき、独立版では参照状態を表示し、
+  明示的な `close()` を受け付けます。このラッパーだけではイベントループを維持せず、
+  到達できなくなると回収します。対照では明示的に閉じるまで保持される場合があります。
 
 - 初回の `onmessage = null` や `removeAllListeners('message')` の後、対照では実行可能なリスナーが
   なくてもポートの参照が残る場合があります。独立版では、これらの操作だけで終了を妨げないようにします。

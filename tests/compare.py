@@ -967,16 +967,18 @@ async function main() {
   // B04: spawnSync stdout exact boundary N vs N+1
   {
     const ok = spawnSync(process.execPath, ['-e', "process.stdout.write('b'.repeat(32))"], { maxBuffer: 32, encoding: 'utf8' })
-    const ov = spawnSync(process.execPath, ['-e', "process.stdout.write('b'.repeat(33))"], { maxBuffer: 32, encoding: 'utf8' })
+    const ov = spawnSync(process.execPath, ['-e', "process.stdout.write('b'.repeat(33));setInterval(()=>{},1000)"], { maxBuffer: 32, encoding: 'utf8' })
     out.push(`B04-ok err=${fmtErr(ok.error)} status=${ok.status} len=${ok.stdout.length}`)
     out.push(`B04-ov err=${fmtErr(ov.error)} status=${ov.status} sig=${ov.signal}`)
   }
-  // B05: spawnSync stderr overflow & execFileSync overflow
+  // B05: keep overflowing children alive until maxBuffer terminates them;
+  // natural exit races would make signal null or SIGTERM nondeterministic.
+  // spawnSync stderr overflow & execFileSync overflow
   {
-    const ov = spawnSync(process.execPath, ['-e', "process.stderr.write('z'.repeat(33))"], { maxBuffer: 32, encoding: 'utf8' })
+    const ov = spawnSync(process.execPath, ['-e', "process.stderr.write('z'.repeat(33));setInterval(()=>{},1000)"], { maxBuffer: 32, encoding: 'utf8' })
     out.push(`B05-ss err=${fmtErr(ov.error)} status=${ov.status} sig=${ov.signal}`)
     try {
-      execFileSync(process.execPath, ['-e', "process.stdout.write('z'.repeat(33))"], { maxBuffer: 32, encoding: 'utf8' })
+      execFileSync(process.execPath, ['-e', "process.stdout.write('z'.repeat(33));setInterval(()=>{},1000)"], { maxBuffer: 32, encoding: 'utf8' })
       out.push('B05-efs unexpected-ok')
     } catch (e) {
       out.push(`B05-efs throw=${fmtErr(e)} sig=${e.signal}`)
@@ -1515,8 +1517,9 @@ CASES["cluster"] = runpy.run_path(str(ROOT / "tests/loader/cluster.py"))["CASES"
 CASES["resources"] = runpy.run_path(str(ROOT / "tests/loader/resources.py"))["CASES"]
 CASES["ipc"].update(runpy.run_path(str(ROOT / "tests/loader/cluster.py"))["IPC"])
 for name in (
-    "kdf-inputs", "kdf-errors", "kdf-lifecycle", "kdf-workers",
+    "kdf-inputs", "kdf-errors", "kdf-lifecycle", "kdf-workers", "scrypt",
     "digest-aliases", "digest-stream", "random-views", "random-callbacks", "random-validation",
+    "web-digest", "web-derivation", "web-aes", "web-keygen", "web-getters",
 ):
     CASES["crypto"][name] = {
         "main.cjs": (ROOT / "tests/crypto" / (name + ".cjs")).read_text(encoding="utf-8"),
@@ -1524,7 +1527,8 @@ for name in (
     }
 # Observe the warning objects in the fixture without the PID-dependent
 # process prefix used by the default stderr warning renderer.
-CASES["crypto"]["digest-stream"]["__flags__"] = ["--no-warnings"]
+for name in ("digest-stream", "web-digest", "web-aes"):
+    CASES["crypto"][name]["__flags__"] = ["--no-warnings"]
 for name in ("stdio-positions", "stdio-pipes", "stdio-incomplete"):
     CASES["ipc"][name] = {
         "main.cjs": (ROOT / "tests/child" / (name + ".cjs")).read_text(encoding="utf-8"),

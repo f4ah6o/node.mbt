@@ -115,6 +115,20 @@ HKDF の info は最大 1,024 バイトで、出力長はダイジェストの�
 `randomInt` では、読み出し中のバッファと非同期の補充先を分けています。Web Crypto の `getRandomValues` は共有・サイズ変更可能なバッファを受け付けず、1回の呼び出しで 65,536 バイトまで処理します。
 ハッシュをストリームとして読み終えたあとも、公開メソッドの `digest()` から1回だけ結果を取得できます。HMAC で同じ処理をすると空の結果を返します。
 
+`scrypt` と `scryptSync` は OpenSSL の実装に処理を渡します。オプションの別名と競合、必要なメモリーの上限を渡す前に検証します。
+`createPrivateKey` は PEM と DER を読み込みます。暗号化された鍵の処理に渡されたパスフレーズだけを使い、端末から入力を求めません。
+公開鍵を得るときは公開情報のみを別ハンドルに保持します。
+
+[Web Crypto](../lib/webcrypto.js) では、ダイジェスト、PBKDF2 と HKDF、HMAC、AES、対応する鍵の生成・複製・入出力を実装しています。
+AES-GCM と AES-OCB は認証が成功したあとで復号結果を渡します。鍵の利用権限は、JavaScript から変更できる metadata とは別に保存します。
+非対称鍵は生成と SPKI・PKCS8 の出力を中心に対応しており、すべての署名・暗号化・鍵共有の処理をサポートしているわけではありません。
+プロバイダーが SHAKE だけに対応する環境での cSHAKE は、関数名とカスタマイズ文字列がいずれも空の場合に限ります。
+非抽出の CryptoKey から KeyObject への変換は引き続き拒否します。
+
+```sh
+python3 tests/compare.py --node "$NODE26" --out /tmp/node-mbt-crypto.json crypto
+```
+
 ## SQLite と保存先
 
 `node:sqlite` は SQLite の C API を呼び出します。

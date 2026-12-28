@@ -6,7 +6,7 @@ extern "js" fn bind(
   retryable : (String) -> Bool,
   read_size : (Double, Double, Int32) -> Int32,
   read_storage : (Double, Bool, Bool, Int32) -> String,
-  transfer : (Bool, Bool, Int32, Bool, Bool) -> Transfer,
+  transfer : (Bool, Bool, Int32, Bool, Bool, Bool) -> Transfer,
   bound_read : (Transfer, Int32, Bool) -> Unit,
   step : (Transfer, Double, Bool, Bool) -> String,
   amount : (Transfer) -> Int32,
@@ -38,8 +38,8 @@ pub fn install() -> Unit {
     retryable,
     read_size,
     read_storage,
-    (reading, own, size, flush, synchronous) =>
-      new_transfer(reading, own, size, flush, synchronous~),
+    (reading, own, size, flush, synchronous, chunked_writer) =>
+      new_transfer(reading, own, size, flush, synchronous~, chunked_writer~),
     Transfer::bound_read,
     Transfer::step,
     task => task.amount,
