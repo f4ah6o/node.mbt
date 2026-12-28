@@ -496,6 +496,19 @@ async function main() {
       const r2 = await waitSpawnAbort({ signal: ac2.signal, killSignal: 9, _onReady: () => ac2.abort('ks-num') }, 'ready')
       out.push(`A03-num errs=${r2.errors.join('|')} sig=${r2.sig} killed=${r2.killed}`)
     }
+    // A03: cancellation directly from the spawn event, before any data.
+    {
+      const ac = new AbortController();
+      const errors = [];
+      const result = await new Promise(resolve => {
+        const c = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { signal: ac.signal, stdio:'ignore' });
+        liveChildren.add(c);
+        c.on('error', err => errors.push(fmtErr(err)));
+        c.once('spawn', () => ac.abort('spawn-event'));
+        c.once('close', (code, sig) => { liveChildren.delete(c); resolve({ code, sig, errors, killed:c.killed }); });
+      });
+      out.push(`A03-spawn-event ${JSON.stringify(result)} listeners=${events.getEventListeners(ac.signal, 'abort').length}`);
+    }
     // A04: execFile callback + promisify aborted mid-flight
     {
       const ac1 = new AbortController()
@@ -580,6 +593,70 @@ async function main() {
       const r = await waitSpawnAbort({ signal: combined, _onReady: () => c2.abort('any-reason') }, 'ready')
       out.push(`A11 errs=${r.errors.join('|')} sig=${r.sig} killed=${r.killed}`)
     }
+    // AC03 original matrix: normal, concurrent shared controller, replacement,
+    // both timeout/abort orders, and callback count observed after close.
+    {
+      const ac = new AbortController();
+      const r = await new Promise(resolve => {
+        const errs = [];
+        const c = spawn(process.execPath, ['-e', ''], { signal: ac.signal, stdio: 'ignore' });
+        c.on('error', e => errs.push(fmtErr(e)));
+        c.once('close', (code, sig) => resolve({ code, sig, errs, killed: c.killed }));
+      });
+      out.push(`A01-normal ${JSON.stringify(r)} listeners=${events.getEventListeners(ac.signal, 'abort').length}`);
+    }
+    for (const abortShared of [false, true]) {
+      const ac = new AbortController();
+      const ready = [], closed = [];
+      const children = [];
+      for (let i = 0; i < 10; i++) {
+        const errors = [];
+        const c = spawn(process.execPath, ['-e', "console.log('ready');process.stdin.resume();process.stdin.once('data',()=>process.exit(0))"], { signal: ac.signal });
+        children.push(c);
+        liveChildren.add(c);
+        c.on('error', e => errors.push(fmtErr(e)));
+        ready.push(new Promise(r => c.stdout.once('data', r)));
+        closed.push(new Promise(r => c.once('close', (code, sig) => {
+          liveChildren.delete(c); r({ code, sig, errors });
+        })));
+      }
+      await Promise.all(ready);
+      const registered = events.getEventListeners(ac.signal, 'abort').length;
+      if (abortShared) ac.abort('shared');
+      else for (const c of children) c.stdin.write('x');
+      const results = await Promise.all(closed);
+      out.push(`A08-A09 concurrent abort=${abortShared} registered=${registered} remaining=${events.getEventListeners(ac.signal, 'abort').length} ${JSON.stringify(results)}`);
+    }
+    {
+      const old = new AbortController(); old.abort('previous');
+      const fresh = new AbortController();
+      const prior = await waitSpawnAbort({ signal: old.signal }, 'none');
+      const next = await new Promise(resolve => {
+        const c = spawn(process.execPath, ['-e', ''], { signal: fresh.signal, stdio: 'ignore' });
+        c.once('close', (code, sig) => resolve({ code, sig, killed: c.killed }));
+      });
+      out.push(`A10 fresh prior=${prior.errors.length} next=${JSON.stringify(next)} listeners=${events.getEventListeners(fresh.signal, 'abort').length}`);
+    }
+    for (const abortFirst of [true, false]) {
+      const ac = new AbortController();
+      const errors = [];
+      let callbacks = 0, callbackErr;
+      const result = await new Promise(resolve => {
+        const c = execFile(process.execPath, ['-e', "console.log('ready');setInterval(()=>{},1000)"],
+          { signal: ac.signal, timeout: abortFirst ? 5000 : 30 }, err => {
+            callbacks++; callbackErr = err?.code ?? null;
+          });
+        liveChildren.add(c);
+        c.on('error', err => errors.push(fmtErr(err)));
+        if (abortFirst) c.stdout.once('data', () => ac.abort('abort-before-timeout'));
+        else c.once('exit', () => ac.abort('timeout-before-abort'));
+        c.once('close', (code, sig) => {
+          liveChildren.delete(c);
+          setImmediate(() => resolve({ code, sig, errors, callbacks, callbackErr }));
+        });
+      });
+      out.push(`A11 race abortFirst=${abortFirst} ${JSON.stringify(result)} listeners=${events.getEventListeners(ac.signal, 'abort').length}`);
+    }
     // A12: invalid signal values throw ERR_INVALID_ARG_TYPE before spawn;
     // duck objects follow Node.js v26.15.0 validateAbortSignal ('aborted' in signal)
     for (const [label, val] of [
@@ -604,6 +681,33 @@ async function main() {
           out.push(`A12-inv ${api} ${label} throw=${fmtErr(e)} spawned=${fs.existsSync(marker)}`)
         }
       }
+    }
+    // A12 valid duck signals: disposal must match actual registration and occur once.
+    // Node registers on ENOENT without a later exit/disposal. The runtime avoids
+    // registering on synchronous spawn failure; compare cleanup and error behavior.
+    for (const [label, aborted, file] of [
+      ['natural', false, process.execPath],
+      ['pre-aborted', true, process.execPath],
+      ['enoent', false, './definitely-missing-r11-bin'],
+      ['pre-aborted-enoent', true, './definitely-missing-r11-bin'],
+    ]) {
+      let adds = 0, removes = 0, listener;
+      const signal = { aborted, addEventListener(name, fn) { adds++; listener = fn },
+        removeEventListener(name, fn) {
+          removes++;
+          if (removes > 1 || adds !== 1 || fn !== listener) throw Error('unmatched abort disposal');
+        } };
+      const r = await new Promise(resolve => {
+        const errors = [];
+        const c = spawn(file, ['-e', aborted ? 'setInterval(()=>{},1000)' : ''], { signal, stdio: 'ignore' });
+        liveChildren.add(c);
+        c.on('error', e => errors.push(fmtErr(e)));
+        c.once('close', (code, sig) => {
+          liveChildren.delete(c);
+          resolve(`adds=${label.includes('enoent') ? 'not-compared' : adds} removes=${removes} code=${code} sig=${sig} errs=${errors.join('|')}`);
+        });
+      });
+      out.push(`A12-disposal ${label} ${r}`);
     }
     // A12 duck objects: { aborted: false } throws TypeError (no code) on addEventListener;
     // { aborted: true } and { aborted: 'yes', addEventListener() {} } return ChildProcess and abort with ABORT_ERR
