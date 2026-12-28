@@ -5,6 +5,7 @@ fn main {
   @path.install()
   install_platform()
   install_intl()
+  @temporal.install()
   install_child()
   install_cluster()
   install_signals()

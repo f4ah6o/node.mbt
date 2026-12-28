@@ -51,6 +51,12 @@ dist/node-mbt "$SEMVER" -r '^3.0.0' 2.0.0
 `child_process.fork` は標準で同じ独立実行ファイルを起動します。
 `serialization: 'advanced'` では循環参照、Map、Set、BigInt、Buffer などを含むメッセージを送受信できます。
 実際の子プロセス間で JSON とバイナリの両形式を検証できます。
+非同期の stdio 配列では任意の1か所に IPC を割り当てられます。追加の pipe は双方向で、spawnSync の追加出力は output の同じ添字に入ります。
+stdio 配列の上限は4,096要素です。プロセスごとの FD 上限も適用されます。
+子の net.Socket({ fd }) が取り込めるのは、3以上で exec 時に引き継いだ接続済みの無名 UNIX ソケット対の端点に限ります。
+ファイルに転送した標準出力と標準エラーには Writable を使い、パイプには Socket を使います。標準出力の低水準の書き込みは引き続き同期式です。
+`--stack-size` と `--stack_size` は主ランタイムの QuickJS スタック上限を KiB 単位で設定します。指定できる値は 64 から 4096 までで、Worker のスタックには別の制限を使用します。
+`uid` と `gid` は実 ID と実効 ID の両方に一致する値だけを受け付けます。
 
 ```sh
 bash tests/scripts_smoke.sh --process
@@ -84,7 +90,9 @@ python3 tests/compare.py --node "$NODE26" --out /tmp/node-mbt-loader.json option
 拡張にはプロセスと同じ権限があるため、信頼できるものだけを使用してください。
 [比較試験](../tests/addon/run.py)では bufferutil、utf-8-validate、Snappy の公開エントリーポイントから実際に `.node` が選ばれたことも確認します。
 V8 と Node.js の C++ ABI、`RTLD_GLOBAL` と `RTLD_DEEPBIND` を要する拡張には未対応です。
-外部文字列は QuickJS が内部形式にコピーし、呼び出し元に `copied=true` を返します。
+Node-API の外部 Latin-1 文字列と外部 UTF-16 文字列は、呼び出し元が提供した変更不可の領域を参照し、`copied=false` を返します。
+空文字列の領域は作成中に解放します。空でない文字列のファイナライザーは所有するスレッドのキューから実行し、終了時に残る参照も解放します。
+ビルド後に `make test-external-strings` で外部領域の参照と解放を直接検査できます。
 
 ### オプトイン互換モード（`--node-mbt-compat=dsh`）
 
@@ -95,6 +103,17 @@ V8 と Node.js の C++ ABI、`RTLD_GLOBAL` と `RTLD_DEEPBIND` を要する拡�
 - 起動用 5 モジュール: `internal/modules/cjs/loader`、`internal/modules/esm/loader`、`internal/modules/helpers`、`internal/modules/esm/utils`、`internal/modules/esm/resolve`
 - HMR 用 3 モジュール: `internal/bootstrap/realm`（`internalBinding('modules')` のみに限定）、`internal/modules/package_json_reader`、`internal/modules/esm/module_map`（実 `ResolveCache`）
 - 既定モード、`--no-addons` によるネイティブ拡張の拒否、および公開 Node-API 経路の挙動は変更しません。
+
+## 暗号処理と非同期ジョブ
+
+通常版の `node:crypto` は OpenSSL のプロバイダーを使います。`getHashes()` に出る別名や `getFips()` の値は有効なプロバイダーに依存します。
+`pbkdf2` と `hkdf` は引数の部分ビューを含めて呼び出し時に入力を確保し、libuv のワーカープールで処理します。コールバックは呼び出し元のイベントループで実行します。
+`pbkdf2Sync` は Buffer、`hkdfSync` は ArrayBuffer を返します。非同期版の成功コールバックの第2引数も同じ型です。
+HKDF の info は最大 1,024 バイトで、出力長はダイジェストの長さの 255 倍までです。QuickJS の ArrayBuffer 上限を超える長さはネイティブ整数に変換する前に拒否します。
+
+乱数の生成にも OpenSSL を使います。`randomFill` はビューの内部のオフセット、長さ、要素幅を使い、処理結果は所有元のループで反映します。長さゼロのコールバックは同期的に実行します。
+`randomInt` では、読み出し中のバッファと非同期の補充先を分けています。Web Crypto の `getRandomValues` は共有・サイズ変更可能なバッファを受け付けず、1回の呼び出しで 65,536 バイトまで処理します。
+ハッシュをストリームとして読み終えたあとも、公開メソッドの `digest()` から1回だけ結果を取得できます。HMAC で同じ処理をすると空の結果を返します。
 
 ## SQLite と保存先
 
@@ -130,7 +149,7 @@ python3 tests/compare.py --node "$NODE26" --out /tmp/node-mbt-sqlite.json sqlite
 
 ## 既知の実装差と診断契約（R3）
 
-- **外部 Latin1 文字列（`TestLatin1External`）**: QuickJS の `JSString` は文字配列を構造体末尾にインライン保持するため、`native/addon_values.h` の `node_api_create_external_string_latin1` / `utf16` は Node-API 仕様どおりコピーして `*copied = true` を返し、`finalize` を即時実行します。V8 のゼロコピー外部文字列を前提とする上流 `test/js-native-api/test_string/test.js`（`TestLatin1External`）は未達（FAIL）として別集計します。
+- 外部文字列をキーにしたとき、V8 は内部化に伴い元の領域を早期に解放する場合があります。QuickJS の解放時期は参照の寿命に依存します。
 - **`Function.prototype.toString`**: 組み込み関数（`Object`・`Array`・`Math.sin` 等）、通常関数、bound 関数は Node.js v26.15.0 と一致します。bound 関数の `name` プロパティは `"bound <name>"` のままですが、`toString()` は Node.js と同じく無名の native 関数として表示します。
 - **診断ビルド（`make diag` / `NM_DUMP_LEAKS=1`）**: 終了時に `node-mbt: uv_loop_close returned <rc> (<reason>)`（成功時は `0 (OK)`）および QuickJS リーク時の構造化タグ `nm-leak: gc_type=... ref=... id=... origin=... detached=... val_tag=... mod_id=... idx=...` と `nm-leak: summary total=... truncated=...` を `stderr` へ出力します（ヒープアドレスや秘匿情報は含みません）。通常版（`dist/node-mbt`）では無効です。
 

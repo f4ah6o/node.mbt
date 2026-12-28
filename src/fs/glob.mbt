@@ -81,6 +81,37 @@ fn GlobCursor::advance(
 }
 
 ///|
+/// A globstar followed by ".." can leave the current path when a child
+/// directory is found. Resume with the tokens following that pair.
+fn GlobCursor::after_parent(self : GlobCursor) -> Int32 {
+  for i, token in self.tokens {
+    if self.active[i] &&
+      token == "**" &&
+      i + 1 < self.tokens.length() &&
+      self.tokens[i + 1] == ".." {
+      return i + 2
+    }
+  }
+  -1
+}
+
+///|
+/// A symlink reached as a literal path component may be traversed even
+/// when recursive globstars do not follow links. Drop the previous wildcard
+/// contexts there, including literals reached directly from a globstar.
+fn GlobCursor::after_literal(self : GlobCursor, name : String) -> Int32 {
+  for i, token in self.tokens {
+    if self.active[i] &&
+      token == name &&
+      i + 1 < self.tokens.length() &&
+      !(i > 0 && self.active[i - 1] && self.tokens[i - 1] == "**") {
+      return i + 1
+    }
+  }
+  -1
+}
+
+///|
 extern "js" fn bind_glob(
   create : (FixedArray[String]) -> GlobCursor,
   advance : (GlobCursor, String, (String, String) -> Bool) -> GlobCursor,
@@ -88,9 +119,11 @@ extern "js" fn bind_glob(
   subtree : (GlobCursor) -> Bool,
   directory : (GlobCursor) -> Bool,
   globstar : (GlobCursor) -> Bool,
+  after_parent : (GlobCursor) -> Int32,
+  after_literal : (GlobCursor, String) -> Int32,
 ) -> Unit =
-  #| (create, advance, matched, subtree, directory, globstar) => {
-  #|   globalThis.__nodeMbt.fsGlobCore = { create, advance, matched, subtree, directory, globstar };
+  #| (create, advance, matched, subtree, directory, globstar, afterParent, afterLiteral) => {
+  #|   globalThis.__nodeMbt.fsGlobCore = { create, advance, matched, subtree, directory, globstar, afterParent, afterLiteral };
   #| }
 
 ///|
@@ -102,5 +135,7 @@ fn install_glob() -> Unit {
     cursor => cursor.subtree,
     cursor => cursor.directory,
     cursor => cursor.globstar,
+    GlobCursor::after_parent,
+    GlobCursor::after_literal,
   )
 }

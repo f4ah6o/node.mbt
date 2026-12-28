@@ -35,15 +35,19 @@ FIXTURES = {
     "snapshot/typescript.js", "test-runner/test-runner-global-hooks.mjs",
     "repl-load-multiline.js", "repl-load-multiline-no-trailing-newline.js",
     "value.cjs", "es-modules/message.mjs", "node_modules/bar.js", "simple.wasm", "shared-memory.wasm",
+    "child-process-spawn-node.js", "child-process-echo-options.js", "child-process-message-and-exit.js",
+    "GH-1899-output.js", "exit.js", "child_process_should_emit_error.js", "echo.js", "print-chars.js",
+    "cycles/root.js", "cycles/folder/foo.js", "nested-index/one/index.js", "printA.js",
+    "test-fs-readfile-error.js", "keys/Makefile", "readfile_pipe_test.txt",
     "empty.txt", "x.txt", "loop.js", "baz.js", "a.js", "path-resolve.js",
     "mime-whatwg.js", "mime-whatwg-generated.js", "url-tests-additional.js",
     "url-searchparams.js", "url-setter-tests-additional.js", "wpt/url/resources/urltestdata.json",
     "wpt/url/resources/urltestdata-javascript-only.json", "wpt/url/resources/setters_tests.json",
     "worker-data.cjs", "worker-data.mjs", "pseudo-multimember-gzip.z",
-    "pseudo-multimember-gzip.gz", "person.jpg",
+    "pseudo-multimember-gzip.gz", "person.jpg", "sample.png",
     "person.jpg.gz", "person.jpg.br", "person.jpg.zst",
     "dotenv/valid.env", "pss-vectors.json",
-    "test-nodetiming-uvmetricsinfo.js", "worker-script.mjs",
+    "test-nodetiming-uvmetricsinfo.js", "worker-script.mjs", "worker-script.ts", "syntax/bad_syntax.js",
     "es-modules/import-process-exit.mjs", "es-modules/process-exit.mjs",
     "es-modules/tla/terminate-worker.mjs", "es-modules/tla/terminate-worker-tla.mjs",
     "elipses.txt", "assert-first-line.js", "assert-long-line.js",
@@ -76,10 +80,20 @@ def source_path(name, spec):
     return f"{directory}/{name}"
 
 
+# Test helpers are source files, not separately executed cases.
+ASYNC_HOOKS_HELPERS = {
+    "async-hooks/init-hooks.js": "40dd54924376cd1c42543c05ef428aaea5c9ae452c9b9ee34e1351b2ea41c8db",
+    "async-hooks/hook-checks.js": "c2f78b9bfca5ce7e089e11ac6fa2f7553188b1dec54daae608df0466b3ce3b31"
+}
+
+
 def prepare(archive, destination, tests):
     if sha(archive) != SHA:
         raise ValueError(f"Use the unmodified nodejs.org/dist/{VERSION}/{ARCHIVE}")
     wanted = {source_path(key, spec) for key, spec in tests.items()} | {"fixtures/" + key for key in FIXTURES}
+    helpers = ASYNC_HOOKS_HELPERS if any(
+        spec.get("directory") == "async-hooks" for spec in tests.values()) else {}
+    wanted.update(helpers)
     hashes = {}
     prefix = f"node-{VERSION}/test/"
     with tarfile.open(archive, "r|xz") as tar:
@@ -111,6 +125,9 @@ def prepare(archive, destination, tests):
     for name, spec in tests.items():
         if hashes.get(source_path(name, spec)) != spec["sha256"]:
             raise ValueError(f"Mismatched source: {name}")
+    for path, expected in helpers.items():
+        if hashes.get(path) != expected:
+            raise ValueError(f"Mismatched helper: {path}")
     if not {"common/index.js", "common/tmpdir.js"} <= set(hashes):
         raise ValueError("Missing test helper")
     return hashes

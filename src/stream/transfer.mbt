@@ -1,7 +1,7 @@
 ///|
-/// A transferred TransformStream shares a MessagePort between two independent
-/// pipes. Keep a port referenced only for outstanding consumer requests, and
-/// close it once both pipes finish, even if one aborted during a pending pull.
+/// A transferred TransformStream uses a separate port for each direction.
+/// Only outstanding consumer requests keep a port referenced. Close it
+/// when all pipes using that port have finished.
 priv struct TransferPipe {
   mut open : Bool
   mut waiting : Bool

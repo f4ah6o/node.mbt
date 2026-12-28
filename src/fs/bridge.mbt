@@ -6,15 +6,16 @@ extern "js" fn bind(
   retryable : (String) -> Bool,
   read_size : (Double, Double, Int32) -> Int32,
   read_storage : (Double, Bool, Bool, Int32) -> String,
-  transfer : (Bool, Bool, Int32, Bool) -> Transfer,
+  transfer : (Bool, Bool, Int32, Bool, Bool) -> Transfer,
   bound_read : (Transfer, Int32, Bool) -> Unit,
   step : (Transfer, Double, Bool, Bool) -> String,
   amount : (Transfer) -> Int32,
   position : (Transfer) -> Int32,
+  chunk_size : Int32,
 ) -> Unit =
-  #| (flags, fileType, parentEnd, retryable, readSize, readStorage, transfer, boundRead, step, amount, position) => {
+  #| (flags, fileType, parentEnd, retryable, readSize, readStorage, transfer, boundRead, step, amount, position, chunkSize) => {
   #|   globalThis.__nodeMbt.fsCore = {
-  #|     flags, fileType, parentEnd, retryable, readSize, readStorage, transfer, boundRead, step, amount, position
+  #|     flags, fileType, parentEnd, retryable, readSize, readStorage, transfer, boundRead, step, amount, position, chunkSize
   #|   };
   #| }
 
@@ -24,6 +25,7 @@ pub fn install() -> Unit {
   install_watch()
   install_dir()
   install_tree()
+  install_realpath()
   install_glob()
   install_writer()
   install_stream()
@@ -36,10 +38,12 @@ pub fn install() -> Unit {
     retryable,
     read_size,
     read_storage,
-    new_transfer,
+    (reading, own, size, flush, synchronous) =>
+      new_transfer(reading, own, size, flush, synchronous~),
     Transfer::bound_read,
     Transfer::step,
     task => task.amount,
     task => task.position,
+    FILE_CHUNK_SIZE,
   )
 }

@@ -5,8 +5,10 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -152,6 +154,28 @@ static int fs_track_open(JSContext *ctx, int fd, int64_t lease) {
     pthread_mutex_unlock(&descriptor_mutex);
     if (duplicate) fs_warn_fd(ctx, fd, 1);
     return 0;
+}
+
+/* A binding FileHandle may be constructed before an invalid descriptor is
+ * discovered. Give it an unmatchable lease in that case, so close reports
+ * EBADF without affecting a later open or another owner's descriptor. */
+static JSValue fs_claim_descriptor(JSContext *ctx, JSValueConst self, int argc,
+                                   JSValueConst *argv) {
+    (void)self;
+    int32_t fd;
+    int64_t lease = -1;
+    if (argc < 1) return JS_ThrowTypeError(ctx, "file descriptor required");
+    if (JS_ToInt32(ctx, &fd, argv[0])) return JS_EXCEPTION;
+    pthread_mutex_lock(&descriptor_mutex);
+    for (FsOwnedFd *entry = owned_descriptors; entry; entry = entry->next) {
+        if (entry->owner == ctx && entry->fd == fd && entry->live &&
+            !entry->lease && !entry->packet) {
+            entry->lease = lease = ++lease_sequence;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&descriptor_mutex);
+    return JS_NewInt64(ctx, lease);
 }
 
 static int fs_track_close(JSContext *ctx, int fd, int64_t lease) {
@@ -526,6 +550,38 @@ static void volume_work(uv_work_t *work) {
     while (rc < 0 && errno == EINTR);
     r->req.result = rc < 0 ? uv_translate_sys_error(errno) : 0;
 }
+
+/* libuv 1.48 rounds file timestamps to microseconds. Keep the nanoseconds
+ * observable through stat({ bigint: true }) and Temporal.Instant instead.
+ * Truncate toward zero first, then normalize pre-epoch times for Linux. */
+static int fs_time(double value, struct timespec *out) {
+    if (!isfinite(value)) {
+        *out = (struct timespec){ .tv_nsec = isnan(value) ? UTIME_OMIT : UTIME_NOW };
+        return 0;
+    }
+    if (value < -0x1p63 || value >= 0x1p63) return UV_EINVAL;
+    double whole;
+    long ns = (long)(modf(value, &whole) * 1e9);
+    out->tv_sec = (time_t)whole - (ns < 0);
+    out->tv_nsec = ns < 0 ? ns + 1000000000L : ns;
+    return 0;
+}
+
+static void times_work(uv_work_t *work) {
+    FsRequest *r = work->data;
+    struct timespec times[2];
+    if (fs_time(r->atime, &times[0]) || fs_time(r->mtime, &times[1])) {
+        r->req.result = UV_EINVAL;
+        return;
+    }
+    const int flags = r->op == UV_FS_LUTIME ? AT_SYMLINK_NOFOLLOW : 0;
+    int rc;
+    do {
+        rc = r->op == UV_FS_FUTIME ? futimens(r->fd, times) :
+             utimensat(AT_FDCWD, r->path, times, flags);
+    } while (rc < 0 && errno == EINTR);
+    r->req.result = rc < 0 ? uv_translate_sys_error(errno) : 0;
+}
 #endif
 
 static void custom_done(uv_work_t *work, int status) {
@@ -611,9 +667,15 @@ static int fs_submit(FsRequest *r, uv_loop_t *loop, uv_fs_cb cb) {
     case UV_FS_CHOWN:     return uv_fs_chown(loop, q, p, r->a, r->b, cb);
     case UV_FS_FCHOWN:    return uv_fs_fchown(loop, q, r->fd, r->a, r->b, cb);
     case UV_FS_LCHOWN:    return uv_fs_lchown(loop, q, p, r->a, r->b, cb);
+#ifdef __linux__
+    case UV_FS_UTIME:
+    case UV_FS_FUTIME:
+    case UV_FS_LUTIME:    return custom_submit(r, loop, cb, times_work);
+#else
     case UV_FS_UTIME:     return uv_fs_utime(loop, q, p, r->atime, r->mtime, cb);
     case UV_FS_FUTIME:    return uv_fs_futime(loop, q, r->fd, r->atime, r->mtime, cb);
     case UV_FS_LUTIME:    return uv_fs_lutime(loop, q, p, r->atime, r->mtime, cb);
+#endif
     default:              return UV_EINVAL;
     }
 }
@@ -730,8 +792,29 @@ static JSValue fs_value(FsRequest *r, int status) {
     JSContext *ctx = r->ctx;
     uv_fs_t *q = &r->req;
     if (status < 0) {
-        JSValue err = nm_error(ctx, status, r->name, r->path);
-        if (r->dest) JS_SetPropertyStr(ctx, err, "dest", JS_NewString(ctx, r->dest));
+        const char *path = r->op == UV_FS_OPENDIR && JS_IsUndefined(r->callback) ? NULL : r->path;
+        JSValue err = nm_error(ctx, status, r->name, path);
+        /* Error properties can have inherited setters. Do not replace an
+         * exception raised while constructing the error with the I/O error. */
+        if (JS_HasException(ctx) ||
+            (r->dest && JS_SetPropertyStr(ctx, err, "dest", JS_NewString(ctx, r->dest)) < 0)) {
+            JS_FreeValue(ctx, err);
+            return JS_EXCEPTION;
+        }
+        if (r->dest) {
+            char *text;
+            if (asprintf(&text, "%s: %s, %s '%s' -> '%s'", uv_err_name(status),
+                         uv_strerror(status), r->name, path, r->dest) < 0) {
+                JS_FreeValue(ctx, err);
+                return JS_ThrowOutOfMemory(ctx);
+            }
+            JSValue message = JS_NewString(ctx, text);
+            free(text);
+            if (JS_IsException(message) || JS_SetPropertyStr(ctx, err, "message", message) < 0) {
+                JS_FreeValue(ctx, err);
+                return JS_EXCEPTION;
+            }
+        }
         return JS_Throw(ctx, err);
     }
     switch (r->op) {
@@ -1062,6 +1145,7 @@ int nm_install_fs(JSContext *ctx, JSValueConst host) {
     if (nm_bind(ctx, host, "fsWatch", fs_watch, 3) < 0) return -1;
     if (nm_bind(ctx, host, "fsWatchControl", fs_watch_control, 2) < 0) return -1;
     if (nm_bind(ctx, host, "fsTrackDescriptors", fs_track, 1) < 0) return -1;
+    if (nm_bind(ctx, host, "fsClaimDescriptor", fs_claim_descriptor, 1) < 0) return -1;
     if (nm_bind(ctx, host, "fsSync", fs_sync, 1) < 0) return -1;
     if (nm_bind(ctx, host, "fsCancel", fs_cancel, 1) < 0) return -1;
     return nm_bind(ctx, host, "fsAsync", fs_async, 2);

@@ -1,4 +1,28 @@
 ///|
+test "worker internal modules follow the last exposure flag" {
+  let applied = []
+  let errors = []
+  for inherited in [false, true] {
+    let _ = worker_flags(
+      ["--expose_internals", "--no-expose-internals"],
+      inherited,
+      flag => applied.push(flag),
+      error => errors.push(error),
+      _ => (),
+    )
+    let _ = worker_flags(
+      ["--no-expose-internals", "--expose-internals"],
+      inherited,
+      flag => applied.push(flag),
+      error => errors.push(error),
+      _ => (),
+    )
+  }
+  assert_eq(applied, ["--expose-internals", "--expose-internals"])
+  assert_eq(errors, [])
+}
+
+///|
 test "propagate preloads and heap settings without starting the parent entry" {
   let args = []
   let bad = []

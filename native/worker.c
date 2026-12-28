@@ -93,7 +93,7 @@ struct Port {
     Agent *owner;
     Port *next, *peer, *in_transit_to;
     Packet *head, *tail;
-    bool enabled, referenced, control;
+    bool enabled, referenced, control, closing;
     char *topic;
     size_t topic_length;
 };
@@ -666,7 +666,7 @@ fail:
 static bool transfer_ports(Packet *packet, uint32_t *indices, Port *src, Port *to) {
     for (size_t i = 0; i < packet->port_count; i++) {
         Port *p = lookup(indices[i]);
-        if (!p || p == src || p->control) return false;
+        if (!p || p == src || p->control || p->closing) return false;
         for (Port *target = to; target; target = target->in_transit_to)
             if (target == p) return false;
         for (size_t j = 0; j < i; j++)
@@ -885,14 +885,13 @@ static bool drop_requests(LockRequest **first, LockRequest **last, int32_t id) {
     return removed;
 }
 
-// id == 0 removes every request for a departing agent. AbortSignal can only
-// cancel a pending request. A concurrent grant wins if it acquired gate first.
-static int release_locks(int32_t id, bool pending_only) {
+// id == 0 removes every request for a departing agent.
+static int release_locks(int32_t id) {
     if (drop_requests(&local->revoked, NULL, id) && id) return -1;
     for (ResourceLock **slot = &locks; *slot;) {
         ResourceLock *group = *slot;
         bool removed = drop_requests(&group->first, &group->last, id);
-        if (!pending_only && drop_requests(&group->held, NULL, id)) removed = true;
+        if (drop_requests(&group->held, NULL, id)) removed = true;
         if (removed) {
             bool removed_group = trim_locks(slot);
             if (id) return 1;
@@ -905,11 +904,10 @@ static int release_locks(int32_t id, bool pending_only) {
 
 BIND(release_lock) {
     int32_t id;
-    if (argc < 2 || JS_ToInt32(ctx, &id, argv[0]) < 0 || id <= 0)
+    if (argc < 1 || JS_ToInt32(ctx, &id, argv[0]) < 0 || id <= 0)
         return JS_ThrowTypeError(ctx, "Invalid lock request");
-    bool pending_only = JS_ToBool(ctx, argv[1]);
     pthread_mutex_lock(&gate);
-    int result = release_locks(id, pending_only);
+    int result = release_locks(id);
     pthread_mutex_unlock(&gate);
     return JS_NewInt32(ctx, result);
 }
@@ -1053,6 +1051,17 @@ BIND(broadcast) {
     return ok ? JS_UNDEFINED : JS_ThrowOutOfMemory(ctx);
 }
 
+// The main thread looks up the destination before JS transfer-list and
+// payload getters run. Do not keep a pointer across those callbacks.
+BIND(has_thread) {
+    uint32_t id;
+    if (JS_ToUint32(ctx, &id, argv[0])) return JS_EXCEPTION;
+    pthread_mutex_lock(&gate);
+    bool present = find_inbox(id) != NULL;
+    pthread_mutex_unlock(&gate);
+    return JS_NewBool(ctx, present);
+}
+
 BIND(post_to_thread) {
     uint32_t id, sequence;
     if (JS_ToUint32(ctx, &id, argv[0]) || JS_ToUint32(ctx, &sequence, argv[1]))
@@ -1192,19 +1201,18 @@ BIND(change_port) {
             case 1: port->referenced = true; break;
             case 2: port->referenced = false; break;
             case 3:
+                if (port->closing) break;
                 port->enabled = true;
                 if (port->head || !port->peer) notify(local);
                 break;
             case 4: port->enabled = false; break;
             case 5:
-                // A close from inside dispatch finishes the already queued
-                // messages, but no further remote writes can join the batch.
-                if (port->peer) {
-                    port->peer->peer = NULL;
-                    notify(port->peer->owner);
-                    port->peer = NULL;
-                }
-                port->enabled = false;
+            case 6:
+                // Suppress new dispatches, except for the remainder of
+                // an already running receive loop. Keep both ends paired
+                // until JS processes the handle's close callback.
+                port->closing = true;
+                if (action == 5) port->enabled = false;
                 break;
         }
     }
@@ -1226,7 +1234,7 @@ BIND(send_port) {
     }
     pthread_mutex_lock(&gate);
     Port *src = lookup(id);
-    Port *to = src ? src->peer : NULL;
+    Port *to = src && !src->closing ? src->peer : NULL;
     bool connected = to != NULL;
     bool self_target = false;
     if (to) {
@@ -1543,10 +1551,11 @@ BIND(poll_worker) {
             }
             goto ready;
         }
-        if (!p->peer && !p->head && !p->control) {
+        if (p->closing && !p->head) p->enabled = false;
+        if (!p->peer && !p->head && !p->control && !p->closing) {
             id = p->id;
-            discard(p);
-            kind = "close";
+            p->closing = true;
+            kind = "closing";
             goto ready;
         }
     }
@@ -1710,9 +1719,10 @@ int nm_install_worker(JSContext *ctx, JSValueConst host) {
         {"workerLoop", loop_times, 1}, {"uvMetricsInfo", loop_events, 1},
         {"workerTerminate", terminate_worker, 1}, {"workerPoll", poll_worker, 0},
         {"workerSubscribe", subscribe, 1}, {"workerBroadcast", broadcast, 2},
-        {"workerPost", post_to_thread, 5}, {"workerAck", acknowledge_thread, 3},
+        {"workerHasThread", has_thread, 1}, {"workerPost", post_to_thread, 5},
+        {"workerAck", acknowledge_thread, 3},
         {"workerEnv", worker_environment, 3},
-        {"workerLock", request_lock, 5}, {"workerUnlock", release_lock, 2},
+        {"workerLock", request_lock, 5}, {"workerUnlock", release_lock, 1},
         {"workerLockEvent", next_lock_event, 0}, {"workerLocks", query_locks, 0},
     };
     for (size_t i = 0; i < sizeof(methods)/sizeof(methods[0]); i++)
@@ -1734,7 +1744,7 @@ void nm_shutdown_worker(JSContext *ctx) {
     }
     pthread_mutex_lock(&gate);
     local->closing = true;
-    release_locks(0, false);
+    release_locks(0);
     Agent **slot = &agents;
     while (*slot && *slot != local) slot = &(*slot)->next;
     if (*slot) *slot = local->next;

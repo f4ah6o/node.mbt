@@ -17,6 +17,7 @@ struct NativeResource {
     napi_finalize finalize;
     napi_type_tag tag;
     JSValue buffer_weak;
+    void *string;
     bool dead;
 };
 
@@ -170,6 +171,73 @@ static void collect_resource(NativeResource *item) {
     }
 }
 
+// QuickJS holds a view of the add-on's immutable storage, including embedded
+// NULs. Its release hook runs in the collector and can only queue a finalizer.
+JSValue nm_new_external_string(JSContext *, void *, size_t, int, void (*)(void *), void *, void **);
+void nm_invalidate_external_string(void *);
+
+static void collect_external_string(void *opaque) {
+    NativeResource *item = opaque;
+    item->string = NULL;
+    collect_resource(item);
+}
+
+static napi_status external_string(napi_env env, void *data, size_t length, bool wide,
+                                   node_api_basic_finalize finalize, void *hint,
+                                   napi_value *result, bool *copied) {
+    CHECK();
+    REQUIRE(result && (data || !length));
+    if (length == NAPI_AUTO_LENGTH) {
+        if (wide) {
+            const char16_t *chars = data;
+            for (length = 0; chars[length]; ++length) {}
+        } else {
+            length = strlen(data);
+        }
+    }
+    REQUIRE(length <= 0x3fffffff);
+    if (length == 0) {
+        // An empty primitive has no backing to retain. Node releases the
+        // supplied storage before returning, without reporting a copy.
+        napi_status rc = value_out(env, JS_NewString(env->ctx, ""), result);
+        if (rc != napi_ok) return rc;
+        if (copied) *copied = false;
+        if (finalize) finalize(env, data, hint);
+        OK();
+    }
+    // Reserve the handle before transferring ownership. On any failure
+    // the caller still owns the buffer, even when a finalizer was supplied.
+    napi_value handle;
+    napi_status rc = value_out(env, JS_UNDEFINED, &handle);
+    if (rc != napi_ok) return rc;
+    NativeResource *item = new_resource(env, data, finalize, hint);
+    if (!item) {
+        JS_ThrowOutOfMemory(env->ctx);
+        return save_exception(env);
+    }
+    JSValue string = nm_new_external_string(env->ctx, data, length, wide,
+                                            collect_external_string, item, &item->string);
+    if (JS_IsException(string)) {
+        unlink_resource(item);
+        free(item);
+        return save_exception(env);
+    }
+    handle->value = string;
+    *result = handle;
+    if (copied) *copied = false;
+    OK();
+}
+
+NAPI(node_api_create_external_string_latin1)(napi_env env, char *data, size_t length,
+        node_api_basic_finalize finalize, void *hint, napi_value *result, bool *copied) {
+    return external_string(env, data, length, false, finalize, hint, result, copied);
+}
+
+NAPI(node_api_create_external_string_utf16)(napi_env env, char16_t *data, size_t length,
+        node_api_basic_finalize finalize, void *hint, napi_value *result, bool *copied) {
+    return external_string(env, data, length, true, finalize, hint, result, copied);
+}
+
 static void finalize_resource(JSRuntime *rt, JSValue holder) {
     JSClassID id = JS_GetClassID(holder);
     collect_resource(JS_GetOpaque(holder, id));
@@ -203,6 +271,12 @@ static void release_native(NativeResource *item) {
     napi_env env = item->env;
     napi_finalize callback = item->finalize;
     void *data = item->data, *hint = item->hint;
+    if (item->string) {
+        // Only environment teardown releases live resources. No more user
+        // script can run, but QuickJS will drop its remaining references later.
+        nm_invalidate_external_string(item->string);
+        item->dead = true;
+    }
     unlink_resource(item);
     // A live token may later be reclaimed by JS_FreeRuntime. Its finalizer
     // will only free the inert record after this point.

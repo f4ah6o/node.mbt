@@ -30,6 +30,9 @@ def main():
         parser.error("expected v26.15.0 reference")
     config = {
         'gc': {'__flags__': ['--expose-gc']},
+        'signal-gc': {'__flags__': ['--expose-gc']},
+        'event-internals': {'__flags__': ['--expose-internals']},
+        'worker-environment-data': {'__flags__': ['--expose-internals']},
         'process-options': {'__flags__': ['--zero-fill-buffers'], '__timeout__': 30},
         'environment-options': {'__node_options__': '--enable-source-maps --no-strip-types',
                                 '__timeout__': 30},

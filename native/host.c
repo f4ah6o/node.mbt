@@ -607,6 +607,9 @@ static void dispose(void *opaque) {
 #endif
     if (e->ctx) nm_shutdown_child(e->ctx);
     if (e->ctx) nm_shutdown_dns(e->ctx);
+#if NM_FEAT_TLS
+    if (e->ctx) nm_shutdown_crypto(e->ctx);
+#endif
     if (e->ctx) nm_shutdown_signals(e->ctx);
     if (e->ctx) nm_shutdown_worker(e->ctx);
     if (e->ctx) nm_shutdown_fs(e->ctx);
@@ -657,6 +660,10 @@ static void dispose(void *opaque) {
 
 Engine *nm_open(moonbit_bytes_t args) {
     signal(SIGPIPE, SIG_IGN);
+#ifdef SIGXFSZ
+    // Let write(2) report EFBIG when the process file-size limit is hit.
+    signal(SIGXFSZ, SIG_IGN);
+#endif
     return nm_open_raw((const char *)args, Moonbit_array_length(args));
 }
 

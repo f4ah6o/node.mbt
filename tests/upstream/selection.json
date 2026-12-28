@@ -1,11 +1,39 @@
 {
+  "test-abort-controller-any-timeout.js": {
+    "group": "worker",
+    "sha256": "1751890f6f8967603d4b3441a13c3615765a4386200855e8dfa04b9551cabcaf"
+  },
+  "test-abortcontroller-default-reason-gc.mjs": {
+    "group": "worker",
+    "sha256": "f3b979f0d14a5189cf7b142a8cad9fd53d71ca7de3531c2f26b893b9290a5564"
+  },
+  "test-abortcontroller-internal.js": {
+    "group": "worker",
+    "sha256": "e80ad1e408ee9571ffde3a0e5b3c4bb6d2d1afd5db5d4437e677637dbd5c2c5c"
+  },
+  "test-abortcontroller.js": {
+    "group": "worker",
+    "sha256": "650ab689fff2b272d98dddc8027b1a7dd86a6b576197b71ef02cfc0ea80c599d"
+  },
   "test-aborted-util.js": {
     "group": "utilities",
     "sha256": "786fe18698515e304564aecf95154a444607ae9f757362b7dcbcc0838cbce3b4"
   },
+  "test-abortsignal-any-source-gc.mjs": {
+    "group": "worker",
+    "sha256": "88d11729e60763e45fdc0d72013788c2573c03d740809a0332eb90e496741fdc"
+  },
+  "test-abortsignal-any.mjs": {
+    "group": "worker",
+    "sha256": "72eeb887ffbc9ee048a887a8bd423c1e319a42c613d30d5d563dad0e4cc7086e"
+  },
   "test-abortsignal-cloneable.js": {
     "group": "utilities",
     "sha256": "eafa0a3bc1cb372154f91fd0a292cb09755fa3098d6c30b9cf6efcb5d24c505b"
+  },
+  "test-abortsignal-drop-settled-signals.mjs": {
+    "group": "worker",
+    "sha256": "236432f5975808d660f2630da75161df6448b9c7592521e3073e5c93f9bb38ae"
   },
   "test-assert-async.js": {
     "group": "utilities",
@@ -199,6 +227,10 @@
     "group": "net",
     "sha256": "47f2fe8b34fd588b478a92f042e2c4684c9cce0cabce2524c171cfb2bc3444ce"
   },
+  "test-broadcastchannel-custom-inspect.js": {
+    "group": "worker",
+    "sha256": "7c1cd7a44db2810da62a7e0168de2e05fa0f29b3209f88261eacaec3843fb57e"
+  },
   "test-buffer-arraybuffer.js": {
     "group": "buffer",
     "sha256": "340bc969ac5379a22224b9d46e9ef259fa9ffec167ab97d6fbd46772099d0e3a"
@@ -343,6 +375,218 @@
     "group": "buffer",
     "sha256": "5e41385df103a0781e133340833cc3676ed8029c653cb66bb9fbbed577042227"
   },
+  "test-child-process-advanced-serialization-largebuffer.js": {
+    "group": "child-process",
+    "sha256": "c397597a8068259f31a3003bbcae83810ecf28d036bdfadfcbfa4f7c85573f48"
+  },
+  "test-child-process-advanced-serialization-splitted-length-field.js": {
+    "group": "child-process",
+    "sha256": "0352b451629c2d30e36862f949e6c889c0886547dee35a71a1c96eead161bfd4"
+  },
+  "test-child-process-advanced-serialization.js": {
+    "group": "child-process",
+    "sha256": "a9f1c7c8617d41a900114e1e66db247fde913861384648b3367c257305e8d260"
+  },
+  "test-child-process-can-write-to-stdout.js": {
+    "group": "child-process",
+    "sha256": "45e2c193be3f82f67b408a3d2271c101bb2b39a1d225ac029097cca90de93ad0"
+  },
+  "test-child-process-constructor.js": {
+    "group": "child-process",
+    "sha256": "21af24bef172262a0b8c2919797c2a1a15e98336052427ebcb83c7619a52ccd0"
+  },
+  "test-child-process-default-env.js": {
+    "group": "child-process",
+    "sha256": "c127274a6649f0fab2cf4d972c1634a4e6e873e216a9d4ff0533bf2b3eb9cb2b"
+  },
+  "test-child-process-default-options.js": {
+    "group": "child-process",
+    "sha256": "85c95c33024d47f3ea732a832e5464136773cb9e37feb7dc297718afef4ee6eb"
+  },
+  "test-child-process-env.js": {
+    "group": "child-process",
+    "sha256": "6a45289c62485ab7910630cf7f8d86045a18851423c1f762eb00f0e3ae6e20af"
+  },
+  "test-child-process-exec-cwd.js": {
+    "group": "child-process",
+    "sha256": "78e9fe785895b81196b1398d605f3f6ec94639287592d7014e315b755b2884d3"
+  },
+  "test-child-process-exec-encoding.js": {
+    "group": "child-process",
+    "sha256": "ed6ab5bf705918b53856da65a5f257c5955561013ec39b2ee4c74e31842026ee"
+  },
+  "test-child-process-exec-env.js": {
+    "group": "child-process",
+    "sha256": "d1ad469ff4c0c444a84fcb8193fd70ef88418626defc3dc362d641e3a3072282"
+  },
+  "test-child-process-exec-error.js": {
+    "group": "child-process",
+    "sha256": "285a93701dc9342ae619f2832a24abe93258499f4c98b772491237fdcf7c0633"
+  },
+  "test-child-process-exec-maxbuf.js": {
+    "group": "child-process",
+    "sha256": "e72da9c9864cffadda7f3275816a8fad09f9e925db03c9bb654397ec40dbc557"
+  },
+  "test-child-process-exec-std-encoding.js": {
+    "group": "child-process",
+    "sha256": "0c36f050bea93f31b56653be1705b276328222288dee40bbc2ae430513538191"
+  },
+  "test-child-process-execfilesync-maxbuf.js": {
+    "group": "child-process",
+    "sha256": "7cfea5bf8cbbaffab3a1968605ceec8fe9afdf8e472d37aa4600ede7861f3799"
+  },
+  "test-child-process-execsync-maxbuf.js": {
+    "group": "child-process",
+    "sha256": "399722b6ab82d962f16ab6b22d2077d9b7bb6844f020144d8e4d3faf200b008e"
+  },
+  "test-child-process-exit-code.js": {
+    "group": "child-process",
+    "sha256": "322e64872d5e9fdabcb0846c105b4efdfbcf3901c2ad9b29f7aea840cb130853"
+  },
+  "test-child-process-fork-advanced-header-serialization.js": {
+    "group": "child-process",
+    "sha256": "f68331ec294ed96349a85d9c97f845726d70183591665cfed416924275e3c760"
+  },
+  "test-child-process-fork-and-spawn.js": {
+    "group": "child-process",
+    "sha256": "9517048541adb0ea58abb1bf6deeb9c9563ec182d18a207da2afd28a8cd59db9"
+  },
+  "test-child-process-fork-args.js": {
+    "group": "child-process",
+    "sha256": "42703c90d49c85fe7f318a01e8e54f8f894a9014336bb0c0d0bd916d66f3ffad"
+  },
+  "test-child-process-fork-close.js": {
+    "group": "child-process",
+    "sha256": "66d8d6c50b993f96f953b9956f98c7313f0d6360194ed0ff847ff8ec2b51e442"
+  },
+  "test-child-process-fork-exec-argv.js": {
+    "group": "child-process",
+    "sha256": "db3eb7e9226ad69c355e92e6071d7aa44d7d8c135b376def75020932b7525fbe"
+  },
+  "test-child-process-fork-no-shell.js": {
+    "group": "child-process",
+    "sha256": "8dba7e16a5fcaa37581f2c0017a3e119033dcd2cb8474f7e496a40c4f3cff187"
+  },
+  "test-child-process-fork-ref.js": {
+    "group": "child-process",
+    "sha256": "b25c5b0be019425b6112d4694938523cb188eb8c36d7a92ee29016efeb989944"
+  },
+  "test-child-process-fork-ref2.js": {
+    "group": "child-process",
+    "sha256": "a8fa204ed92d284130244ed17522741bd7de21c12fbf70b6febe53de8154b84f"
+  },
+  "test-child-process-fork-stdio-string-variant.js": {
+    "group": "child-process",
+    "sha256": "5ff800132409e0d234a2095b0c951cdbef762cccf3c1efb72d23f267a4bd338f"
+  },
+  "test-child-process-fork-stdio.js": {
+    "group": "child-process",
+    "sha256": "7d2d86cc0fc75841ed92683b0587ee0c3995989a9d7cdb1b0ce08e2cf8e68f78"
+  },
+  "test-child-process-fork-url.mjs": {
+    "group": "child-process",
+    "sha256": "ccdb435ecbc91775abe219e01a18490cb4b3a58b4b856a0ba1dcdcd758707a04"
+  },
+  "test-child-process-fork.js": {
+    "group": "child-process",
+    "sha256": "b54b3f822efed3a978e10d849b0b3b2515140dba2dedd38231dcadce48e89c76"
+  },
+  "test-child-process-fork3.js": {
+    "group": "child-process",
+    "sha256": "5a55538ecf39943534a864dbd777421891077c278db0f8c53ce4d1b2db3a704a"
+  },
+  "test-child-process-ipc-next-tick.js": {
+    "group": "child-process",
+    "sha256": "aca547e85b744818ce76468a4dcdb3146bda54ae37753f45c1365354fee3e60e"
+  },
+  "test-child-process-ipc.js": {
+    "group": "child-process",
+    "sha256": "f88a79e08eea93f51a9f8176017d596419433d48b4f2ef86ecd13ee519a6e74c"
+  },
+  "test-child-process-no-deprecation.js": {
+    "group": "child-process",
+    "sha256": "02931b37b1a298e3ac3c63a750456450c32d7619827e5dfd2ad7ef1498a69ceb"
+  },
+  "test-child-process-promisified.js": {
+    "group": "child-process",
+    "sha256": "8f0affbd5859d6912a2ad7128077f69b3c786d91691bfd5f8be240e0cc9dbbba"
+  },
+  "test-child-process-reject-null-bytes.js": {
+    "group": "child-process",
+    "sha256": "85247a0ac8a2af0e6f55161e15e40ba2f56218c73460a64ca6d1b44ce6e5727e"
+  },
+  "test-child-process-send-after-close.js": {
+    "group": "child-process",
+    "sha256": "8c0dc9defeb548ebaea2ffacb3abcacc335aac63e1f01d755f3adf1f035cf080"
+  },
+  "test-child-process-send-cb.js": {
+    "group": "child-process",
+    "sha256": "c332528c0d34db6d7fabcda507d648d56dd35b121a0f5fce8bd969b38ea0daa8"
+  },
+  "test-child-process-send-type-error.js": {
+    "group": "child-process",
+    "sha256": "c0a063cdee29abb0eb9b4368e3cdd6c673b340e23c91021251104fb2266089b6"
+  },
+  "test-child-process-send-utf8.js": {
+    "group": "child-process",
+    "sha256": "54d48ddec140d682e48c9615bcc7444f71440f7a4eeca9823dc705cf066f23f5"
+  },
+  "test-child-process-silent.js": {
+    "group": "child-process",
+    "sha256": "30048afb1b982bf79057574b69270dd97247f134166f1abac2503ce89092e3dd"
+  },
+  "test-child-process-spawn-argv0.js": {
+    "group": "child-process",
+    "sha256": "d5c36af2fc1719ab4518f84e654fd3cdd71c5a9fc6f4cb6ead2416766264479b"
+  },
+  "test-child-process-spawn-error.js": {
+    "group": "child-process",
+    "sha256": "55f83e701a5b618ab55635ff59f14cf52086d10ba99a020c265f12058c43ead8"
+  },
+  "test-child-process-spawn-timeout-clear-on-error.js": {
+    "group": "child-process",
+    "sha256": "0c776a3bd127a5490a16be2f2e99425721065b7cac2fc065cc7701d1d882af44"
+  },
+  "test-child-process-spawnsync-env.js": {
+    "group": "child-process",
+    "sha256": "6a34b220ac9e92be7d4efeff87bcc9d6d7622e07bda32993fe110ee18eb5f8cd"
+  },
+  "test-child-process-spawnsync-maxbuf.js": {
+    "group": "child-process",
+    "sha256": "5b729d65b79795f4bf623fd31c0ae62ad9bce63f2df973e900fcb06bb9b401a0"
+  },
+  "test-child-process-spawnsync-non-string-args.js": {
+    "group": "child-process",
+    "sha256": "105788f8269b555780bc64effa0cfaf6e6dfe60eb5188e4852c5207003aa5a1c"
+  },
+  "test-child-process-spawnsync-timeout.js": {
+    "group": "child-process",
+    "sha256": "548affe1a4fe70dcbd5a397c2cdd62a6df54fba657b63e1c01545001763ec090"
+  },
+  "test-child-process-spawnsync-validation-errors.js": {
+    "group": "child-process",
+    "sha256": "da44c45e57af2452ba41bad5e441c3291518c519cc2caef53cc58f6b15a98513"
+  },
+  "test-child-process-stdin-ipc.js": {
+    "group": "child-process",
+    "sha256": "c6e2734ff976a781d7fb0a6be9c2f4aaa94348585cdf591acad641559ebf1e2c"
+  },
+  "test-child-process-stdio-big-write-end.js": {
+    "group": "child-process",
+    "sha256": "58b06b3a27d2e210c5d618ca555cb47fa704c5be5c3e1e004ed0de78962cdfa7"
+  },
+  "test-child-process-stdout-flush-exit.js": {
+    "group": "child-process",
+    "sha256": "b32bb05992354d4e968610e968819766187ea09392c2dae207b38e5f622dac3b"
+  },
+  "test-child-process-stdout-flush.js": {
+    "group": "child-process",
+    "sha256": "bf1f43942bb4c02770fa176670fcd962c9ae02fa4533232bfe6bcc6cd2f34704"
+  },
+  "test-child-process-stdout-ipc.js": {
+    "group": "child-process",
+    "sha256": "565e8b9fad8f04778f27e5796e9436ed7946ebc116883f6cdb778f0d62b3a51e"
+  },
   "test-console-assign-undefined.js": {
     "group": "stream",
     "sha256": "6af240534c9ed440b1704631b506daa2db30a6cc4a9aa04660fc6b78eca809d2"
@@ -415,17 +659,53 @@
     "group": "stream",
     "sha256": "76d4a9d300c62e7f2b0bddf89a674b133a5e6a57b06f18c6167f1150eee7d4c1"
   },
+  "test-crypto-hash-stream-error.js": {
+    "group": "crypto",
+    "sha256": "a66618446c45be0f5e53451e23698c56e3921f6e679b46c571aef8bde8e102ce"
+  },
+  "test-crypto-hash-stream-pipe.js": {
+    "group": "crypto",
+    "sha256": "ca2b6f27afe0a7c811bc8709e841e05be90c1c2d3600248bac13b549ed28b52c"
+  },
+  "test-crypto-hash.js": {
+    "group": "crypto",
+    "sha256": "ca959fa4125e1390ffadbb86fd9456d18e3b0ff1929670c487ef1fc3c79a4b9e"
+  },
+  "test-crypto-hkdf.js": {
+    "group": "crypto",
+    "sha256": "80ab4c156a924ca99ff94de0c781745ba506ac3dd186b0429f42f11c413e068a"
+  },
   "test-crypto-hmac-independent-contexts.js": {
     "group": "crypto",
     "sha256": "9e4b82c87cfc4104a01b13fcf03cbb49c7522443e125b877e914a36805e858ef"
+  },
+  "test-crypto-hmac.js": {
+    "group": "crypto",
+    "sha256": "b74d28dd149e09503a09b2ce50bb7e9eb9406aafbe14c7aadd11db347ee6c1a2"
   },
   "test-crypto-oneshot-hash-xof.js": {
     "group": "net",
     "sha256": "d6a09aefae9af9487c537d48abc6a385c82c1a9857993ec52c39bdede6432e2c"
   },
+  "test-crypto-pbkdf2.js": {
+    "group": "crypto",
+    "sha256": "49d96218f9e3c17405b1cb1e391967381932a6010611f46ef3a922a10eb3c17b"
+  },
+  "test-crypto-random.js": {
+    "group": "crypto",
+    "sha256": "8d80b123772f70916f47f87f0f0c08f5a47486603516fad5488161295c614600"
+  },
+  "test-crypto-randomfill-properties.js": {
+    "group": "crypto",
+    "sha256": "d480a817573e0be2c3eda468c609b1ac75e61a6a7a67301be5e2b4b18290f621"
+  },
   "test-crypto-randomfillsync-regression.js": {
     "group": "net",
     "sha256": "66f62b26cf31f7407f11240600a89742a5e53e636e90a86d7b16e9e23ec17cda"
+  },
+  "test-crypto-randomint-cache.js": {
+    "group": "crypto",
+    "sha256": "99d135bbcba0d1c950a5e2468d6a64bf39ff6e07b9bfbfd5a4a0d0ca32d32655"
   },
   "test-crypto-randomuuid.js": {
     "group": "net",
@@ -651,6 +931,10 @@
     "group": "worker",
     "sha256": "3515acb296cb948d4c8141dc541b76f214db62b931b315f655bae91ab628c7d0"
   },
+  "test-diagnostics-channel-worker-threads.js": {
+    "group": "worker",
+    "sha256": "b8636b353d25a08656b18562587b00eb9591031b33ba10a22545d8c9892ab428"
+  },
   "test-diff.js": {
     "group": "utilities",
     "sha256": "da160def0e02d1aa73b870a6bc263cfc2b0de87d95e444ebfc64932cce71c4b1"
@@ -658,6 +942,18 @@
   "test-dns-channel-timeout.js": {
     "group": "net-loopback",
     "sha256": "ad6403de059a27f4b65e00e97b8925942f453b48f74daec274ce06b8c1cbe96e"
+  },
+  "test-dns-lookup-promises-options-deprecated.js": {
+    "group": "net",
+    "sha256": "af492ada7c72c0f7d832fff7094de48224979d1e292c1c38d66ebcb5d68c99c4"
+  },
+  "test-dns-lookupService.js": {
+    "group": "net",
+    "sha256": "b5f6b8a662b3b19a3d139b7e4e3e0a23afdeda550309f91da65e1e7431c9cf28"
+  },
+  "test-dns-memory-error.js": {
+    "group": "net",
+    "sha256": "bd47af66b138ba35f11f0722fa341ce4d40537a1f8fdbd7461ff47244837a90d"
   },
   "test-dns-negative-zero.js": {
     "group": "net",
@@ -710,6 +1006,10 @@
   "test-domain-enter-exit.js": {
     "group": "stream",
     "sha256": "45b8b332feefdc419c0b75f9ab295989747fff8b6864633019248d90113bc6b1"
+  },
+  "test-domain-fs-enoent-stream.js": {
+    "group": "fs",
+    "sha256": "c40bf4200908aaffd93f8a726b39e51ddd24a2655e5832e1571ddf5b52fddfa2"
   },
   "test-domain-implicit-binding.js": {
     "group": "stream",
@@ -767,9 +1067,32 @@
     "group": "stream",
     "sha256": "36171b180d92171c3dbaf2ae6bc10f3a695037c8633354fe486503a1ed2ee0f4"
   },
+  "test-esm-dynamic-import-mutating-fs.js": {
+    "group": "fs",
+    "directory": "es-module",
+    "sha256": "e2e19a6fa6036a412e3910318197e7d4d245cb767cd8dfc33ceb9d59d9407a99"
+  },
+  "test-esm-dynamic-import-mutating-fs.mjs": {
+    "group": "fs",
+    "directory": "es-module",
+    "sha256": "4280cf065c3bf66419ce6fc2af0ca49741d7196485fcabc7e211b6c1b9e7a61b"
+  },
+  "test-esm-fs-promises.mjs": {
+    "group": "fs",
+    "directory": "es-module",
+    "sha256": "07a3ced44e35489e5321eb92959220eba620cb0c36cb9c61de87f1a078126e51"
+  },
+  "test-event-capture-rejections.js": {
+    "group": "worker",
+    "sha256": "fd4811d992eab05ef8ce98bb313d32642d58d30d7174195e054527b5a2f24ba4"
+  },
   "test-event-emitter-add-listeners.js": {
     "group": "stream",
     "sha256": "aa761a66b093ded5a97103197b3fd18e8453ca64c4ede0c8e4e246870f9a8ac0"
+  },
+  "test-event-emitter-check-listener-leaks.js": {
+    "group": "worker",
+    "sha256": "3fe09efa1bacc79472f57a4c7766dae781368cd115fa15bae4281ecb9ab37fed"
   },
   "test-event-emitter-emit-context.js": {
     "group": "stream",
@@ -795,9 +1118,41 @@
     "group": "stream",
     "sha256": "9eccf4618c92542560325706bebec4df028e36f5f804c3b4968345cce6f09819"
   },
+  "test-event-emitter-listeners-side-effects.js": {
+    "group": "worker",
+    "sha256": "0fb5ae6cec417749e32ce8ec24e37b861e7baef88826903eb567a0a58b10520d"
+  },
+  "test-event-emitter-listeners.js": {
+    "group": "worker",
+    "sha256": "5d8cb66aa9f2c11274ca3f56cc7c92006ac92125b09f5d92d861602a47a87339"
+  },
+  "test-event-emitter-max-listeners-warning-for-null.js": {
+    "group": "worker",
+    "sha256": "ce09c1f6d2f69847216fe39043b9a751dd0b023debf90d7c38c5d798d7a2dbda"
+  },
+  "test-event-emitter-max-listeners-warning-for-symbol.js": {
+    "group": "worker",
+    "sha256": "7cf4ed92313dcad1a2a5ef4a3d6585e509481155fd7fb65e81d40c7308b8fdaf"
+  },
+  "test-event-emitter-max-listeners-warning.js": {
+    "group": "worker",
+    "sha256": "a9eda9ffca45f7649018f9b770ec05bda6413d822622d590346cb45c4167e1cc"
+  },
+  "test-event-emitter-max-listeners.js": {
+    "group": "worker",
+    "sha256": "43289b0cb40debab3108f2aaed60753dfa8075f9c95f4bad3199402b4a0c4781"
+  },
+  "test-event-emitter-method-names.js": {
+    "group": "worker",
+    "sha256": "0ff88393dc7430303900a1e99a6f078ab6b34c7c319384f75f4169c91a440c45"
+  },
   "test-event-emitter-modify-in-emit.js": {
     "group": "stream",
     "sha256": "d42dd719fa4136b0fc1ed39224486f7ade1d3f820e2048924ec82f755a60c482"
+  },
+  "test-event-emitter-no-error-provided-to-error-event.js": {
+    "group": "worker",
+    "sha256": "b0c25f537470457b63078f3e925ba52b1ae68c2fd76cb983b4877a601377c7aa"
   },
   "test-event-emitter-num-args.js": {
     "group": "stream",
@@ -806,6 +1161,22 @@
   "test-event-emitter-once.js": {
     "group": "stream",
     "sha256": "0eaa75b1102a47f307f9004a60fb9a48b0968e94a4e484e07436228abc4241fd"
+  },
+  "test-event-emitter-prepend.js": {
+    "group": "worker",
+    "sha256": "fc27f21546934d85991f4b1da8a80fd1db14078ab3e67d7a38a7125c59847269"
+  },
+  "test-event-emitter-remove-all-listeners.js": {
+    "group": "worker",
+    "sha256": "c2c89b253b8a2c78086f22d32e0cd5c2e4ac270719c7a35c4ec23180f7476a90"
+  },
+  "test-event-emitter-remove-listeners.js": {
+    "group": "worker",
+    "sha256": "fbe61ffc5743ebe3489d56f5f43fa8fcadde93c6ba605248be8632c02af99c28"
+  },
+  "test-event-emitter-set-max-listeners-side-effects.js": {
+    "group": "worker",
+    "sha256": "67e23affec4884b9abaceb321efbe2918b7a938757efccaf7fc085777b05ef7b"
   },
   "test-event-emitter-special-event-names.js": {
     "group": "stream",
@@ -823,6 +1194,14 @@
     "group": "stream",
     "sha256": "7641065683d4bf70b4258f545db291306ee3e77ac10fc35653dbcffef09cd8a7"
   },
+  "test-events-add-abort-listener.mjs": {
+    "group": "worker",
+    "sha256": "c3e79648b3004c5d3a185f4c8d8069975b6f6cd8a56bf5dfe08091f9cff41104"
+  },
+  "test-events-customevent.js": {
+    "group": "worker",
+    "sha256": "5c9bd42b2999b43e9ce3b6d81ea0b6585870a243f0c3d3f25fe572ad88921f71"
+  },
   "test-events-getmaxlisteners.js": {
     "group": "stream",
     "sha256": "eec80bc51339fef589af834bd5c0445d78a139f059681e764ad8c873eadafbe0"
@@ -835,9 +1214,17 @@
     "group": "stream",
     "sha256": "a5c5dad35b3ad20bf00db8614e3a0049947b5320d16324122c0bd0eb68762255"
   },
+  "test-events-on-async-iterator.js": {
+    "group": "worker",
+    "sha256": "81631ed0a10c0896a0b856d42b776ab344bac895ccd7f045db52143fb0175c38"
+  },
   "test-events-once.js": {
     "group": "stream",
     "sha256": "9e89e78df87e9e204e8ddc2e3a86445d5e830a2c3686b4d41dd9f9e436b4357a"
+  },
+  "test-events-static-geteventlisteners.js": {
+    "group": "worker",
+    "sha256": "0bdea803c34c7a772edf17ef02b746b9240b74b29e7fa60ed1666018634271a4"
   },
   "test-events-uncaught-exception-stack.js": {
     "group": "utilities",
@@ -851,9 +1238,25 @@
     "group": "web",
     "sha256": "e107bba4754cce560bd720fbc58971f583a2bf5b17f40ee0c2bdf2c1641611fd"
   },
+  "test-eventtarget-brandcheck.js": {
+    "group": "worker",
+    "sha256": "798e992d97750b662de10058575d5584f011a77251aa5bb1fc368ce7047390d2"
+  },
+  "test-eventtarget-custom-inspect-does-not-throw.js": {
+    "group": "worker",
+    "sha256": "8bbe414a9c50b680895c4c70327d6c007de9d4f2a065eb2fd5757ad645cea352"
+  },
+  "test-eventtarget-memoryleakwarning.js": {
+    "group": "worker",
+    "sha256": "40b99879c87183a82e038f8e57e7b27bc8f7b95e810a478444d6b833f8ca6e2d"
+  },
   "test-eventtarget-once-twice.js": {
     "group": "stream",
     "sha256": "48cab937315ad283640ddd3031c0f7ff96e205bf17f4df9367330512ce8d06b0"
+  },
+  "test-eventtarget.js": {
+    "group": "worker",
+    "sha256": "4bab679250faff59d04b58c9456496bb8e802fb5b8c2fc4037ba3dd69544e43f"
   },
   "test-fastutf8stream-destroy.js": {
     "group": "fs",
@@ -927,6 +1330,42 @@
     "group": "web",
     "sha256": "91a7523105cf130c44136b87ec84af988ff5312c9205cd0d6643990b903f8b59"
   },
+  "test-file-read-noexist.js": {
+    "group": "fs",
+    "sha256": "f0a631bd502788743c49f08ba221fa7de07eeb3eb4cf470569570bffb85af3c2"
+  },
+  "test-file-validate-mode-flag.js": {
+    "group": "fs",
+    "sha256": "fbf79aa9b680769fd9895b4a8e75fd18997649ef7b1483d7116647db3cd8f922"
+  },
+  "test-file-write-stream.js": {
+    "group": "fs",
+    "sha256": "ed729645bf58b7ff5bcd4bbdc11fb435bd717669c3820f9cc70e5403776f8f69"
+  },
+  "test-file-write-stream2.js": {
+    "group": "fs",
+    "sha256": "eb162173b304a930a07a329221327338849dcaf1d2838974f9b34af3385e21fd"
+  },
+  "test-file-write-stream3.js": {
+    "group": "fs",
+    "sha256": "44777a882a05c1b806f211508e258fa72437dda8be1be405546c9ccf638431eb"
+  },
+  "test-file-write-stream4.js": {
+    "group": "fs",
+    "sha256": "afbbf065264e769434fd868fcf1f145060a2641224e78616845da3cf32ddcd89"
+  },
+  "test-file-write-stream5.js": {
+    "group": "fs",
+    "sha256": "9d406516376d261b724df9d89f676c577ace9a15dd8bdfbb2f4403c992c630a3"
+  },
+  "test-filehandle-autoclose.mjs": {
+    "group": "fs",
+    "sha256": "3cd173a95b3682cac4855a633bca5a0e062ffcc0c532f3df015cddac6635674b"
+  },
+  "test-filehandle-close.js": {
+    "group": "fs",
+    "sha256": "7d453a0e0b4989450659f7d10eeba74a2a406d36bc157e81aa92a4baf0c2ad33"
+  },
   "test-filehandle-readablestream.js": {
     "group": "fs",
     "sha256": "73a6849df43c6ca55f530e91df4f2f72e9ee9844d0eb11fb4f2379e2777b82bd"
@@ -990,6 +1429,10 @@
   "test-fs-copyfile-respect-permissions.js": {
     "group": "fs",
     "sha256": "e0d465d1e7795f1743112565e40120610caa8929b1a94f62458d83666239d32e"
+  },
+  "test-fs-copyfile.js": {
+    "group": "fs",
+    "sha256": "db156a41d18d2b3d25519fcb8160695622edb68724afa08d481e1873140f4bfe"
   },
   "test-fs-cp-async-async-filter-function.mjs": {
     "group": "fs-copy",
@@ -1435,6 +1878,14 @@
     "group": "fs",
     "sha256": "810d739ce31273ae3fa044e8461d9bb1a5742df84a3701889108606cab23ca06"
   },
+  "test-fs-error-messages.js": {
+    "group": "fs",
+    "sha256": "36e94d317493f468842122b5379fdfc745a5175ff95928e9d92ab6da40322141"
+  },
+  "test-fs-exists.js": {
+    "group": "fs",
+    "sha256": "fc914027386e185598ad270cb896ef2e02ed059da302e71ddf762f73c4307a45"
+  },
   "test-fs-existssync-false.js": {
     "group": "fs",
     "sha256": "33fe1019da8a398ee9d5479ea5246bb559dcbb88b4bad6abcad579ac83e55df8"
@@ -1447,9 +1898,17 @@
     "group": "fs",
     "sha256": "5847cdfdee8af727159bafc48bb645fdbf87ec1fc05bbe2c5ab4366e31f4a239"
   },
+  "test-fs-fchown.js": {
+    "group": "fs",
+    "sha256": "9cf1a16c60bca45d8da638d0b31723643a80885d87cb772d8f1b6df59858554f"
+  },
   "test-fs-filehandle-use-after-close.js": {
     "group": "fs",
     "sha256": "694379533bfd2f5b7fb9177fecff5ad39677452f5cb255dec84dbcc8e89930b9"
+  },
+  "test-fs-filehandle.js": {
+    "group": "fs",
+    "sha256": "e3826d96e16629f41d50d3e4e8a105d55447e2c5213c910595a40d3d05dcfbe8"
   },
   "test-fs-fmap.js": {
     "group": "fs",
@@ -1463,6 +1922,10 @@
     "group": "fs",
     "sha256": "9be30d9c2398d10b90b9ee886a43b8398ef452ca397caabdd57e7175b7f7ac78"
   },
+  "test-fs-glob.mjs": {
+    "group": "fs",
+    "sha256": "13b99ee5a0dd2fb9c0b70d1110fb97dc2295e827666c908625ff4d1cc4fa4ab6"
+  },
   "test-fs-internal-assertencoding.js": {
     "group": "fs",
     "sha256": "6ed1c3650dc0e25aa43446aa0196db094f4c2425ee10de081621a2adb462b66b"
@@ -1470,6 +1933,10 @@
   "test-fs-lchown-negative-one.js": {
     "group": "fs",
     "sha256": "5df32b8ec61a8c8b098c5ecefdbdd3dd67f573b51aa55b7b406f7e7018d8ac3d"
+  },
+  "test-fs-lchown.js": {
+    "group": "fs",
+    "sha256": "ee43f3d7c8d3aac455ade2e1a521aee8485d2d56cceaa7a03ba5732adf44b445"
   },
   "test-fs-link.js": {
     "group": "fs",
@@ -1486,6 +1953,10 @@
   "test-fs-mkdir-mode-mask.js": {
     "group": "fs",
     "sha256": "b6d8eaf9068c21151f04f2e1772fb193f2318a4fb2952a6977c0948662603338"
+  },
+  "test-fs-mkdir-recursive-eaccess.js": {
+    "group": "fs",
+    "sha256": "b26608d05c1d764e5940a4ce30c757cb3067f9053e52f46af77cf998282bd6b7"
   },
   "test-fs-mkdir-rmdir.js": {
     "group": "fs",
@@ -1511,9 +1982,21 @@
     "group": "fs",
     "sha256": "6cfd60f1161a3b516419a078284f2ee2d6dc9fb0a181dfa98e391c2e9ce816fd"
   },
+  "test-fs-negative-zero.js": {
+    "group": "fs",
+    "sha256": "ed5170ceb81be6edf4e7e8c16793bdffa9082035b63c98a8a2f0fa80410408e6"
+  },
   "test-fs-non-number-arguments-throw.js": {
     "group": "fs",
     "sha256": "8018c0ad813bff3da35e5675426954f576bc3fb19d8673e3cce785d9574dcf32"
+  },
+  "test-fs-null-bytes.js": {
+    "group": "fs",
+    "sha256": "3e68f1d4f220a51486d138e40dd6783a0c60cc2b271154a73e9383aa9d2b2655"
+  },
+  "test-fs-open-flags.js": {
+    "group": "fs",
+    "sha256": "ad51f1534b4e2a6e6c7e2d020db6c7972c0a91133c14a0af0c6dfb9f318dfc1f"
   },
   "test-fs-open-mode-mask.js": {
     "group": "fs",
@@ -1526,6 +2009,10 @@
   "test-fs-open-numeric-flags.js": {
     "group": "fs",
     "sha256": "586b2105c097080469a279baffdf977d9f16583db90e7d8547f212ae7993c33d"
+  },
+  "test-fs-open.js": {
+    "group": "fs",
+    "sha256": "428960364938f53ba50b9c054f006fc9568f37c51638a49e0227546df0eb9b41"
   },
   "test-fs-openAsBlobSync.js": {
     "group": "fs",
@@ -1551,6 +2038,10 @@
     "group": "fs",
     "sha256": "b130d3309350ff36d05a804f4986b50d0f46ff392dc7ff58f956ee9c3b9bc223"
   },
+  "test-fs-promises-file-handle-aggregate-errors.js": {
+    "group": "fs",
+    "sha256": "359a5938f0b62db15a3cfaec89031667b0ec68fab82a0e606a6d512ae3fb9650"
+  },
   "test-fs-promises-file-handle-append-file.js": {
     "group": "fs",
     "sha256": "03643b1857d3e4bc2ee16ff180a65ae3577a41e3a4c9d7f0ad3c87607e8975cc"
@@ -1559,9 +2050,17 @@
     "group": "fs",
     "sha256": "5bd61a9b85fae8b6e353288481ff9362494260abdd16a4e18ddcc9f11f560451"
   },
+  "test-fs-promises-file-handle-close-errors.js": {
+    "group": "fs",
+    "sha256": "f4715c8459b1a33904e027cd06d101aa4e13492adefd3f7f121277a5ac99d2b9"
+  },
   "test-fs-promises-file-handle-dispose.js": {
     "group": "fs",
     "sha256": "b4183f26af362917ecefe6165394592c35a6bcaefb8b295c92ca7e829f3e1d70"
+  },
+  "test-fs-promises-file-handle-op-errors.js": {
+    "group": "fs",
+    "sha256": "977715f52ca92cd45cb3dda2d50648374b8b2f1db27f31f681e09c1cae5b7551"
   },
   "test-fs-promises-file-handle-pull.js": {
     "group": "fs",
@@ -1619,6 +2118,10 @@
     "group": "fs",
     "sha256": "52effcd8c678ac75047eb6c8f56b0014a3eafd46339158c92bb67eec79bd4fd3"
   },
+  "test-fs-promises-readfile-buffer-option.js": {
+    "group": "fs",
+    "sha256": "3d870c310ee1ed1b2b7a315cbae079af8a7ee59ad6f0be2d2f9daf0670a6cfa5"
+  },
   "test-fs-promises-readfile-empty.js": {
     "group": "fs",
     "sha256": "20d85098184803bfb9392cb7db509c75e5fe6567c7b5461b487d136a79a809e0"
@@ -1631,9 +2134,25 @@
     "group": "fs",
     "sha256": "16920a804765b7a66e0cdbfb9ae88b53826ca5925ddbd63e622876fd344f6b65"
   },
+  "test-fs-promises-watch-ignore-function.mjs": {
+    "group": "fs",
+    "sha256": "e4ff5719f966075ba9adff9e9eb2f7556484edce8f0d4129ce5d4b09717e205a"
+  },
+  "test-fs-promises-watch-ignore-glob.mjs": {
+    "group": "fs",
+    "sha256": "f3710077ff85c65e377ab4ea2f9e4d7edf10555691d2206f0b93b2d81386d934"
+  },
   "test-fs-promises-watch-ignore-invalid.mjs": {
     "group": "fs",
     "sha256": "cf9828b875846ad14a67c16393c4b5f6deefd65118784333e368fbf13c31116a"
+  },
+  "test-fs-promises-watch-ignore-mixed.mjs": {
+    "group": "fs",
+    "sha256": "700ad8745fba5e3a85b16454ec07d623d50f2d10e547a082f677ff22b365e868"
+  },
+  "test-fs-promises-watch-ignore-regexp.mjs": {
+    "group": "fs",
+    "sha256": "d1a1dc530c0b800869afd7d8bc9055cc3d419c454f61ec5c36397efe62c7dc1d"
   },
   "test-fs-promises-watch-iterator.js": {
     "group": "fs",
@@ -1747,6 +2266,10 @@
     "group": "fs",
     "sha256": "84a1e9c0aea842c4d8c80b3e3a88d69671bd16a6f96a1a0cb2ab5b787a0878d6"
   },
+  "test-fs-read.js": {
+    "group": "fs",
+    "sha256": "1e657f0a4807e69f5ba2e8e485f492069b52ddd07940de8115069284b6ee6370"
+  },
   "test-fs-readSync-optional-params.js": {
     "group": "fs",
     "sha256": "147a2c00e8d0436d447a1dbf383062cc409a4aa083af12b97b65fbed81a54dfd"
@@ -1775,6 +2298,10 @@
     "group": "fs",
     "sha256": "a38579af8f334cdc9c43037c796bb6bf887241d1259b7505e3870ba30e550cde"
   },
+  "test-fs-readdir-types.js": {
+    "group": "fs",
+    "sha256": "2718f8b4600026ff5a6e848373528ae4fd8c8e0045752064978dede7294dd226"
+  },
   "test-fs-readdir-ucs2.js": {
     "group": "fs",
     "sha256": "17c95c2fd799603296ac6c5499d6ddfced88883550e42935bcbfd584c7251e72"
@@ -1783,9 +2310,17 @@
     "group": "fs",
     "sha256": "d43a3be68bd32b7b58a40446359734c9e0e34238fb0a238f2961c7dd539816c9"
   },
+  "test-fs-readfile-buffer-option.js": {
+    "group": "fs",
+    "sha256": "e5088b9c544430de4d90e988aa3cd0cde8e48ab3ad703e589f39d6a2660d8b0f"
+  },
   "test-fs-readfile-empty.js": {
     "group": "fs",
     "sha256": "396ddfbcdc0057270d2aad2bc06e5ea20ad32caf9c5d89a8592a0ba1fe5bf427"
+  },
+  "test-fs-readfile-error.js": {
+    "group": "fs",
+    "sha256": "afdc030c8ca07bb3cf212bdb9efde4645eccab6fd23bdb1ce1fe17f42354ee91"
   },
   "test-fs-readfile-fd.js": {
     "group": "fs",
@@ -1794,6 +2329,14 @@
   "test-fs-readfile-flags.js": {
     "group": "fs",
     "sha256": "53eb62f04344426e7198a00f0d3706f5a59173ec4fdf3e62648489d8b23b79b3"
+  },
+  "test-fs-readfile-pipe-large.js": {
+    "group": "fs",
+    "sha256": "1970ee2f0df065f0b52996e3d4c0e3d19a408b9d2d818187692a01b6a1622ae6"
+  },
+  "test-fs-readfile-pipe.js": {
+    "group": "fs",
+    "sha256": "28c82b34f7a3847c07db5fcf76548570dc2f134eac0b907ccc1c1764bf29ddf4"
   },
   "test-fs-readfile-unlink.js": {
     "group": "fs",
@@ -1810,6 +2353,10 @@
   "test-fs-readfile.js": {
     "group": "fs",
     "sha256": "a97b496411f9fdd49452af9e29f85138b01518d55892a414850f669e6cfbc51c"
+  },
+  "test-fs-readfilesync-pipe-large.js": {
+    "group": "fs",
+    "sha256": "39a60762c856b00d6e928bd78d760aeeeeb54e3073f211f7553e2997f154cb2a"
   },
   "test-fs-readlink-type-check.js": {
     "group": "fs",
@@ -1844,6 +2391,18 @@
     "sha256": "8b78da6264cc4127bb5574242ab34d42ff07f4bae528b5ec19ea3884527eead2",
     "copy_fixtures": true
   },
+  "test-fs-realpath-pipe.js": {
+    "group": "fs",
+    "sha256": "0f516d877ad768973de5240c352433dad10e32bc97e1baa034b67042f38e312f"
+  },
+  "test-fs-realpath-symlink-dot-dot.js": {
+    "group": "fs",
+    "sha256": "fbc9c69028d35f8d1eb7334feb0daec86d4f61d54ac15720c9910289a0b1c4f2"
+  },
+  "test-fs-realpath.js": {
+    "group": "fs",
+    "sha256": "e51f44c49418ae8d6766847c2581d113812f626ca3aa2343abb201d6a3361bb6"
+  },
   "test-fs-rename-type-check.js": {
     "group": "fs",
     "sha256": "dcdd39d61f755b9de58db7909841f84dbd8872ba39d18aa4d18817d79603ea40"
@@ -1868,6 +2427,10 @@
     "group": "fs",
     "sha256": "d478ba0b4dfdb462e9c1c5753c0867252aa69da8fc38746312ce1da390937308"
   },
+  "test-fs-sir-writes-alot.js": {
+    "group": "fs",
+    "sha256": "113b6c14f7ade82107e09612a448e531f0ca6bd24c2c69697e27b24b1eaa11dd"
+  },
   "test-fs-stat-abort-test.js": {
     "group": "fs",
     "sha256": "d726b282d8449ae8bc403c781f5910cb7925d7b7943152674d40cd74d376097a"
@@ -1875,6 +2438,18 @@
   "test-fs-stat-bigint.js": {
     "group": "fs",
     "sha256": "5c5f70f83479f9699d64d46545085d76284ac190cbff4b352bc32b8e6987e606"
+  },
+  "test-fs-stat-cancel-inflight.js": {
+    "group": "fs",
+    "sha256": "6c667ed0e5b85ed7da36bea5538b1ae505368f60eb05285c08b22a71a3c88a62"
+  },
+  "test-fs-stat-date.mjs": {
+    "group": "fs",
+    "sha256": "14c7b5e105c2040bf2c82d7bca53ebc75fbe6f8bbf80ce638bff67d97ecd3280"
+  },
+  "test-fs-stat-temporal.mjs": {
+    "group": "fs",
+    "sha256": "31882798b212a8a18c9f35882419b03d0a0fb310a2dc491e92f0be493b85ab47"
   },
   "test-fs-stat.js": {
     "group": "fs",
@@ -1916,6 +2491,22 @@
     "group": "fs",
     "sha256": "8e52f274369f0ea4f41292b3aba78b0c2762fae9b381ea5dc228e11365e9345d"
   },
+  "test-fs-stream-windows-handle.js": {
+    "group": "fs",
+    "sha256": "fa94c41a1b58a593dc592724de2548628cb4a725646f19c129dfbc70d05c5b56"
+  },
+  "test-fs-symlink-buffer-path.js": {
+    "group": "fs",
+    "sha256": "153478fbfe9cf79c556bd60e969a573884b3b5be6c76a406308b105a4e42e4d5"
+  },
+  "test-fs-symlink-dir-junction-relative.js": {
+    "group": "fs",
+    "sha256": "78c62b1b606b6e00d64cb49df387b74f7be0d1edd51e26b078b6e15e0f395462"
+  },
+  "test-fs-symlink-dir-junction.js": {
+    "group": "fs",
+    "sha256": "c0cb9845190b622078e3e0d8d9b3fcd32da9b2ca90126e3419e06229354766a7"
+  },
   "test-fs-symlink-dir.js": {
     "group": "fs",
     "sha256": "ff79793c30bfe03184d4a299efb15c7284f282eb95737b7a2699a4b4d77e878d"
@@ -1923,6 +2514,18 @@
   "test-fs-symlink-longpath.js": {
     "group": "fs",
     "sha256": "ae1cb71c2d0ed9ec1b7a5b2aa1e4ff6288c87cad42bf65db0393cdf9bc094b49"
+  },
+  "test-fs-symlink.js": {
+    "group": "fs",
+    "sha256": "cde0b639462dc00ef5aab9415811d1118ce191a03ced371f3c8546258e028054"
+  },
+  "test-fs-sync-fd-leak.js": {
+    "group": "fs",
+    "sha256": "5865d391004aa6d1db2552d1fd3cd123fb3353407d47addab4493d9d86a0d9b4"
+  },
+  "test-fs-syncwritestream.js": {
+    "group": "fs",
+    "sha256": "3cd1ffebc8b3710201beb9af814fa767a7302dd8db25a642c6633d88fc853e9d"
   },
   "test-fs-timestamp-parsing-error.js": {
     "group": "fs",
@@ -1944,6 +2547,22 @@
     "group": "fs",
     "sha256": "b0f4c39a55421e4c64ddfb43c7f2fb8672d1a4cd5b044ef73f221f0ad2088c45"
   },
+  "test-fs-util-validateoffsetlength.js": {
+    "group": "fs",
+    "sha256": "945399f842b7dea642ee06a7d5450e82d4bc663014086505a77b9dede09ac4e0"
+  },
+  "test-fs-utils-get-dirents.js": {
+    "group": "fs",
+    "sha256": "c77fcb8a9b11018e5352fada81ebf3bfa433cc32642d5d88f0615049c453346b"
+  },
+  "test-fs-utimes.js": {
+    "group": "fs",
+    "sha256": "5194d5e9c8c50b5b0d404de60ec92595b0de17e7e906107ca6e313a229502d44"
+  },
+  "test-fs-watch-abort-signal.js": {
+    "group": "fs",
+    "sha256": "e6103d864429c8c5f6567b6412f203ab63d4c6785e27363ce6feecd4ef3d5207"
+  },
   "test-fs-watch-close-when-destroyed.js": {
     "group": "fs",
     "sha256": "e20213c7ecd7d48fa41ed644deeeb20f000dcae9e6b1d2da01db595ae79aef4b"
@@ -1951,6 +2570,10 @@
   "test-fs-watch-encoding.js": {
     "group": "fs",
     "sha256": "43a6f651a36abdf5b008001068ab72109db38e429efc405c95ac193b5f6db911"
+  },
+  "test-fs-watch-enoent.js": {
+    "group": "fs",
+    "sha256": "a0c46ed7ad267d94401f01f33c3a1b6a519159bebb7891a712055f14b1830620"
   },
   "test-fs-watch-file-enoent-after-deletion.js": {
     "group": "fs",
@@ -2016,6 +2639,10 @@
     "group": "fs",
     "sha256": "f58a7321dbbf7669d3acda065c69ecb5df07d7caa76af2af777d5eed1c4aacf2"
   },
+  "test-fs-watch-recursive-delete-race.js": {
+    "group": "fs",
+    "sha256": "ea3f75b21ddada10d1ec12ba2c4309f4aa7c081d416a5f39d5b2ca187592bd91"
+  },
   "test-fs-watch-recursive-delete.js": {
     "group": "fs",
     "sha256": "100ce2fb67ce3090aff981a1ebbe2a319ab5b097b8e0acb3318f7bb00c7cdea6"
@@ -2032,6 +2659,26 @@
     "group": "fs",
     "sha256": "c15f7441601346800815345328856ced70d5695f3b6209ebf019a432e53173ee"
   },
+  "test-fs-watch-recursive-retry-directory-disappears-before-read.js": {
+    "group": "fs",
+    "sha256": "67ee51781e13d476ab325215d5bfa08abd9445fd8bd0581692f04b44749bcad0"
+  },
+  "test-fs-watch-recursive-retry-directory-disappears-before-watch.js": {
+    "group": "fs",
+    "sha256": "2fd5defb86f2fc48a04f1e0814243a7a950ad2f858e34b5154fca8077f71b5fe"
+  },
+  "test-fs-watch-recursive-root-disappears-before-read.js": {
+    "group": "fs",
+    "sha256": "363b78fd95efffca11a670f5f9a1dd31bf0124da5ef318d1e779f77755c2f4f8"
+  },
+  "test-fs-watch-recursive-root-disappears-before-watch-no-throw.js": {
+    "group": "fs",
+    "sha256": "46698c703461bec3a65927441d5ecca334a4ff7ca0060fde74d8d2664a8a3171"
+  },
+  "test-fs-watch-recursive-root-disappears-before-watch.js": {
+    "group": "fs",
+    "sha256": "3bf3bc8d0db1b6dee7796f646615fb30ac2b338a5ba957d1115c4c2cb24aacbe"
+  },
   "test-fs-watch-recursive-symlink.js": {
     "group": "fs",
     "sha256": "cd98d32ce016987a624615b7386058d2aa324e14eb8e56bd9cdcd357f8017d0a"
@@ -2047,6 +2694,10 @@
   "test-fs-watch-recursive-validate.js": {
     "group": "fs",
     "sha256": "b3c8d96d06c16a643630a88ad41a2fc615e89e4631249d281a845db5366fd999"
+  },
+  "test-fs-watch-recursive-watch-before-read.js": {
+    "group": "fs",
+    "sha256": "11957c187356ed6cdf2892c8fb40ec1e3347f8d79d25841708a043385e3d1b98"
   },
   "test-fs-watch-recursive-watch-file.js": {
     "group": "fs",
@@ -2068,6 +2719,10 @@
     "group": "fs",
     "sha256": "15bda39ab801463770db0a87c4b88941faeb0d1dd63a9b3dacd8be69c6a850e7"
   },
+  "test-fs-watchfile-bigint.js": {
+    "group": "fs",
+    "sha256": "1d7424a312193c58eab8795437c914acc1eb77912848dd14c9cf1aef9c3fd29b"
+  },
   "test-fs-watchfile-ref-unref.js": {
     "group": "fs",
     "sha256": "d2d0d655e25f310ce82d5d547926972ad80906291ae30bb1f36678d32a179be8"
@@ -2075,6 +2730,10 @@
   "test-fs-watchfile.js": {
     "group": "fs",
     "sha256": "299cbbe0108416fa62c63d21ed80640c5f0145591a1cffd7a8df5e16d01ad7e9"
+  },
+  "test-fs-whatwg-url.js": {
+    "group": "fs",
+    "sha256": "7debbb316f0db0520fd6c1d83b9fcd0a3512b0f4ee22ed6e4b74d4ceb688a79f"
   },
   "test-fs-write-buffer.js": {
     "group": "fs",
@@ -2112,6 +2771,14 @@
     "group": "fs",
     "sha256": "74aef5afc2406bbecdb8365ae295d4f3ac47e0cd98efd56268504b95565b9bda"
   },
+  "test-fs-write-reuse-callback.js": {
+    "group": "fs",
+    "sha256": "e65bf70276556be21706b59d24be3b9843d8a4bc90f1f404262a37abcd20a94b"
+  },
+  "test-fs-write-sigxfsz.js": {
+    "group": "fs",
+    "sha256": "b6c5218602e57a4eadf636c5c473fe012d4d025223b468f3f89203adb363735f"
+  },
   "test-fs-write-stream-autoclose-option.js": {
     "group": "fs",
     "sha256": "f97c5a0b863b036a2b792811c96c38907754134ef770e2231e76345a654a7901"
@@ -2127,6 +2794,10 @@
   "test-fs-write-stream-double-close.js": {
     "group": "fs",
     "sha256": "3ec5d927da584787451e43b48f11a400ffa6bf7bf96dc1a8937216cf42270f73"
+  },
+  "test-fs-write-stream-eagain.mjs": {
+    "group": "fs",
+    "sha256": "01a3bc62cbbb56d1a6f4f9c26876f3edccc58eac7fcb8b7c22f6fa2485cd4da3"
   },
   "test-fs-write-stream-encoding.js": {
     "group": "fs",
@@ -2156,6 +2827,10 @@
     "group": "fs",
     "sha256": "2532dab29c297eb8785ac753c87e77a9cf7f838fb4c069c4a9c73a2a9fb6ef5e"
   },
+  "test-fs-write-stream-patch-open.js": {
+    "group": "fs",
+    "sha256": "9c0d7f6a0ecb927fa943e507710dcf9816c47aa4bce5d519d37867d4ac6dd587"
+  },
   "test-fs-write-stream-throw-type-error.js": {
     "group": "fs",
     "sha256": "f6b2c500ee5c21b87a7090d15a18862b32ebb229adbcee3a4f23721c93606aee"
@@ -2172,6 +2847,10 @@
     "group": "fs",
     "sha256": "ca94e83874de841d6b7a9832ae48d0eece2237cf4567985890007b1273662e51"
   },
+  "test-fs-writefile-one-roundtrip.js": {
+    "group": "fs",
+    "sha256": "d6c81355702f3148b66bc51c59bea3b83388cc326d035a9cfaa620451f440b44"
+  },
   "test-fs-writefile-with-fd.js": {
     "group": "fs",
     "sha256": "3d48353bf6eaa2f1b094510ce37ed1330d78174d925294aa696313e386fda14e"
@@ -2179,6 +2858,10 @@
   "test-fs-writestream-open-write.js": {
     "group": "fs",
     "sha256": "fa5c0f6f1b47e5d475f691d27dfaff627786d23f21d1dec051791d614ddfdb7d"
+  },
+  "test-fs-writesync-crash.js": {
+    "group": "fs",
+    "sha256": "1b45ad345a792508e0a556866c572fac3aaa5371318cf159ae5324bef77940b8"
   },
   "test-fs-writev-promises.js": {
     "group": "fs",
@@ -2191,6 +2874,16 @@
   "test-fs-writev.js": {
     "group": "fs",
     "sha256": "f05e38fef74a894e415835f6449e30d5dc38647bb4a352dc22bf0962acf4d339"
+  },
+  "test-fsreqcallback-access.js": {
+    "group": "async_hooks",
+    "directory": "async-hooks",
+    "sha256": "0a9863a4fa1b25b7d445315779a526ce940ca52034dba4bd6405a22a40af7c18"
+  },
+  "test-fsreqcallback-readFile.js": {
+    "group": "async_hooks",
+    "directory": "async-hooks",
+    "sha256": "3a564758587847147c7ab12d62e42e44c010970f60cad8ffb3bcea27e1acc66f"
   },
   "test-global-webcrypto.js": {
     "group": "crypto",
@@ -2431,6 +3124,34 @@
   "test-https-argument-of-creating.js": {
     "group": "http",
     "sha256": "25c65a0fe89b9337c7eccea015ac71c73e38f540de4cd69e02612fbabac48558"
+  },
+  "test-internal-fs-syncwritestream.js": {
+    "group": "fs",
+    "sha256": "264cbb6dca59f59d114ee88d68d391b8da0d3da5c1bb840697bb18690fb273e3"
+  },
+  "test-internal-fs.js": {
+    "group": "fs",
+    "sha256": "1794889ee438a2900f65edf1888f7cf4cb39f37682514f9a6bb3df43d05b671f"
+  },
+  "test-js-stream-call-properties.js": {
+    "group": "net",
+    "sha256": "63b5c53d93b37230aaedca3ff66ac9144268c0c4f2fcae5d339b25826c6831d4"
+  },
+  "test-messagechannel.js": {
+    "group": "worker",
+    "sha256": "596b301630262ea3ad1e7de74f8787314a320b7a0449c72673e600b9f0afef26"
+  },
+  "test-messageevent-brandcheck.js": {
+    "group": "worker",
+    "sha256": "c3cbcfbe306eea001142e9a47fa4bde096c15cdb5b236ec6573f11b8bca261db"
+  },
+  "test-messageport-hasref.js": {
+    "group": "worker",
+    "sha256": "c53da6be74767885bf1c0cf1f4a6baee21570ba705457c22cf7be4cea7cb62c1"
+  },
+  "test-messaging-string-tag.js": {
+    "group": "worker",
+    "sha256": "3ce64521b7005e64245fd285248279f5f6bd906727081402cb247c6e286aaf2b"
   },
   "test-mime-api.js": {
     "group": "utilities",
@@ -2760,6 +3481,14 @@
     "group": "net",
     "sha256": "a128d2c812061353075307b183dec172b2eb126ad54d0caecf4db27a643b4c19"
   },
+  "test-net-allow-half-open-async-iter-destroy.js": {
+    "group": "net",
+    "sha256": "074b74dd85e5d4dac5d9e5568b2cbe2c72daa1984d9299cba44ccdcb086da7bd"
+  },
+  "test-net-allow-half-open-async-iter.js": {
+    "group": "net",
+    "sha256": "7a8a216ab41a34c24814c6e3cda730e08451d6ef603705cac9966296286c79a5"
+  },
   "test-net-autoselectfamily-attempt-timeout-cli-option.js": {
     "group": "net-loopback",
     "sha256": "b268b67d5b612ffc6620db6da3adf2a98eda76c35a4bd716afaf9494de59e696"
@@ -2772,17 +3501,65 @@
     "group": "net-loopback",
     "sha256": "c0e05b53c101bef63a612b916bb8138cfa0a7dd18730ea051ddc66960170165d"
   },
+  "test-net-autoselectfamily-default.js": {
+    "group": "net",
+    "sha256": "ca46fb0b4e7d70185efb267fb3a19a56bfeb5ed3dc7d3ad1e70eeb8e39d778a0"
+  },
+  "test-net-better-error-messages-port-hostname.js": {
+    "group": "net",
+    "sha256": "4c2b8457ec3ee2a340fc45d4af45a587b5b991de270583ffbb06d599d00d2c49"
+  },
+  "test-net-blocklist.js": {
+    "group": "net",
+    "sha256": "f03a94fa460e48ecdacdf5a5d0018f7883bd3c5344dc0a25209d4e5703ab9c6b"
+  },
+  "test-net-client-bind-twice.js": {
+    "group": "net",
+    "sha256": "393a1fa8c692a26c92e02785ca69c84190407171e00d817619b82d79d2372631"
+  },
+  "test-net-connect-custom-lookup-non-string-address.mjs": {
+    "group": "net",
+    "sha256": "6c8ca836fa700dc6bf84c5fddf4c8d317eecc0f890ff13470c4207207833bdad"
+  },
   "test-net-connect-destroy.js": {
     "group": "net",
     "sha256": "c1477033650c81f00a17c95432d6140f321c88e2fcc29b99c988e57e8d0b0259"
+  },
+  "test-net-connect-immediate-finish.js": {
+    "group": "net",
+    "sha256": "080cd911ae99dd602799cc65f9fba9bd154e5534a0af2b5b7878c2911fbe632f"
+  },
+  "test-net-connect-no-arg.js": {
+    "group": "net",
+    "sha256": "e735a121c56fa3b5a3ad585cd00ca36a4d5a02befc9625baa8dd6d25d9b1f516"
   },
   "test-net-connect-options-invalid.js": {
     "group": "net",
     "sha256": "1dae6f0dbe948948ae53d6a07ca06c3c056f7cdad295551cb2b9dbb10a76c1b8"
   },
+  "test-net-connect-options-ipv6.js": {
+    "group": "net",
+    "sha256": "b66cc1e932d04eac5f317eb9d203c2ce12ebdc835ff1e3810335dadd6516682d"
+  },
+  "test-net-connect-options-port.js": {
+    "group": "net",
+    "sha256": "5ad3612eb44a51359c0e48af34c0f43e700fbb4d7969cc821681479274a79b70"
+  },
   "test-net-connect-reset.js": {
     "group": "net",
     "sha256": "fbc2bd7253ae61fd24ff089f8bed086e7758a4a0bdd5a968e62054928a6ad890"
+  },
+  "test-net-dns-custom-lookup.js": {
+    "group": "net",
+    "sha256": "bc0962618be88336460892c7f5386b3939acd34b35e7bd2ed85e5e1f0e05d928"
+  },
+  "test-net-dns-lookup-skip.js": {
+    "group": "net",
+    "sha256": "ec88368cb21c8aa30c147ad7882788a386e55b77a0c3dedcaac9838bc08d4116"
+  },
+  "test-net-end-close.js": {
+    "group": "net",
+    "sha256": "cdd20c684f9e6bedb6f52eefa27a29ae3d0d435cf7b87e95c07ae25f655d9c00"
   },
   "test-net-end-without-connect.js": {
     "group": "net",
@@ -2800,6 +3577,14 @@
     "group": "net",
     "sha256": "d2d15e14707a5a25d567f19e73fb4c505cd14e7f78cd1a0a5aae528dcc7c6865"
   },
+  "test-net-local-address-port.js": {
+    "group": "net",
+    "sha256": "854cf4c81a39dc1d3171636d49d5b703fb51b733b161d9de17b968af2d0f13f9"
+  },
+  "test-net-localerror.js": {
+    "group": "net",
+    "sha256": "ec74c0b7fb9aae15cfad86dc865c246ac0ffcb7c63514ac4994236cf82babb66"
+  },
   "test-net-negative-zero.js": {
     "group": "net",
     "sha256": "e489b02be76f1722b640851a53ae625203851352c25ccfc826f25529eee97f4b"
@@ -2807,6 +3592,10 @@
   "test-net-options-lookup.js": {
     "group": "net",
     "sha256": "17ddd5bff4cd0a5daa0bf94b687b99fde1761f0bd8bc6ea3e2465ef3335100b0"
+  },
+  "test-net-server-blocklist.js": {
+    "group": "net",
+    "sha256": "f720516b461eeac6cbc35969935eb44f3678d9af69623d2ecce583d517220e1e"
   },
   "test-net-server-close-before-calling-lookup-callback.js": {
     "group": "net-loopback",
@@ -2824,9 +3613,21 @@
     "group": "net",
     "sha256": "8428d5dda6f4a8025c4f4850ff801663c8d4dfd79d5b37dc570d887026872631"
   },
+  "test-net-socket-local-address.js": {
+    "group": "net",
+    "sha256": "f3bdfbb2f540392a984a4f57a868fea4d7acb9c25179cd9a89cdfd3ef6fddaae"
+  },
   "test-net-socket-no-halfopen-enforcer.js": {
     "group": "net",
     "sha256": "51ec3430f750f5f8b5fc69e5e9fa9867c130635ba6d169171380d0cb0b026dcc"
+  },
+  "test-net-socket-ready-without-cb.js": {
+    "group": "net",
+    "sha256": "a66f73e4c024ac5bfdeda91ffac5dae15078e001ac3f7fa27e4408bbff1cfaf2"
+  },
+  "test-net-socket-setnodelay.js": {
+    "group": "net",
+    "sha256": "c416c84ef6845864ac3b8a023c3539b3d0d5e9aaedf049923c120a941f671fce"
   },
   "test-net-socket-timeout.js": {
     "group": "net",
@@ -2847,6 +3648,10 @@
   "test-net-write-arguments.js": {
     "group": "net",
     "sha256": "c4a651ce62c320ea3e49c4251c9b48bf7afdf5cfc16c66a8567051bd46baa51c"
+  },
+  "test-nodeeventtarget.js": {
+    "group": "worker",
+    "sha256": "d359ac08ca3b86f6d9c7156f1cebf3c5acc6e810cc9e23b8ba24a034eac8d0dd"
   },
   "test-path-basename.js": {
     "group": "path",
@@ -3547,6 +4352,14 @@
     "group": "utilities",
     "sha256": "c9b2a9cd1d22751576439b2d1fdecca9ccb26d38a0e46813019862bcd0c31af3"
   },
+  "test-socket-options-invalid.js": {
+    "group": "net",
+    "sha256": "43d6fa30e81f88522c264a8df98fef1c5a7471eb776078b833c785e1c2b5724b"
+  },
+  "test-socketaddress.js": {
+    "group": "net",
+    "sha256": "9e1e92f614f2d95ae07d08d191f49ecfb72649f82cbc5e4e0b28a6d1664a22dd"
+  },
   "test-source-map-api.js": {
     "group": "utilities",
     "sha256": "f011f3abbea841bd4ce739d410deb220b485a5ca34d2e867ff50843ac69ef7e1"
@@ -3614,6 +4427,18 @@
   "test-sqlite-udf-close.js": {
     "group": "sqlite",
     "sha256": "0645120acd98a3264a96944c77050c4783c9be34cbb9580c6710b3d5707cc328"
+  },
+  "test-stdio-pipe-access.js": {
+    "group": "child-process",
+    "sha256": "e2705d6064097573faa91188864dd18a509e0dcd00d140073c3b8b7b5db921d0"
+  },
+  "test-stdio-pipe-stderr.js": {
+    "group": "child-process",
+    "sha256": "40f3afeb413a9287c332e879b0bf3092b5bb3c2774a3e1afee3304bfdab53f25"
+  },
+  "test-stdio-undestroy.js": {
+    "group": "child-process",
+    "sha256": "05ac25c9f07e4dc7010aa121b1e2834794f0fb504b949329d9c24c4830803545"
   },
   "test-stream-auto-destroy.js": {
     "group": "stream",
@@ -4327,6 +5152,18 @@
     "group": "stream",
     "sha256": "8410bdaf26fca507bd3ab493a962290cf2f2a386ad96e729980084e827829b41"
   },
+  "test-stream-wrap-drain.js": {
+    "group": "net",
+    "sha256": "4a8c48bc117831dfb5e85ebf683200cb29455be5f320502575d564422db8b480"
+  },
+  "test-stream-wrap-encoding.js": {
+    "group": "net",
+    "sha256": "d25a88944970b83846ea6173af589245476a0c9f274e47af67af11b9abff4d6f"
+  },
+  "test-stream-wrap.js": {
+    "group": "net",
+    "sha256": "ddb14300d07f0442418577816e9a2b99502f857ec64827ff6d093ecd4959276d"
+  },
   "test-stream-writable-aborted.js": {
     "group": "stream",
     "sha256": "ea77b9e0c07de7d7e7b28b4006530eb39e245de9861e7b30153cfdab97899960"
@@ -4478,6 +5315,14 @@
   "test-structuredClone-global.js": {
     "group": "buffer",
     "sha256": "30b0da5be043b7cce7291d806c1c5f1ae0eb6692186ee983f4a4efeaeaa43ada"
+  },
+  "test-temporal-with-zoneinfo.js": {
+    "group": "temporal",
+    "sha256": "af001554b96f36f27526be7dd30aeb8849c2e6c009d609df12f44cb304029cec"
+  },
+  "test-temporal.js": {
+    "group": "temporal",
+    "sha256": "4e63da568136bd71ea01431a308381ab4a35c4514d94b37ca1fadd9eb7a83b81"
   },
   "test-timers-dispose.js": {
     "group": "stream",
@@ -4722,6 +5567,18 @@
     "group": "worker",
     "sha256": "9ca7189b7c94f34a69687c1dc3a1034ab684de2652f4448b06db7cf8e8c6db22"
   },
+  "test-webcrypto-getrandomvalues-properties.js": {
+    "group": "crypto",
+    "sha256": "d37bde4b0116f4ce0658a35d2ccbef0a8265c3f52102c76ddde3cb3b785f13c3"
+  },
+  "test-webcrypto-random-backing-buffer.js": {
+    "group": "crypto",
+    "sha256": "347f4a225a23dbfed98225a8de2870f4e60a3f7bb3b9aefdfc80267345d485d0"
+  },
+  "test-webcrypto-random.js": {
+    "group": "crypto",
+    "sha256": "f369ac2ca7ad898967c953dda5643416f8c80a00cf3c457f89429edc78ba083c"
+  },
   "test-websocket-disabled.js": {
     "group": "web",
     "sha256": "ef1fbbdc699aa4be697e40b390a93102003a45eec6d6d41326c3a093f1f8c78a"
@@ -4821,6 +5678,26 @@
   "test-whatwg-encoding-custom-textencoder-short.js": {
     "group": "buffer",
     "sha256": "cf2b10e2622e94e8ccd04ade55a9445036d1f7aa4010ec5c13ce42031e834d29"
+  },
+  "test-whatwg-events-add-event-listener-options-passive.js": {
+    "group": "worker",
+    "sha256": "fb42cfaaecce911239d8d703ae78f7886ce2f36029d71c6d2c0ef643def19940"
+  },
+  "test-whatwg-events-add-event-listener-options-signal.js": {
+    "group": "worker",
+    "sha256": "c1302231a2a4565e4693e5df9b5374956aa807b17ebb4fbffd7c7fafb67cd51e"
+  },
+  "test-whatwg-events-customevent.js": {
+    "group": "worker",
+    "sha256": "037e0da71be86ad71827ce41a3307b3e8ce7bd897e399dd53467f165f59350ae"
+  },
+  "test-whatwg-events-event-constructors.js": {
+    "group": "worker",
+    "sha256": "1c2ab1aa2811572e069deb8d6040f60fc06c17e12467747e8beb6608d374e0c9"
+  },
+  "test-whatwg-events-eventtarget-this-of-listener.js": {
+    "group": "worker",
+    "sha256": "ce56764f5895c89e8fbd9fec167eeb5ad92903d1dc39aea2199b8adfe3b3115f"
   },
   "test-whatwg-headers.js": {
     "group": "web",
@@ -4986,6 +5863,10 @@
     "group": "worker",
     "sha256": "c25f474fb67879d80ba887c61242599f7ff5bbf025cb983f886594be8d15a71a"
   },
+  "test-worker-environmentdata.js": {
+    "group": "worker",
+    "sha256": "3f9ab62be89034b3f3d347ada3895f55d7c02d70c64bf0923f75ff4e1d44414e"
+  },
   "test-worker-error-primitive.js": {
     "group": "worker",
     "sha256": "087d35077cb1a9f307782c5e3365cc2796f221b407a28a07e4b120114fe23da0"
@@ -5031,13 +5912,25 @@
     "group": "worker",
     "sha256": "af0c067b6de57388386458cf4b3fc488fe9c083257826f8529ebfb2ff64d7f98"
   },
+  "test-worker-fs-stat-watcher.js": {
+    "group": "worker",
+    "sha256": "e73d23c94e861a10d3f87c2b9219768b75096783721c402b0b7d7c3f5d8cda4e"
+  },
   "test-worker-hasref.js": {
     "group": "worker",
     "sha256": "3ea7d27fce060fa85922c7e32e658a51871c9c9975858c40ef2b88d359bc4e0d"
   },
+  "test-worker-internal-modules.mjs": {
+    "group": "worker",
+    "sha256": "701c6e14da63c00f4b7f38be0b112f6d9c4607c3403d246d3a3887a4a9e9b4a8"
+  },
   "test-worker-invalid-workerdata.js": {
     "group": "worker",
     "sha256": "cf4e2d2b43cb3b38491ec12f3c518bef3b78b556367fb779dd49bb7d70b63d50"
+  },
+  "test-worker-load-file-with-extension-other-than-js.js": {
+    "group": "worker",
+    "sha256": "435eaf24f5449b60f9483a0fa0cabffedb39dba5d7e10eecedb79b5e2ad6e26c"
   },
   "test-worker-message-channel-sharedarraybuffer.js": {
     "group": "worker",
@@ -5183,9 +6076,17 @@
     "group": "worker",
     "sha256": "d9ea2b4e32ca3ec33b1a6c6b2536430e48d1bcea12b8e64d9cce5cae9143fd30"
   },
+  "test-worker-no-stdin-stdout-interaction.js": {
+    "group": "worker",
+    "sha256": "94376f59e5c71b48fd216c876c3a1e1438931156d59134db2115ffc465b7ba95"
+  },
   "test-worker-non-fatal-uncaught-exception.js": {
     "group": "worker",
     "sha256": "f3710ed4e4d8709d51694cbb3f100bbd5219ad19770381e67a41075c964d70e3"
+  },
+  "test-worker-on-process-exit.js": {
+    "group": "worker",
+    "sha256": "3018e71e64f7da4694762a27a7008bac2d8278bba82cd35e265eff6f7bf8cb57"
   },
   "test-worker-onmessage-not-a-function.js": {
     "group": "worker",
@@ -5210,6 +6111,10 @@
   "test-worker-process-env.js": {
     "group": "worker",
     "sha256": "481b7dd5306b027a5b82745cd2c930ad0f54a5c313638717c797c16ee25d8d36"
+  },
+  "test-worker-process-exit-async-module.js": {
+    "group": "worker",
+    "sha256": "7215da64f47b0f708fd13514746581732f38038b7a8d1d23195f6826b884a18b"
   },
   "test-worker-ref-onexit.js": {
     "group": "worker",
@@ -5239,9 +6144,17 @@
     "group": "worker",
     "sha256": "28c38b46a45c972cbd330d926786d7ecf808a7cddf9f676e581816c203321e3b"
   },
+  "test-worker-stdio-from-preload-module.js": {
+    "group": "worker",
+    "sha256": "4a4c434a519918076877961eac47e4481bf74fc0953e355fc59ca0a453fc5c3c"
+  },
   "test-worker-stdio.js": {
     "group": "worker",
     "sha256": "bd37fb78fc43ba655f0b0c569600990bfd931f2a7c3e6e3e0d4444d9a5d7f3eb"
+  },
+  "test-worker-syntax-error-file.js": {
+    "group": "worker",
+    "sha256": "1c6b1a2a04ec3b7d74800a676ce16e50c4acc7c60150f5bc579e885ff3cbbd1a"
   },
   "test-worker-syntax-error.js": {
     "group": "worker",
@@ -5331,6 +6244,26 @@
   "test-worker-workerdata-sharedarraybuffer.js": {
     "group": "worker",
     "sha256": "52c8365205eb0ac3a9c4ce7afaef372d16b7ada6e2736baad095d10a9d2ef2ec"
+  },
+  "test-worker.js": {
+    "group": "worker",
+    "sha256": "16c668b277177e2606949c058739dd56529a07931cb3e24de7a38658a18cdc1e"
+  },
+  "test-worker.mjs": {
+    "group": "worker",
+    "sha256": "dbf925038d10f3d475543a8ae917ef0e00dfd8fa478a5132566504d97a9d65c9"
+  },
+  "test-wrap-js-stream-duplex.js": {
+    "group": "net",
+    "sha256": "e24841542940660f01f730bdeb0559718fce564e628d14fe8b34b31772ec8cca"
+  },
+  "test-wrap-js-stream-exceptions.js": {
+    "group": "net",
+    "sha256": "906fff8bd7fb14afdb52ae5a52afd6a895bcb5b85779a2988298c3f9ac79098f"
+  },
+  "test-wrap-js-stream-read-stop.js": {
+    "group": "net",
+    "sha256": "e688c2f486d703c37993f18784431db854d66c4ec1c3b7bcf3d291a890e2d41e"
   },
   "test-zlib-brotli-dictionary.js": {
     "group": "zlib",

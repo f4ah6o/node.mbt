@@ -1,7 +1,6 @@
 ///|
-/// Recursive watches own several libuv handles. Apply the same ref policy to
-/// newly discovered directories as to the original root and close stale
-/// children when a subtree disappears.
+/// Own watcher registrations and close stale children when a subtree
+/// disappears. Native registrations inherit the set's ref policy.
 priv struct WatchSet {
   handles : Map[String, Int32]
   entries : Map[String, Int32]
@@ -98,9 +97,16 @@ fn WatchSet::observe(
 fn WatchSet::set_ref(self : WatchSet, referenced : Bool) -> Unit {
   if self.referenced != referenced {
     self.referenced = referenced
-    for _, id in self.handles {
-      (self.control)(id, if referenced { 1 } else { 0 })
-    }
+    self.ref_children(referenced)
+  }
+}
+
+///|
+/// A recursive watcher delegates every ref/unref to its current children.
+/// Future children still start with the original persistent option.
+fn WatchSet::ref_children(self : WatchSet, referenced : Bool) -> Unit {
+  for _, id in self.handles {
+    (self.control)(id, if referenced { 1 } else { 0 })
   }
 }
 
@@ -210,6 +216,7 @@ extern "js" fn bind_watch(
   known : (WatchSet, String) -> Bool,
   armed : (WatchSet, String) -> Bool,
   set_ref : (WatchSet, Bool) -> Unit,
+  ref_children : (WatchSet, Bool) -> Unit,
   close : (WatchSet) -> Bool,
   poll : (WatchSet) -> PollRefs,
   hold : (PollRefs, Bool) -> Unit,
@@ -218,8 +225,8 @@ extern "js" fn bind_watch(
   enqueue : (Backlog[Change], Change) -> String,
   take : (Backlog[Change], Change) -> Change,
 ) -> Unit =
-  #| (create, attach, detach, owns, observe, known, armed, ref, close, poll, hold, subscribe, backlog, enqueue, take) => {
-  #|   globalThis.__nodeMbt.fsWatchCore = { create, attach, detach, owns, observe, known, armed, ref, close, poll, hold, subscribe, backlog, enqueue, take };
+  #| (create, attach, detach, owns, observe, known, armed, ref, refChildren, close, poll, hold, subscribe, backlog, enqueue, take) => {
+  #|   globalThis.__nodeMbt.fsWatchCore = { create, attach, detach, owns, observe, known, armed, ref, refChildren, close, poll, hold, subscribe, backlog, enqueue, take };
   #| }
 
 ///|
@@ -233,6 +240,7 @@ fn install_watch() -> Unit {
     (w, key) => w.entries.contains(key),
     (w, key) => w.handles.contains(key),
     WatchSet::set_ref,
+    WatchSet::ref_children,
     WatchSet::close,
     PollRefs::new,
     PollRefs::hold,

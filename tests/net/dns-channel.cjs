@@ -27,6 +27,13 @@ for (const [api, label] of [[dns, 'callback'], [promises, 'promise']]) {
   const servers = handle.getServers()
   servers[0][1] = 0
   console.log('servers', JSON.stringify(resolver.getServers()), JSON.stringify(handle.getServers()))
+  // Supply pairs directly so empty and alternate-port snapshots never
+  // depend on the machine's configured name servers.
+  let calls = 0
+  for (const pairs of [undefined, [], [['::1', 5353], ['127.0.0.1', 53], ['::1', 0]]]) {
+    handle.getServers = () => { calls++; return pairs }
+    console.log('channel', JSON.stringify(resolver.getServers()), calls)
+  }
 }
 watcher.disable()
 if (channels.length !== 3) throw new Error('unexpected resolver count')

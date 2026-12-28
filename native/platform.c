@@ -211,6 +211,16 @@ HOST(heap) {
     return obj;
 }
 
+HOST(stack_limit) {
+    int64_t bytes;
+    if (argc < 1 || JS_ToInt64(ctx, &bytes, args[0]) < 0) return JS_EXCEPTION;
+    // Never raise the main runtime's limit above its native stack budget.
+    if (bytes < 65536 || bytes > 4 * 1024 * 1024)
+        return JS_ThrowRangeError(ctx, "Stack size outside the supported range");
+    JS_SetMaxStackSize(JS_GetRuntime(ctx), (size_t)bytes);
+    return JS_UNDEFINED;
+}
+
 HOST(heap_limit) {
     int64_t limit;
     if (argc < 1 || JS_ToInt64(ctx, &limit, args[0]) < 0) return JS_EXCEPTION;
@@ -272,6 +282,18 @@ HOST(usage) {
     return obj;
 }
 
+HOST(output_type) {
+    int32_t fd;
+    if (JS_ToInt32(ctx, &fd, args[0]) < 0) return JS_EXCEPTION;
+    if (fd != 1 && fd != 2) return JS_NULL;
+    switch (uv_guess_handle(fd)) {
+    case UV_FILE: return JS_NewString(ctx, "fs");
+    case UV_NAMED_PIPE:
+    case UV_TCP: return JS_NewString(ctx, "pipe");
+    default: return JS_NULL;
+    }
+}
+
 HOST(terminal) {
     int32_t fd;
     if (JS_ToInt32(ctx, &fd, args[0]) < 0) return JS_EXCEPTION;
@@ -305,7 +327,9 @@ int nm_install_platform(JSContext *ctx, JSValueConst host) {
         {"userInfo", user_info, 0}, {"systemInfo", system_info, 0},
         {"cpus", cpus, 0}, {"interfaces", interfaces, 0}, {"systemNumber", sys_number, 1},
         {"loadavg", loadavg, 0}, {"resident", resident, 0}, {"heap", heap, 0},
-        {"setHeapLimit", heap_limit, 1}, {"resourceUsage", usage, 0}, {"terminal", terminal, 1}, {"priority", priority, 1}
+        {"setHeapLimit", heap_limit, 1}, {"setStackLimit", stack_limit, 1},
+        {"outputType", output_type, 1},
+        {"resourceUsage", usage, 0}, {"terminal", terminal, 1}, {"priority", priority, 1}
     };
     for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); ++i)
         if (nm_bind(ctx, host, methods[i].name, methods[i].fn, methods[i].arity)) return -1;

@@ -22,7 +22,7 @@ def main():
     if node.samefile(runtime) or subprocess.check_output([node, "--version"], env={}).strip() != b"v26.15.0":
         parser.error("Use Node v26.15.0 and the standalone CLI")
     results = []
-    for name in ("advanced", "advanced-split", "send-socket-acknowledged"):
+    for name in ("advanced", "advanced-split", "send-socket-acknowledged", "stdio-positions", "stdio-pipes"):
         files = dict(cases[name])
         if "execPath:process.argv[2]" not in files["main.cjs"]:
             raise ValueError("Missing explicit runtime selection")

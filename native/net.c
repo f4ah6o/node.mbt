@@ -303,8 +303,33 @@ static JSValue tcp_listen(JSContext *ctx, JSValueConst self, int argc, JSValueCo
 static void on_connect(uv_connect_t *req, int status) {
     Tcp *s = req->data;
     free(req);
-    if (status < 0) tcp_error(s, status, "connect");
+    if (status < 0)
+        event(s, "error", nm_error(s->ctx, status, "connect", NULL),
+              socket_address(s, 0), JS_UNDEFINED);
     else event(s, "connect", socket_address(s, 0), socket_address(s, 1), JS_UNDEFINED);
+}
+
+/* The client source endpoint must be selected before connectionAttempt.
+ * A bind error is terminal for this address and is not a failed connect. */
+static JSValue tcp_bind_local(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 4) return JS_ThrowTypeError(ctx, "Incomplete local bind arguments");
+    Tcp *s = get_socket(ctx, argv[0]);
+    struct sockaddr_storage local;
+    int32_t family, port;
+    if (!s || JS_ToInt32(ctx, &family, argv[3]) < 0 || JS_ToInt32(ctx, &port, argv[2]) < 0 ||
+        nm_net_parse_address(ctx, argv[1], argv[2], &local, 0) < 0) return JS_EXCEPTION;
+    int v4 = local.ss_family == AF_INET;
+    if (s->reserved || family != (v4 ? 4 : 6)) return fail_uv(ctx, UV_EINVAL, "bind");
+    int rc = uv_tcp_bind(&s->tcp, (struct sockaddr *)&local, 0);
+    /* libuv can defer EADDRINUSE until getsockname. Never submit a
+     * connection that silently uses a different ephemeral source port. */
+    int size = sizeof(local);
+    if (!rc) rc = uv_tcp_getsockname(&s->tcp, (struct sockaddr *)&local, &size);
+    if (rc < 0) return fail_uv(ctx, rc, "bind");
+    int actual = v4 ? ntohs(((struct sockaddr_in *)&local)->sin_port)
+                    : ntohs(((struct sockaddr_in6 *)&local)->sin6_port);
+    if (port && actual != port) return fail_uv(ctx, UV_EADDRINUSE, "bind");
+    return nm_net_address(ctx, (struct sockaddr *)&local, 1);
 }
 
 static JSValue tcp_connect(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
@@ -312,13 +337,6 @@ static JSValue tcp_connect(JSContext *ctx, JSValueConst self, int argc, JSValueC
     Tcp *s = get_socket(ctx, argv[0]);
     struct sockaddr_storage addr;
     if (!s || nm_net_parse_address(ctx, argv[1], argv[2], &addr, 0) < 0) return JS_EXCEPTION;
-    if (argc >= 5 && !JS_IsUndefined(argv[3])) {
-        if (s->reserved) return fail_uv(ctx, UV_EINVAL, "bind");
-        struct sockaddr_storage local;
-        if (nm_net_parse_address(ctx, argv[3], argv[4], &local, 0) < 0) return JS_EXCEPTION;
-        int rc = uv_tcp_bind(&s->tcp, (struct sockaddr *)&local, 0);
-        if (rc < 0) return fail_uv(ctx, rc, "bind");
-    }
     uv_connect_t *req = malloc(sizeof(*req));
     if (!req) return JS_ThrowOutOfMemory(ctx);
     req->data = s;
@@ -693,7 +711,8 @@ int nm_install_net(JSContext *ctx, JSValueConst host) {
     const struct { const char *name; JSCFunction *func; int argc; } methods[] = {
         {"tcpOpen", tcp_open, 1}, {"tcpAttach", tcp_attach, 2},
         {"tcpReserve", tcp_reserve, 3},
-        {"tcpListen", tcp_listen, 5}, {"tcpConnect", tcp_connect, 5},
+        {"tcpListen", tcp_listen, 5}, {"tcpBindLocal", tcp_bind_local, 4},
+        {"tcpConnect", tcp_connect, 3},
         {"tcpRead", tcp_read, 2}, {"tcpPending", tcp_pending, 2}, {"tcpWrite", tcp_write, 3},
         {"tcpShutdown", tcp_shutdown, 2}, {"tcpClose", tcp_close, 2},
         {"tcpConfigure", tcp_configure, 6},
@@ -701,6 +720,8 @@ int nm_install_net(JSContext *ctx, JSValueConst host) {
     };
     for (size_t i = 0; i < sizeof(methods) / sizeof(*methods); i++)
         if (nm_bind(ctx, host, methods[i].name, methods[i].func, methods[i].argc) < 0) return -1;
+    if (JS_SetPropertyStr(ctx, host, "AF_INET", JS_NewInt32(ctx, AF_INET)) < 0 ||
+        JS_SetPropertyStr(ctx, host, "AF_INET6", JS_NewInt32(ctx, AF_INET6)) < 0) return -1;
     JSValue flags = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, flags, "ADDRCONFIG", JS_NewInt32(ctx, AI_ADDRCONFIG));
     JS_SetPropertyStr(ctx, flags, "V4MAPPED", JS_NewInt32(ctx, AI_V4MAPPED));

@@ -500,7 +500,7 @@ function makeKnownDiffVerifyReport() {
         audits: { audit: { ...auditPass }, 'semver-audit': { ...auditPass } },
         suites: {
           addon: { PASS: 13 },
-          'addon-upstream': { PASS: 46, FAIL: 1 },
+          'addon-upstream': { PASS: 47 },
           apps: { PASS: 161, DIFF: 3 },
           browser: { PASS: 21 },
           buffer: { PASS: 10 },
@@ -535,14 +535,14 @@ function makeKnownDiffVerifyReport() {
           wasm: { PASS: 16 },
           web: { PASS: 34 },
           'webpack-cache': { PASS: 16 },
-          worker: { PASS: 47, DIFF: 3 },
+          worker: { PASS: 49, DIFF: 1 },
           'worker-apps': { PASS: 6 },
           'zip-interop': { PASS: 4 },
           zlib: { PASS: 15 },
         },
         totals: {
-          standalone: { PASS: 1049, DIFF: 6, SKIP: 1, REFERENCE_TIMEOUT: 2 },
-          'official-addon': { PASS: 46, FAIL: 1 },
+          standalone: { PASS: 1051, DIFF: 4, SKIP: 1, REFERENCE_TIMEOUT: 2 },
+          'official-addon': { PASS: 47 },
           browser: { PASS: 21 },
           'node-parent': { PASS: 3 },
           landlock: { PASS: 9 },
@@ -565,7 +565,7 @@ function makeKnownDiffVerifyReport() {
   };
 }
 
-test('known-diff gate (positive): all 13 pinned exceptions, clean audits, and clean net candidates authorize adoption', () => {
+test('known-diff gate (positive): all 10 pinned exceptions, clean audits, and clean net candidates authorize adoption', () => {
   const { verifyReport, knownDifferences, netReport } = makeKnownDiffVerifyReport();
   const input = makeBaseInput();
   input.verifyRc = 1;
@@ -577,20 +577,20 @@ test('known-diff gate (positive): all 13 pinned exceptions, clean audits, and cl
   assert.equal(res.classification, 'adoption-candidate');
   assert.equal(res.document.checks.find(c => c.id === 'node.verify').status, 'PASS');
   assert.equal(res.document.metrics.verifyRawRc, 1);
-  assert.equal(res.document.metrics.knownDifferences.matchedCount, 13);
+  assert.equal(res.document.metrics.knownDifferences.matchedCount, 10);
   assert.equal(res.document.metrics.knownDifferences.unregisteredCount, 0);
   assert.equal(res.document.metrics.verifySummaryTotals['moon-js'].PASS, 262);
 });
 
-test('known-diff gate (positive): fewer than 13 pinned exceptions (fixed case turned PASS) is allowed', () => {
+test('known-diff gate (positive): fewer than 10 pinned exceptions (fixed case turned PASS) is allowed', () => {
   const scenario = makeKnownDiffVerifyReport();
   scenario.verifyReport.summary.exceptions = scenario.verifyReport.summary.exceptions.filter(
-    e => !(e.suite === 'worker' && e.name === 'worker/broadcast'),
+    e => !(e.suite === 'worker' && e.name === 'worker/locks-release'),
   );
-  scenario.verifyReport.summary.suites.worker.DIFF = 2;
-  scenario.verifyReport.summary.suites.worker.PASS = 48;
-  scenario.verifyReport.summary.totals.standalone.DIFF = 5;
-  scenario.verifyReport.summary.totals.standalone.PASS = 1050;
+  delete scenario.verifyReport.summary.suites.worker.DIFF;
+  scenario.verifyReport.summary.suites.worker.PASS = 50;
+  scenario.verifyReport.summary.totals.standalone.DIFF = 3;
+  scenario.verifyReport.summary.totals.standalone.PASS = 1052;
   const input = makeBaseInput();
   input.verifyRc = 1;
   input.verifyReport = scenario.verifyReport;
@@ -598,7 +598,7 @@ test('known-diff gate (positive): fewer than 13 pinned exceptions (fixed case tu
   input.netReport = scenario.netReport;
   const res = evaluateNodeMbtEvidence(input);
   assert.equal(res.adoptionAllowed, true, JSON.stringify(res.errors));
-  assert.equal(res.document.metrics.knownDifferences.matchedCount, 12);
+  assert.equal(res.document.metrics.knownDifferences.matchedCount, 9);
 });
 
 test('known-diff gate (positive): standalone exit 0 with only the pinned dsh-compat SKIP is allowed', () => {
@@ -737,10 +737,10 @@ for (const [label, mutate] of [
     delete s.verifyReport.summary.suites['dsh-compat'];
   }],
   ['reverse mismatch: totals non-PASS missing exception', s => {
-    s.verifyReport.summary.totals.standalone.DIFF = 7;
+    s.verifyReport.summary.totals.standalone.DIFF++;
   }],
   ['reverse mismatch: exception group missing from totals', s => {
-    s.verifyReport.summary.totals['official-addon'].FAIL = 0;
+    delete s.verifyReport.summary.totals.standalone.REFERENCE_TIMEOUT;
   }],
   ['standalone exit 1 with zero standalone exceptions', s => {
     s.verifyReport.summary.exceptions = s.verifyReport.summary.exceptions.filter(e => e.group === 'official');
@@ -752,7 +752,6 @@ for (const [label, mutate] of [
     delete s.verifyReport.summary.totals.standalone.DIFF;
     delete s.verifyReport.summary.totals.standalone.SKIP;
     delete s.verifyReport.summary.totals.standalone.REFERENCE_TIMEOUT;
-    delete s.verifyReport.summary.totals['official-addon'].FAIL;
   }],
   ['official exit 1 with only SKIP official exception', s => {
     s.verifyReport.summary.exceptions = s.verifyReport.summary.exceptions.filter(
@@ -768,15 +767,31 @@ for (const [label, mutate] of [
   ['duplicate net case in netReport', s => {
     s.netReport.cases.push({ name: 'family-v4', reference: { timeout: true, exit: -9 }, native: { exit: 0, stderr: '' } });
   }],
+  ...['worker/broadcast', 'worker/locks'].map(name => [name + ' regresses to DIFF', s => {
+    const summary = s.verifyReport.summary;
+    summary.exceptions.push({ group: 'standalone', suite: 'worker', name, status: 'DIFF' });
+    summary.suites.worker.PASS--;
+    summary.suites.worker.DIFF++;
+    summary.totals.standalone.PASS--;
+    summary.totals.standalone.DIFF++;
+  }]),
   ['unregistered DIFF', s => {
     s.verifyReport.summary.exceptions.push({ group: 'standalone', suite: 'http', name: 'unexpected/case', status: 'DIFF' });
     s.verifyReport.summary.suites.http = { PASS: 34, DIFF: 1 };
-    s.verifyReport.summary.totals.standalone.DIFF = 7;
+    s.verifyReport.summary.totals.standalone.DIFF++;
+  }],
+  ['external string addon regresses to FAIL', s => {
+    const summary = s.verifyReport.summary;
+    summary.exceptions.push({
+      group: 'official-addon', suite: 'addon-upstream', name: 'js-native-api/test_string/test.js', status: 'FAIL',
+    });
+    summary.suites['addon-upstream'] = { PASS: 46, FAIL: 1 };
+    summary.totals['official-addon'] = { PASS: 46, FAIL: 1 };
   }],
   ['unregistered FAIL', s => {
     s.verifyReport.summary.exceptions.push({ group: 'official-addon', suite: 'addon-upstream', name: 'new/fail.js', status: 'FAIL' });
-    s.verifyReport.summary.suites['addon-upstream'].FAIL = 2;
-    s.verifyReport.summary.totals['official-addon'].FAIL = 2;
+    s.verifyReport.summary.suites['addon-upstream'].FAIL = 1;
+    s.verifyReport.summary.totals['official-addon'].FAIL = 1;
   }],
   ['unregistered SKIP', s => {
     s.verifyReport.summary.exceptions.push({ group: 'standalone', suite: 'fs', name: 'new/skip', status: 'SKIP' });
@@ -1322,11 +1337,11 @@ test('R6 N1: strict PASS vs known-diff mode and compatibilityTier are reported c
   assert.equal(kdRes.document.schemaVersion, 1);
   assert.equal(kdRes.document.metrics.verifyMode, 'known-diff');
   assert.equal(kdRes.document.metrics.verifyRawRc, 1);
-  assert.equal(kdRes.document.metrics.verifyExceptionCount, 13);
+  assert.equal(kdRes.document.metrics.verifyExceptionCount, 10);
   assert.equal(kdRes.document.metrics.compatibilityTier, 'adoption-candidate-known-diff');
 });
 
-test('R6 N1: requireStrict rejects rc=1 known-diff reports even when all 13 exceptions are pinned', () => {
+test('R6 N1: requireStrict rejects rc=1 known-diff reports even when all 10 exceptions are pinned', () => {
   const { verifyReport, knownDifferences, netReport } = makeKnownDiffVerifyReport();
   const vr = evaluateVerifyReport({
     verifyRc: 1,

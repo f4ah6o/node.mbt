@@ -1,4 +1,24 @@
 ///|
+test "synchronous adapters retry partial operations with the whole remainder" {
+  let read = new_transfer(true, false, 0, false, synchronous=true)
+  assert_eq(read.step(0, false, false), "fstat")
+  assert_eq(read.step(524300, false, false), "read")
+  assert_eq(read.amount, 524300)
+  assert_eq(read.step(4, false, false), "read")
+  assert_eq(read.amount, 524296)
+  assert_eq(read.step(0, false, false), "done")
+  let pipe = new_transfer(true, false, 0, false, synchronous=true)
+  assert_eq(pipe.step(0, false, false), "fstat")
+  assert_eq(pipe.step(0, false, false), "read")
+  assert_eq(pipe.amount, 8192)
+  let write = new_transfer(false, false, 524310, false, synchronous=true)
+  assert_eq(write.step(0, false, false), "write")
+  assert_eq(write.amount, 524310)
+  assert_eq(write.step(13, false, false), "write")
+  assert_eq(write.amount, 524297)
+}
+
+///|
 test "read closes only after last partial read" {
   let state = new_transfer(true, true, 0, false)
   assert_eq(state.step(0, false, false), "open")
@@ -81,6 +101,20 @@ test "directories retain verbatim parents and mode categories" {
   assert_eq(file_type(0xa1ff), 3)
   assert_eq(retryable("EBUSY"), true)
   assert_eq(retryable("ENOENT"), false)
+}
+
+///|
+test "delegated watcher ref calls apply to the current children" {
+  let refs : Array[(Int32, Int32)] = []
+  let watch = WatchSet::new(true, (id, state) => refs.push((id, state)))
+  watch.attach("", 1)
+  watch.ref_children(false)
+  watch.ref_children(false)
+  watch.attach("child", 2)
+  watch.ref_children(true)
+  watch.detach("child")
+  watch.ref_children(false)
+  assert_eq(refs, [(1, 0), (1, 0), (1, 1), (2, 1), (2, -1), (1, 0)])
 }
 
 ///|
@@ -169,6 +203,19 @@ test "globstar keeps short and long paths live without following dot directories
   let all = GlobCursor::new(["**"])
   assert_eq(all.directory, true)
   assert_eq(all.advance("leaf", matcher).matched, true)
+}
+
+///|
+test "glob parent and literal-link continuations respect the active prefix" {
+  let matcher = (name, token) => name == token
+  let parent = GlobCursor::new(["a", "**", "..", "file"])
+  assert_eq(parent.after_parent(), -1)
+  assert_eq(parent.advance("a", matcher).after_parent(), 3)
+  let direct = GlobCursor::new(["**", "link", "**"])
+  assert_eq(direct.after_literal("link"), -1)
+  let named = GlobCursor::new(["**", "dir", "link", "**"])
+  assert_eq(named.after_literal("link"), -1)
+  assert_eq(named.advance("dir", matcher).after_literal("link"), 3)
 }
 
 ///|

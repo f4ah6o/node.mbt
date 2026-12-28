@@ -2,6 +2,9 @@
 priv enum Phase {
   Idle
   Reserved
+  Preparing(Bool)
+  Connecting(Bool)
+  ConnectFailed
   Opening
   Open
   Closing
@@ -26,24 +29,46 @@ fn new_socket() -> Socket {
 fn socket_step(s : Socket, op : String) -> Bool {
   match (s.phase, op) {
     (Idle, "reserve") => s.phase = Reserved
-    (Reserved, "reserved") => return true
-    (Idle | Reserved | Closed, "start") => {
-      s.phase = Opening
+    (Reserved | Preparing(true), "reserved") => return true
+    // connect() makes the socket appear connecting before validating the
+    // endpoint. A synchronous options error leaves it available for retry,
+    // without consuming a reserved address or submitting another request.
+    (Idle | Closed, "prepare") => s.phase = Preparing(false)
+    (Reserved, "prepare") => s.phase = Preparing(true)
+    (Preparing(_), "prepare") => return true
+    (Idle | Reserved | Preparing(_) | Closed, "start") => {
+      let reserved = s.phase is Reserved || s.phase is Preparing(true)
+      s.phase = Connecting(reserved)
       s.reading = false
       s.eof = false
     }
-    (Idle | Opening, "connected") => s.phase = Open
+    // A resolver may reject its arguments before accepting the request.
+    // The same unconnected handle can then be used for another attempt.
+    (Connecting(reserved), "retry") => s.phase = Preparing(reserved)
+    // For a single address the request is complete while the failure
+    // listener runs. The handle still exists until the following destroy.
+    (Connecting(_), "failed") => s.phase = ConnectFailed
+    (Idle | Connecting(_), "connected") => s.phase = Open
     (Open, "read") if !s.reading && !s.eof => s.reading = true
     (Open, "data") if s.reading => s.reading = false
     (Open, "eof") if !s.eof => {
       s.eof = true
       s.reading = false
     }
-    (Idle | Reserved | Opening | Open, "destroy") => s.phase = Closing
+    (
+      Idle
+      | Reserved
+      | Preparing(_)
+      | Connecting(_)
+      | ConnectFailed
+      | Open,
+      "destroy",
+    ) => s.phase = Closing
     (Closing, "close") => s.phase = Closed
     (Closed, "initialize") => s.phase = Idle
-    (Opening, "connecting") | (Open, "open") => return true
-    (Idle | Opening | Closing | Closed, "pending") => return true
+    (Preparing(_) | Connecting(_), "connecting") | (Open, "open") => return true
+    (Idle | Preparing(_) | Connecting(_) | Closing | Closed, "pending") =>
+      return true
     _ => return false
   }
   true
@@ -52,7 +77,7 @@ fn socket_step(s : Socket, op : String) -> Bool {
 ///|
 fn ready_state(s : Socket, readable : Bool, writable : Bool) -> String {
   match (s.phase, readable, writable) {
-    (Opening, _, _) => "opening"
+    (Preparing(_) | Connecting(_), _, _) => "opening"
     (Closing | Closed, _, _) => "closed"
     (_, true, true) => "open"
     (_, true, false) => "readOnly"

@@ -12,6 +12,7 @@ fn worker_flags(
   let mut i = 0
   let mut format = ""
   let mut rejection = None
+  let mut expose_internals = false
   while i < flags.length() {
     let flag = flags[i]
     if flag == "--" || flag == "-" || !flag.has_prefix("-") {
@@ -24,6 +25,8 @@ fn worker_flags(
     }
     let key = raw.replace_all(old="_", new="-")
     match key {
+      "--expose-internals" => expose_internals = true
+      "--no-expose-internals" => expose_internals = false
       "--trace-warnings"
       | "--no-trace-warnings"
       | "--trace-deprecation"
@@ -115,6 +118,9 @@ fn worker_flags(
       "--check" | "-c" | "--interactive" | "-i" => ()
       _ => if !inherited { invalid(flag) }
     }
+  }
+  if expose_internals {
+    apply("--expose-internals")
   }
   match format {
     "" => ()

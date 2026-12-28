@@ -1180,6 +1180,24 @@ main().catch(err => { console.error(err); process.exit(1) })
 
 
 CASES["crypto"] = {
+    "xof-defaults": {"run.cjs": """
+const {hash, createHash} = require('node:crypto')
+// Capture warning data without embedding the process-specific pid in stderr.
+process.on('warning', w => console.log(w.name, w.code, w.message))
+for (const algorithm of ['shake128','SHAKE-128','shake256','SHAKE-256','sha256']) {
+  for (const outputLength of [undefined, 0, 17, 32, 64, null, -1, 1.5, '4', NaN]) {
+    const options = {outputLength}
+    for (const run of [
+      () => hash(algorithm, 'abc', {...options,outputEncoding:'base64url'}),
+      () => createHash(algorithm, options).update('ab').update('c').digest('base64url'),
+      () => createHash(algorithm, options).update('abc').copy().digest('base64url')
+    ]) {
+      try { console.log(algorithm,outputLength,run()) }
+      catch (e) { console.log(algorithm,outputLength,e.name,e.code) }
+    }
+  }
+}
+""", "__flags__": ["--no-warnings"]},
     "hash": {"run.cjs": """
 const {createHash, hash, getHashes, createHmac} = require('node:crypto')
 const input = Buffer.from([1,2,3,4,5]).subarray(1,4)
@@ -1485,6 +1503,7 @@ CASES["inline"] = {
     "stdin-print": {"__entry__":"--print", "__stdin__":"6 * 7"},
     "repeat-eval": {"__entry__":"-p", "__args__":["1+2","-e","2+3"]},
 }
+CASES["temporal"] = runpy.run_path(str(ROOT / "tests/temporal/cases.py"))["CASES"]
 CASES["sqlite"] = runpy.run_path(str(ROOT / "tests/sqlite/cases.py"))["CASES"]
 CASES["options"] = runpy.run_path(str(ROOT / "tests/loader/options.py"))["CASES"]
 CASES["rejections"] = runpy.run_path(str(ROOT / "tests/loader/rejections.py"))["CASES"]
@@ -1495,6 +1514,28 @@ CASES["signals"] = runpy.run_path(str(ROOT / "tests/loader/signals.py"))["CASES"
 CASES["cluster"] = runpy.run_path(str(ROOT / "tests/loader/cluster.py"))["CASES"]
 CASES["resources"] = runpy.run_path(str(ROOT / "tests/loader/resources.py"))["CASES"]
 CASES["ipc"].update(runpy.run_path(str(ROOT / "tests/loader/cluster.py"))["IPC"])
+for name in (
+    "kdf-inputs", "kdf-errors", "kdf-lifecycle", "kdf-workers",
+    "digest-aliases", "digest-stream", "random-views", "random-callbacks", "random-validation",
+):
+    CASES["crypto"][name] = {
+        "main.cjs": (ROOT / "tests/crypto" / (name + ".cjs")).read_text(encoding="utf-8"),
+        "__timeout__": 15,
+    }
+# Observe the warning objects in the fixture without the PID-dependent
+# process prefix used by the default stderr warning renderer.
+CASES["crypto"]["digest-stream"]["__flags__"] = ["--no-warnings"]
+for name in ("stdio-positions", "stdio-pipes", "stdio-incomplete"):
+    CASES["ipc"][name] = {
+        "main.cjs": (ROOT / "tests/child" / (name + ".cjs")).read_text(encoding="utf-8"),
+        "__timeout__": 15,
+    }
+for name in ("options", "encoding", "large-output", "raw", "stack", "stdio-sync", "stdio-output", "file-size-limit"):
+    CASES["child"][name] = {
+        "main.cjs": (ROOT / "tests/child" / (name + ".cjs")).read_text(encoding="utf-8"),
+        "__timeout__": 35 if name == "encoding" else 15,
+    }
+
 
 
 def digest(path):
