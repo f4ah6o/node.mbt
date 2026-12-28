@@ -8,9 +8,8 @@ Ubuntu 24.04 で使った MoonBit は `moon 0.1.20261207`、`moonc v1.0.0-rc2+ca
 
 | 用途 | Ubuntu のパッケージまたはコマンド |
 | --- | --- |
-| 取得とビルド | `build-essential`、`binutils`、`python3` 3.12、`curl`、`ca-certificates` |
-| 実行時の I/O | `libuv1t64` 1.48.0 |
-| TLS、HTTP/2、圧縮、国際化 | `libssl-dev`、`libnghttp2-dev`、`libbrotli-dev`、`libzstd-dev`、`libicu-dev` |
+| 取得とビルド | `build-essential`、`binutils`、`python3` 3.12、`perl`、`curl`、`ca-certificates` |
+| TLS、HTTP/2、圧縮、国際化 | `libnghttp2-dev`、`libbrotli-dev`、`libzstd-dev`、`libicu-dev` |
 | 回帰試験 | `openssl`、`strace`、Google Chrome または Chromium、npm 同梱の Node.js v26.15.0 |
 
 `make deps` が HTTPS で取得するファイルは次の 4 個です。
@@ -18,10 +17,10 @@ Ubuntu 24.04 で使った MoonBit は `moon 0.1.20261207`、`moonc v1.0.0-rc2+ca
 ダウンロード元と照合する SHA-256 は [scripts/dependencies.py](../scripts/dependencies.py) に固定しています。
 
 - `quickjs-0.2.4.zip` から QuickJS の C ソースを取り出します。
-- `libuv-v1.48.0.tar.gz` からヘッダーを取り出し、実行時にはシステムの `libuv.so.1` を使います。
+- TLS 有効時は `openssl-3.5.10.tar.gz` から OpenSSL を静的ビルドします。
 - `wasmtime-v51.0.2-x86_64-linux-c-api.tar.xz` から Wasmtime のヘッダーと静的ライブラリを取り出します。
   アーカイブと `libwasmtime.a` の SHA-256 をそれぞれ照合します。
-- `node-v26.15.0.tar.xz` から Chromium zlib と SQLite の C ソースとヘッダーを選んでビルドします。
+- `node-v26.15.0.tar.xz` から Chromium zlib、SQLite、libuv 1.52.1 の C ソースとヘッダーを選んでビルドします。
   Node-API の公開ヘッダーと Amaro の SWC バインディングも同じアーカイブから取得します。
   比較試験では npm と公式のテストファイルを一時ディレクトリに取り出します。
 

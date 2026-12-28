@@ -9,6 +9,8 @@
 | nodecute | [31bfd4a](https://github.com/f4ah6o/nodecute/tree/31bfd4ae1d1eb532ad4ada7bce733aae856c8c45/modules) の MoonBit モジュールを移植 | [path](../src/path/NOTICE)、[punycode と querystring](../src/utilities/NOTICE) |
 | Wasmtime 51.0.2 | [Linux x64 C API](https://github.com/bytecodealliance/wasmtime/releases/tag/v51.0.2) の WebAssembly 実行エンジン | [Apache 2.0 with LLVM Exceptions](notices/wasmtime.txt) |
 | Amaro 1.3.0 | [SWC バインディング](https://github.com/nodejs/node/tree/v26.15.0/deps/amaro) の Wasm と JS を型除去に使用 | [Amaro](notices/amaro.txt)、[SWC](notices/amaro-swc.txt) |
+| libuv 1.52.1 | [Node.js v26.15.0 ソース](https://github.com/nodejs/node/tree/v26.15.0/deps/uv) 内の独立 C ライブラリ | [libuv](notices/libuv.txt)、[追加表示](notices/libuv-extra.txt) |
+| OpenSSL 3.5.10 | [公式ソース](https://www.openssl.org/source/openssl-3.5.10.tar.gz)、TLS 有効時のみ静的リンク | [OpenSSL](notices/openssl.txt) |
 | Node-API | [v26.15.0 の公開ヘッダー](https://github.com/nodejs/node/tree/v26.15.0/src) の型と関数宣言 | [Node.js](notices/node.txt) |
 | SQLite 3.54.1 | [Node.js v26.15.0 ソース](https://github.com/nodejs/node/tree/v26.15.0/deps/sqlite) 内の sqlite3.c と sqlite3.h | [原著者の表示](notices/sqlite.txt) |
 | Chromium zlib 1.4 | [Node.js v26.15.0 ソース](https://github.com/nodejs/node/tree/v26.15.0/deps/zlib) 内の汎用 C 圧縮ライブラリ | [zlib](notices/zlib.txt)、[Chromium の変更](notices/zlib-chromium.txt)、[Node.js](notices/node.txt) |
@@ -32,8 +34,8 @@ Node.js 本体、libnode、V8、npm CLI と試験用パッケージは独立実�
 
 ## OS 側で用意するもの
 
-libuv 1.48.0 の [ヘッダー](notices/libuv.txt) を使い、実行時に `libuv.so.1` を読み込みます。
-OpenSSL、nghttp2、Brotli、Zstandard、ICU、標準 C、C++ ランタイムなどは OS が提供する共有ライブラリを使用します。
+libuv と OpenSSL は [scripts/build_native_deps.py](../scripts/build_native_deps.py) で版とソースの SHA-256 を照合し、同じヘッダーと静的ライブラリを使用します。libuv の従来の暗黙の io_uring と暗号プロバイダーのディストリビューション差を排除します。TLS 無効時には OpenSSL をリンクしません。
+nghttp2、Brotli、Zstandard、ICU、標準 C、C++ ランタイムなどは OS が提供する共有ライブラリを使用します。
 リンクの指定は [src/native/moon.pkg](../src/native/moon.pkg) にあります。
 実際のバージョンと依存先はビルド環境によって変わります。
 `ldd dist/node-mbt` と `readelf -d dist/node-mbt` で確認できます。

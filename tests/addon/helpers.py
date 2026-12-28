@@ -77,7 +77,7 @@ def compile_addon(opts, cwd, sources, output, defines=()):
     compiler = 'c++' if cxx else 'cc'
     output.parent.mkdir(parents=True, exist_ok=True)
     cmd = [compiler, '-shared', '-fPIC', '-O2', '-D_GNU_SOURCE', '-pthread',
-           '-I', opts.headers, '-I', ROOT / '.deps/libuv-v1.48.0/include']
+           '-I', opts.headers, '-I', ROOT / 'build/compat-uv/include']
     record = run([*cmd, *('-D' + d for d in defines), *sources, '-o', output], cwd, build=True)
     if record['exit'] == 0:
         record['sha256'] = sha(output)

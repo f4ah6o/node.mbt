@@ -84,7 +84,10 @@ FEAT_CPPFLAGS := \
 	-DNM_BOOTSTRAP_BYTECODE=$(NM_BOOTSTRAP_BYTECODE) \
 	-DNM_COMPRESS_ASSETS=$(NM_COMPRESS_ASSETS)
 
-CPPFLAGS += -isystem $(QJS) -isystem .deps/libuv-v1.48.0/include -isystem $(MOON_HOME)/include -D_GNU_SOURCE $(FEAT_CPPFLAGS)
+CPPFLAGS += -isystem $(QJS) -isystem build/compat-uv/include -isystem $(MOON_HOME)/include -D_GNU_SOURCE $(FEAT_CPPFLAGS)
+ifeq ($(NM_FEAT_TLS),1)
+CPPFLAGS += -isystem build/compat-openssl/include
+endif
 ifeq ($(NM_DUMP_LEAKS),1)
 CPPFLAGS += -DNM_DUMP_LEAKS
 endif
@@ -189,7 +192,7 @@ DISABLED_FEATS := $(shell python3 -c "f=[('wasm',$(NM_FEAT_WASM)),('amaro',$(NM_
 all: dist/node-mbt
 diag:
 	$(MAKE) dist/node-mbt-diag NM_DUMP_LEAKS=1 DEBUG=1 STRIP=0
-deps: $(if $(filter 1,$(NM_FEAT_WASM)),$(WASM_LIB),) .deps/ready .deps/node-v26.15.0.tar.xz
+deps: $(if $(filter 1,$(NM_FEAT_WASM)),$(WASM_LIB),) .deps/ready .deps/node-v26.15.0.tar.xz $(if $(filter 1,$(NM_FEAT_TLS)),.deps/openssl-3.5.10.tar.gz,)
 
 .deps/ready: scripts/dependencies.py
 	python3 $<
@@ -217,6 +220,25 @@ build/intl.o: native/intl.cc native/host.h .deps/ready build/flags.stamp | build
 # Keep our z_* symbols distinct from system zlib used by other libraries.
 .deps/node-v26.15.0.tar.xz: scripts/dependencies.py
 	python3 scripts/dependencies.py --upstream
+
+# Match the pinned Node oracle's actual provider implementations, not merely
+# the host distribution headers. Libraries remain standalone and static.
+NATIVE_DEPS_JOBS ?= 2
+.deps/openssl-3.5.10.tar.gz: scripts/dependencies.py
+	python3 $< --openssl
+
+build/compat-uv/libuv.a: scripts/build_native_deps.py .deps/node-v26.15.0.tar.xz | build
+	python3 $< --kind uv --archive .deps/node-v26.15.0.tar.xz --out build/compat-uv --cc "$(CC)" --ar "$(AR)" --jobs $(NATIVE_DEPS_JOBS)
+
+build/compat-openssl/libssl.a build/compat-openssl/libcrypto.a &: scripts/build_native_deps.py .deps/openssl-3.5.10.tar.gz | build
+	python3 $< --kind openssl --archive .deps/openssl-3.5.10.tar.gz --out build/compat-openssl --cc "$(CC)" --ar "$(AR)" --jobs $(NATIVE_DEPS_JOBS)
+
+# Every native adapter sees the same libuv layout; TLS adapters must never
+# compile against host OpenSSL headers while linking another provider.
+$(filter-out build/embedded.o,$(HOST_OBJ)): build/compat-uv/libuv.a
+ifeq ($(NM_FEAT_TLS),1)
+$(filter-out build/embedded.o,$(HOST_OBJ)): build/compat-openssl/libssl.a build/compat-openssl/libcrypto.a
+endif
 
 build/compat-zlib/libcompat-z.a: scripts/build_zlib.py .deps/node-v26.15.0.tar.xz | build
 	python3 $< --archive .deps/node-v26.15.0.tar.xz --out build/compat-zlib --cc "$(CC)" --ar "$(AR)"
@@ -312,7 +334,7 @@ build/link.flags: scripts/link_flags.py build/flags.stamp $(if $(filter 1,$(NM_F
 		--compress-assets $(NM_COMPRESS_ASSETS) \
 		--gc-sections $(NM_GC_SECTIONS)
 
-LINK_DEPS := build/host.a build/link.flags src/native/moon.pkg $(wildcard src/native/*.mbt) moon.mod scripts/moon_build_artifact.py
+LINK_DEPS := build/compat-uv/libuv.a $(if $(filter 1,$(NM_FEAT_TLS)),build/compat-openssl/libssl.a build/compat-openssl/libcrypto.a,) build/host.a build/link.flags src/native/moon.pkg $(wildcard src/native/*.mbt) moon.mod scripts/moon_build_artifact.py scripts/manifest.py
 ifeq ($(NM_FEAT_WASM),1)
 LINK_DEPS += $(WASM_LIB)
 endif

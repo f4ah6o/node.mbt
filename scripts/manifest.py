@@ -50,6 +50,22 @@ def main() -> None:
     link_flags = args.link_flags_file.read_text().strip().split() if args.link_flags_file.is_file() else []
     static_deps = [f for f in link_flags if f.endswith(".a")]
     native_deps = [f for f in link_flags if f.startswith("-l")]
+    providers = {}
+    for component, libraries, forbidden in (
+        ('uv', ('libuv.a',), ('libuv.so',)),
+        ('openssl', ('libssl.a', 'libcrypto.a'), ('libssl.so', 'libcrypto.so')),
+    ):
+        prefix = Path('build') / ('compat-' + component)
+        linked = [str(prefix / name) for name in libraries if str(prefix / name) in static_deps]
+        if not linked:
+            continue
+        if len(linked) != len(libraries) or any(dep.startswith(forbidden) for dep in dynamic_deps):
+            raise SystemExit('Native provider linking mismatch: ' + component)
+        metadata = json.loads((prefix / 'manifest.json').read_text())
+        for name in libraries:
+            if metadata['libraries'][name] != sha256_file(prefix / name):
+                raise SystemExit('Native provider hash mismatch: ' + name)
+        providers[component] = metadata
 
     enabled = [x for x in args.enabled_features.split(",") if x]
     disabled = [x for x in args.disabled_features.split(",") if x]
@@ -64,6 +80,7 @@ def main() -> None:
         "includedBuiltins": included_builtins,
         "nativeDependencies": native_deps,
         "staticDependencies": static_deps,
+        "nativeProviders": providers,
         "dynamicDependencies": dynamic_deps,
         "compiler": args.compiler,
         "compilerFlags": args.compiler_flags,
