@@ -50,6 +50,39 @@ fn copy_step(
 }
 
 ///|
+/// The unfiltered cpSync walk uses filesystem operations directly. A
+/// destination entry and its target can have different types. In particular
+/// copying a link verbatim never replaces an existing entry, even when the
+/// entry is a dangling link and its target has type zero.
+fn sync_copy_collision(
+  source : Int32,
+  destination : Int32,
+  target : Int32,
+  same_target : Bool,
+  follows_link : Bool,
+  verbatim : Bool,
+) -> String {
+  if source == 3 {
+    if verbatim || target == 0 || destination == 2 {
+      return "occupiedParent"
+    }
+    if destination == 1 {
+      return "occupiedEntry"
+    }
+  } else if source == 2 && target != 2 {
+    return if follows_link { "descend" } else { "occupiedEntry" }
+  } else if source == 1 && !follows_link {
+    if target == 2 {
+      return "invalidParent"
+    }
+    if same_target {
+      return "sameTarget"
+    }
+  }
+  "continue"
+}
+
+///|
 fn descendant(parent : String, child : String) -> Bool {
   parent.length() < child.length() &&
   (parent == "/" || child[parent.length()] == '/') &&
@@ -79,14 +112,15 @@ fn link_step(
 ///|
 extern "js" fn bind_tree(
   step : (Int32, Int32, Bool, Bool, Bool, Bool, Bool) -> String,
+  collision : (Int32, Int32, Int32, Bool, Bool, Bool) -> String,
   descendant : (String, String) -> Bool,
   link : (String, String, Bool, Bool) -> String,
 ) -> Unit =
-  #| (step, descendant, link) => {
-  #|   globalThis.__nodeMbt.fsTreeCore = { step, descendant, link };
+  #| (step, collision, descendant, link) => {
+  #|   globalThis.__nodeMbt.fsTreeCore = { step, collision, descendant, link };
   #| }
 
 ///|
 fn install_tree() -> Unit {
-  bind_tree(copy_step, descendant, link_step)
+  bind_tree(copy_step, sync_copy_collision, descendant, link_step)
 }

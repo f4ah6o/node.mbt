@@ -1513,12 +1513,22 @@ for name in ("lifetime", "promises", "warnings", "resume", "workers"):
     }
 # The fixture asserts the complete warning sequence without the process ID.
 CASES["async"]["timers-warnings"]["__flags__"] = ["--no-warnings"]
+CASES["async"]["domain-stack"] = {
+    "main.cjs": (ROOT / "tests/process/domain-stack.cjs").read_text(encoding="utf-8"),
+}
 for flag in ("--async-context-frame", "--no-async-context-frame"):
     CASES["async"]["timers-" + flag[2:]] = {
         "main.cjs": (ROOT / "tests/timers/context.cjs").read_text(encoding="utf-8"),
         "__flags__": ["--expose-internals", flag],
     }
 CASES["options"] = runpy.run_path(str(ROOT / "tests/loader/options.py"))["CASES"]
+for name in ("arguments", "exit", "warnings", "environment", "redirect", "timezone", "recovery"):
+    CASES["options"]["process-" + name] = {
+        "main.cjs": (ROOT / "tests/process" / (name + ".cjs")).read_text(encoding="utf-8"),
+        "__timeout__": 25 if name in {"exit", "redirect", "recovery"} else 8,
+    }
+CASES["options"]["process-warnings"]["__flags__"] = ["--no-warnings"]
+CASES["options"]["process-environment"]["__node_options__"] = "--pending-deprecation --no-warnings"
 CASES["options"]["trace-sync-io"] = {
     "main.cjs": (ROOT / "tests/loader/trace-sync-io.cjs").read_text(encoding="utf-8"),
     "__timeout__": 15,

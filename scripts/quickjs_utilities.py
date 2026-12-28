@@ -192,6 +192,18 @@ static int nm_read_only(JSContext *ctx, JSValueConst receiver, JSAtom prop, int 
 }
 
 """ + field)
+    # Strict deletion should identify the failing receiver without
+    # consulting user-defined getters. Use the same descriptor-only
+    # labels as assignment errors and the original borrowed receiver.
+    replace('        JS_ThrowTypeError(ctx, "could not delete property");', """
+        char name[ATOM_GET_STR_BUF_SIZE], key[ATOM_GET_STR_BUF_SIZE + 9], label[384];
+        const char *text = JS_AtomGetStr(ctx, name, sizeof(name), prop);
+        if (!JS_AtomIsString(ctx, prop)) {
+            snprintf(key, sizeof(key), "Symbol(%s)", text);
+            text = key;
+        }
+        nm_assignment_label(ctx, obj, label, sizeof(label));
+        JS_ThrowTypeError(ctx, "Cannot delete property '%s' of %s", text, label);""")
     replace("return JS_ThrowTypeErrorReadOnly(ctx, flags, prop);",
             "return nm_read_only(ctx, this_obj, prop, flags);")
     old = "return JS_ThrowTypeErrorReadOnly(ctx, flags, JS_ATOM_length);"

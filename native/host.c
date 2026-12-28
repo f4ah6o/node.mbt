@@ -307,6 +307,15 @@ static void finish_error(Engine *e, JSValueConst error, int status) {
     JSContext *ctx = e->ctx;
     if (e->stopped) return;
     if (!nm_worker_error(ctx, error)) {
+        // An exit listener can set exitCode, including zero, after the
+        // default uncaught-exception handler sets the initial status.
+        // An exception raised by the handler itself keeps its own status.
+        if (status == 1 && JS_IsObject(e->runtime)) {
+            JSValue code = call_runtime(e, "uncaughtStatus", 0, NULL);
+            if (JS_VALUE_GET_TAG(code) == JS_TAG_INT) status = JS_VALUE_GET_INT(code);
+            if (JS_IsException(code)) JS_FreeValue(ctx, JS_GetException(ctx));
+            JS_FreeValue(ctx, code);
+        }
         report(ctx, error);
         if (JS_IsObject(e->runtime)) {
             // Preserve the original exception if the trace writer fails.
@@ -777,7 +786,12 @@ int32_t nm_invoke(Engine *e, moonbit_bytes_t stage) {
         result = call_runtime(e, name, 0, NULL);
     }
     int32_t rc = 0;
-    if (JS_IsException(result) || JS_ToInt32(e->ctx, &rc, result) < 0) exception(e);
+    if (JS_IsException(result) || JS_ToInt32(e->ctx, &rc, result) < 0) {
+        exception(e);
+        // Distinguish a callback that unwound into the uncaught handler
+        // from a tick drain or beforeExit that completed normally.
+        if (atom == e->atom_ticks || (length == 10 && !memcmp(raw, "beforeExit", 10))) rc = -1;
+    }
     JS_FreeValue(e->ctx, result);
     return rc;
 }

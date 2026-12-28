@@ -104,6 +104,25 @@ Node-API の外部 Latin-1 文字列と外部 UTF-16 文字列は、呼び出し
 - HMR 用 3 モジュール: `internal/bootstrap/realm`（`internalBinding('modules')` のみに限定）、`internal/modules/package_json_reader`、`internal/modules/esm/module_map`（実 `ResolveCache`）
 - 既定モード、`--no-addons` によるネイティブ拡張の拒否、および公開 Node-API 経路の挙動は変更しません。
 
+## プロセスと警告
+
+[プロセス](../lib/process.js) の終了時は、通常終了と明示的な `process.exit()` のどちらでも `exit` リスナーが設定した最終的な `exitCode` を使います。
+明示的な終了では `process.reallyExit` を呼びます。未捕捉例外をアプリが処理したときはイベントループを継続し、中断した次の tick とマイクロタスクをコールバックの境界で再開します。
+
+[警告](../lib/warnings.js) は次の tick で `warning` イベントとして届きます。
+`--no-warnings` は既定の出力を止め、アプリが登録したリスナーには通知します。
+`--disable-warning` では警告名かコードを指定できます。`--redirect-warnings=ファイル名` または `NODE_REDIRECT_WARNINGS` はファイルへの追記を指定し、開けないときは標準エラーへ出力します。
+`--no-deprecation` は非推奨の警告を抑止します。`--throw-deprecation` は非推奨の警告を次の tick で例外として送出します。
+
+通常ビルドでは、メインスレッドで `process.env.TZ` に IANA のタイムゾーン名を設定すると、既存の Date の現地時刻、新たに作る Intl.DateTimeFormat、Temporal.Now の既定のゾーンが切り替わります。
+既存のフォーマッターは作成時のゾーンを使い続けます。タイムゾーンの別名、過去の時差や夏時間の規則はシステムの ICU のデータにも依存します。
+この処理はランタイム内の設定を更新します。ネイティブ拡張が直接参照する libc の環境は変更しません。
+
+```sh
+python3 tests/compare.py --node "$NODE26" --out /tmp/node-mbt-options.json options rejections
+python3 tests/upstream/run.py --node "$NODE26" --group process --out /tmp/node-mbt-process.json
+```
+
 ## タイマーと非同期コンテキスト
 
 [タイマー](../lib/timers.js) の予約、期限順の取り出し、イベントループを維持する参照数は [MoonBit のスケジューラー](../src/runtime/scheduler.mbt) で管理します。

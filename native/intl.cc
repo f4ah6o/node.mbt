@@ -3,6 +3,8 @@
 // retained by ICU. Each formatter belongs to the calling JS thread.
 extern "C" {
 #include "host.h"
+void nm_qjs_date_hooks(JSContext *, int (*)(int64_t, int),
+                        JSValue (*)(JSContext *, int64_t, const char *, size_t));
 }
 #include <unicode/brkiter.h>
 #include <unicode/coll.h>
@@ -23,6 +25,7 @@ extern "C" {
 #include <unicode/ucurr.h>
 #include <unicode/uloc.h>
 #include <unicode/uversion.h>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -322,13 +325,98 @@ JSValue relative(Call call, const Locale &loc) {
     return Fields(call.ctx).format(call, value, UFIELD_CATEGORY_NUMBER, status);
 }
 
+// A process-wide timezone is shared by the worker isolates. Publish immutable
+// snapshots so a worker can finish using the previous zone during a change.
+// Avoid mutating libc's environ or changing an embedder's ICU default.
+struct LocalZone {
+    std::unique_ptr<TimeZone> rules;
+    bool invalid;
+    LocalZone(TimeZone *zone, bool named) : rules(zone),
+        invalid(zone && named && *zone == TimeZone::getUnknown()) {}
+};
+
+std::shared_ptr<const LocalZone> local_zone;
+std::shared_ptr<const LocalZone> initial_zone() {
+    static const auto initial = std::make_shared<const LocalZone>(TimeZone::createDefault(), false);
+    return initial;
+}
+std::shared_ptr<const LocalZone> current_zone() {
+    auto zone = std::atomic_load(&local_zone);
+    return zone ? zone : initial_zone();
+}
+
+JSValue set_timezone(Call call) {
+    std::shared_ptr<const LocalZone> zone;
+    if (!JS_IsUndefined(call.arg(1))) {
+        const auto id = call.unicode(1);
+        zone = std::make_shared<const LocalZone>(TimeZone::createTimeZone(id),
+            !id.isEmpty() && id != "Etc/Unknown");
+        if (!zone->rules) throw U_MEMORY_ALLOCATION_ERROR;
+    }
+    std::atomic_store(&local_zone, zone);
+    return JS_UNDEFINED;
+}
+
+int date_offset(int64_t ms, int local) noexcept {
+    if (ms < -8640000086400000LL || ms > 8640000086400000LL) return 0;
+    try {
+        auto zone = current_zone();
+        if (!zone->rules) return 0;
+        UErrorCode status = U_ZERO_ERROR;
+        int32_t base = 0, daylight = 0;
+        const auto *rules = dynamic_cast<const BasicTimeZone *>(zone->rules.get());
+        if (local && rules) {
+            // Choose the pre-transition offset for both skipped and repeated
+            // wall times. This advances through a gap and selects the first
+            // occurrence of an overlap.
+            rules->getOffsetFromLocal(ms, UCAL_TZ_LOCAL_FORMER, UCAL_TZ_LOCAL_FORMER,
+                                      base, daylight, status);
+        } else {
+            zone->rules->getOffset(ms, local != 0, base, daylight, status);
+        }
+        return U_FAILURE(status) ? 0 : base + daylight;
+    } catch (...) {
+        return 0;
+    }
+}
+
+JSValue date_label(JSContext *ctx, int64_t ms, const char *text, size_t length) noexcept {
+    try {
+        auto zone = current_zone();
+        if (zone->rules) {
+            UErrorCode status = U_ZERO_ERROR;
+            int32_t base = 0, daylight = 0;
+            zone->rules->getOffset(ms, false, base, daylight, status);
+            if (U_SUCCESS(status)) {
+                UnicodeString label;
+                if (*zone->rules == TimeZone::getUnknown())
+                    label = "GMT+00:00";
+                else
+                    zone->rules->getDisplayName(daylight != 0, TimeZone::LONG, Locale::getEnglish(), label);
+                if (!label.isEmpty()) {
+                    std::string out(text, length);
+                    out += " (";
+                    label.toUTF8String(out);
+                    out += ')';
+                    return JS_NewStringLen(ctx, out.data(), out.size());
+                }
+            }
+        }
+        return JS_NewStringLen(ctx, text, length);
+    } catch (...) {
+        return JS_ThrowOutOfMemory(ctx);
+    }
+}
+
 JSValue timezone(Call call) {
     UErrorCode status = U_ZERO_ERROR;
     UnicodeString input;
     if (JS_IsUndefined(call.arg(2))) {
-        std::unique_ptr<TimeZone> zone(TimeZone::createDefault());
-        if (!zone) throw U_MEMORY_ALLOCATION_ERROR;
-        zone->getID(input);
+        const auto zone = current_zone();
+        if (!zone->rules) throw U_MEMORY_ALLOCATION_ERROR;
+        if (zone->invalid) return JS_UNDEFINED;
+        zone->rules->getID(input);
+        if (input == "Etc/Unknown") return call.string("Etc/Unknown");
     } else {
         input = call.unicode(2);
     }
@@ -412,6 +500,7 @@ JSValue dispatch(Call call) {
     auto ctx = call.ctx;
     const std::string op = call.text(0);
     if (op == "zone") return timezone(call);
+    if (op == "setZone") return set_timezone(call);
     if (op == "temporal") return temporal_zone(call);
     if (op == "default") {
         UErrorCode status = U_ZERO_ERROR;
@@ -464,6 +553,7 @@ JSValue intl(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
 } // namespace
 
 extern "C" int nm_install_intl(JSContext *ctx, JSValueConst host) {
+    nm_qjs_date_hooks(ctx, date_offset, date_label);
     UVersionInfo version;
     char value[U_MAX_VERSION_STRING_LENGTH];
     u_getVersion(version);

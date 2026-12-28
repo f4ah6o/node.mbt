@@ -110,6 +110,17 @@ def prepare(archive, destination, tests):
             "0b2a5a155db5f2bbcb236a28e12d51ecdbe99267bed024b1b1b208d20df4d364")
     if "sequential/test-stream2-fs.js" in tests:
         helpers["fixtures/x1024.txt"] = "49abd65bbf7f7e40c7055093ed2e3fd75f2f602f2c5fcf955c213e3135eb03f7"
+    if {"test-process-redirect-warnings.js", "test-process-redirect-warnings-env.js"} & set(tests):
+        helpers["fixtures/warnings.js"] = "d478a4547ea6444ad42a5c0840794a46d85cdbd7b107daafcf0d99da398c3358"
+    if "test-process-uncaught-exception-monitor.js" in tests:
+        helpers["fixtures/uncaught-exceptions/uncaught-monitor1.js"] = (
+            "960fb6c04d38748eacb38fe1ab56d91e184711d0ff9b3810d5294b970d42e459")
+        helpers["fixtures/uncaught-exceptions/uncaught-monitor2.js"] = (
+            "c2824102229e8ffafe874ffc07ae99f3c498e0b9cf7ebdc02702adae675f22bd")
+    if "test-process-warnings.mjs" in tests:
+        helpers["fixtures/disable-warning.js"] = "e497ee4773d30a1e37222e2658f032dca0e8fbc21e59f507550eca01c78e1e16"
+        helpers["fixtures/disable-warning-worker.js"] = (
+            "93e0b4d9045a975be768525c8bec88b94b9ab346ff32b4080a3706d0eac9c982")
     wanted.update(helpers)
     hashes = {}
     prefix = f"node-{VERSION}/test/"
@@ -346,6 +357,7 @@ def exercise(source, spec, opts):
                      "--experimental-test-module-mocks", "--experimental-require-module", "--enable-source-maps",
                      "--network-family-autoselection-attempt-timeout=123", "--no-network-family-autoselection",
                      "--no-node-snapshot", "--pending-deprecation", "--experimental-stream-iter",
+                     "--unhandled-rejections=warn",
                      "--no-experimental-strip-types", "--experimental-eventsource", "--no-experimental-websocket", "--test-only", "--no-deprecation"}:
         return dict(row, status="NOT_RUN", reason=f"Unreviewed upstream flags: {flags}")
     with tempfile.TemporaryDirectory(prefix="node-mbt-official-") as work:

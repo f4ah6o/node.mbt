@@ -253,6 +253,18 @@ test "copy decisions precede filesystem mutations" {
 }
 
 ///|
+test "unfiltered copy separates a link entry from its physical target" {
+  assert_eq(sync_copy_collision(1, 3, 2, false, false, false), "invalidParent")
+  assert_eq(sync_copy_collision(1, 3, 1, true, false, false), "sameTarget")
+  assert_eq(sync_copy_collision(1, 1, 1, true, false, false), "sameTarget")
+  assert_eq(sync_copy_collision(2, 1, 1, false, false, false), "occupiedEntry")
+  assert_eq(sync_copy_collision(2, 1, 1, false, true, false), "descend")
+  assert_eq(sync_copy_collision(3, 3, 1, false, false, false), "continue")
+  assert_eq(sync_copy_collision(3, 3, 0, false, false, false), "occupiedParent")
+  assert_eq(sync_copy_collision(3, 3, 1, false, false, true), "occupiedParent")
+}
+
+///|
 test "globstar keeps short and long paths live without following dot directories" {
   let matcher = (name, token) => name == token
   let prefixed = GlobCursor::new(["lib", "**", "index.js"])

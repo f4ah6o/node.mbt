@@ -87,6 +87,20 @@ python3 -B tests/worker/limits.py --out "$out/limits.json"
   `stack` の取得が失敗したときに例外自体が置き換わらないことを検証します。
   [error-clone.cjs](cases/error-clone.cjs) は同じ値を `structuredClone()`、ポート、Worker で複製し、
   データ属性と getter の評価順、共有参照、循環する `cause`、`AggregateError` の扱いを比較します。
+  [thrown-values.cjs](cases/thrown-values.cjs) は Worker が投げた疎配列、Map、Set、ビュー、
+  独自の表示を持つ値と、`cause` が他の属性とは別に複製されることを確認します。
+  [thrown-routes.cjs](cases/thrown-routes.cjs) は `DOMException` や `QuotaExceededError` を含む同じ値を
+  メッセージとして送った場合と未処理例外として親が受け取る場合の型、属性、参照関係を検証します。
+  [error-inspection.cjs](cases/error-inspection.cjs) は例外の `stack` を読めない場合の親への通知、
+  派生クラス名、オブジェクトを含むスタックと `cause` の共通フレームの表示を検証します。
+  [stdio-pressure.cjs](cases/stdio-pressure.cjs) は親子間で最初の読み取りを合図し、
+  標準入出力と標準エラー出力のバッファがいっぱいのときの戻り値、`drain` とコールバックの順を比較します。
+  [stdio-writev.cjs](cases/stdio-writev.cjs) は入れ子の `cork()`、複数の文字コードとビューを含む書き込み、
+  不正な入力での例外、`end()` の後の完了通知と受信バイト列を確認します。
+  [stdio-exit.cjs](cases/stdio-exit.cjs) は明示的な終了、未処理例外、`exit` リスナー内の書き込み、
+  公開ポートを閉じた後の出力が親に届くことを確かめます。
+  [stdio-cancel.cjs](cases/stdio-cancel.cjs) は読み手または書き手の破棄と Worker の強制終了で、
+  まだ読まれていない入力に完了通知が出ないことを確認します。
   [domexception.cjs](cases/domexception.cjs) は `DOMException` のオプション、定数、サブクラス、
   複製対象の属性、復元後の名前・メッセージ・スタックを検証します。
   [directed-options.cjs](cases/directed-options.cjs) は `postMessageToThread()` の待ち時間の検証、

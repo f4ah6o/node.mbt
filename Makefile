@@ -165,7 +165,7 @@ DISABLED_ARGS += --disable typescript
 endif
 
 # Ensure ordering matches original bootstrap expectations where crypto/zlib/intl/tls precede http/web/loader
-JS_LIB_FULL := lib/buffer.js lib/events.js lib/path.js lib/process.js lib/timers.js lib/trace_events.js \
+JS_LIB_FULL := lib/buffer.js lib/events.js lib/path.js lib/process.js lib/warnings.js lib/timers.js lib/trace_events.js \
 	lib/async_hooks.js lib/domain.js lib/utilities.js lib/stream.js \
 	$(if $(filter 1,$(NM_FEAT_TLS)),lib/crypto.js lib/crypto_stream.js lib/webcrypto.js,) lib/readline.js \
 	$(if $(filter 1,$(NM_FEAT_ZLIB)),lib/zlib.js lib/zlib_iter.js,) lib/fs.js \
@@ -201,7 +201,7 @@ deps: $(if $(filter 1,$(NM_FEAT_WASM)),$(WASM_LIB),) .deps/ready .deps/node-v26.
 build dist:
 	mkdir -p $@
 
-build/quickjs.c: .deps/ready scripts/quickjs.py scripts/quickjs_async.py scripts/quickjs_utilities.py scripts/quickjs_dispose.py scripts/quickjs_worker.py scripts/quickjs_wasm.py scripts/quickjs_strings.py | build
+build/quickjs.c: .deps/ready scripts/quickjs.py scripts/quickjs_dates.py scripts/quickjs_async.py scripts/quickjs_utilities.py scripts/quickjs_dispose.py scripts/quickjs_worker.py scripts/quickjs_wasm.py scripts/quickjs_strings.py | build
 	python3 scripts/quickjs.py $(QJS)/quickjs.c $@
 
 build/qjs-quickjs.o: build/quickjs.c build/flags.stamp
