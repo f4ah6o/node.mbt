@@ -67,6 +67,15 @@ fn Frame::discard(self : Frame, key : Int32) -> Unit {
 }
 
 ///|
+/// The JS-facing frame view is cached by store identity. Forking a resource
+/// keeps that identity, while binding replaces it with a distinct map.
+fn Frame::visit(self : Frame, each : (Int32, Value) -> Unit) -> Unit {
+  for key, entry in self.stores {
+    each(key, entry.value)
+  }
+}
+
+///|
 extern "js" fn register(
   root : (Value) -> Frame,
   fork : (Frame, Value, Int32, Int32) -> Frame,
@@ -79,10 +88,12 @@ extern "js" fn register(
   resource : (Frame) -> Value,
   next_id : () -> Int32,
   slot : () -> Int32,
+  stores : (Frame) -> Map[Int32, Binding],
+  visit : (Frame, (Int32, Value) -> Unit) -> Unit,
 ) -> Unit =
-  #| (root, fork, bind, restore, read, discard, id, trigger, resource, nextId, slot) => {
+  #| (root, fork, bind, restore, read, discard, id, trigger, resource, nextId, slot, stores, visit) => {
   #|   globalThis.__nodeMbt.asyncCore = {
-  #|     root, fork, bind, restore, read, discard, id, trigger, resource, nextId, slot,
+  #|     root, fork, bind, restore, read, discard, id, trigger, resource, nextId, slot, stores, visit,
   #|   };
   #| }
 
@@ -108,6 +119,8 @@ pub fn install() -> Unit {
       key.val += 1
       key.val
     },
+    frame => frame.stores,
+    Frame::visit,
   )
   install_domains(domain_prefix)
 }

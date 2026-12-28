@@ -51,6 +51,18 @@ test "a borrowed regular file can be positioned before a short tail" {
 }
 
 ///|
+test "a borrowed callback retries a short tail until EOF" {
+  let state = new_transfer(true, false, 0, false)
+  state.bound_read(-1, true)
+  assert_eq(state.step(0, false, false), "fstat")
+  assert_eq(state.step(23, false, false), "read")
+  assert_eq(state.step(8, false, false), "read")
+  assert_eq(state.position, 8)
+  assert_eq(state.amount, 15)
+  assert_eq(state.step(0, false, false), "done")
+}
+
+///|
 test "partial writes continue at the next byte and flush once" {
   let state = new_transfer(false, true, 5, true)
   assert_eq(state.step(0, false, false), "open")
@@ -86,7 +98,7 @@ test "failure or abort after opening closes exactly once" {
 
 ///|
 test "a final write completes before a late abort and still flushes" {
-  let fd = new_transfer(false, false, 524289, true, chunked_writer=false)
+  let fd = new_transfer(false, false, 524289, true, callback_writer=true)
   assert_eq(fd.step(0, false, false), "write")
   assert_eq(fd.amount, 524289)
   assert_eq(fd.step(524289, false, true), "fsync")
@@ -96,6 +108,27 @@ test "a final write completes before a late abort and still flushes" {
   assert_eq(handle.amount, 524288)
   assert_eq(handle.step(524288, false, true), "abort")
   assert_eq(handle.step(0, true, false), "done")
+}
+
+///|
+test "callback writers submit empty writes and retry a short zero result" {
+  let empty = new_transfer(false, true, 0, true, callback_writer=true)
+  assert_eq(empty.step(0, false, false), "open")
+  assert_eq(empty.step(0, false, false), "measure")
+  assert_eq(empty.step(0, false, false), "write")
+  assert_eq(empty.amount, 0)
+  assert_eq(empty.step(0, false, false), "fsync")
+  assert_eq(empty.step(0, false, false), "close")
+  let fd = new_transfer(false, false, 3, false, callback_writer=true)
+  assert_eq(fd.step(0, false, false), "write")
+  assert_eq(fd.step(0, false, false), "write")
+  assert_eq(fd.position, 0)
+  assert_eq(fd.amount, 3)
+  assert_eq(fd.step(3, false, false), "done")
+  let owned = new_transfer(false, true, 0, true, callback_writer=true)
+  assert_eq(owned.step(0, false, false), "open")
+  assert_eq(owned.step(0, false, false), "measure")
+  assert_eq(owned.step(0, true, false), "close")
 }
 
 ///|
@@ -181,6 +214,24 @@ test "directory operations queue reads before close and reject sync overlap" {
 }
 
 ///|
+test "directory drains deep queues of buffered results iteratively" {
+  let directory = Directory::new()
+  let mut completed = 0
+  let read = fn() {
+    completed += 1
+    directory.finish()
+  }
+  assert_eq(directory.reserve(false, false, read), "ready")
+  for _ in 0..<4096 {
+    assert_eq(directory.reserve(false, false, read), "queued")
+  }
+  directory.finish()
+  assert_eq(completed, 4096)
+  assert_false(directory.busy)
+  assert_false(directory.draining)
+}
+
+///|
 test "copy decisions precede filesystem mutations" {
   assert_eq(copy_step(2, 0, false, true, true, true, false), "descendant")
   assert_eq(copy_step(1, 1, true, false, true, true, false), "same")
@@ -243,6 +294,12 @@ test "Utf8Stream preserves a split Unicode character" {
 ///|
 test "Utf8Stream close and flush order" {
   assert_eq(writer_step(1, 2, false, false, false, false, false), "idle")
+  assert_eq(writer_step(2, 2, false, false, false, false, false), "idle")
+  assert_eq(
+    writer_step(2, 2, false, false, false, false, false, submitted=true),
+    "write",
+  )
+  assert_eq(writer_step(3, 2, false, false, false, false, false), "write")
   assert_eq(writer_step(1, 2, false, false, false, true, false), "write")
   assert_eq(writer_step(1, 2, false, false, false, false, true), "write")
   assert_eq(writer_step(1, 2, false, true, false, false, true), "close")

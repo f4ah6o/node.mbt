@@ -1,22 +1,23 @@
 ///|
 /// Utf8Stream counts buffered string code units separately from the byte
 /// count reported by an OS write. Buffer mode uses bytes for both.
+/// Use JS number arithmetic for the full uint32 range of queue limits.
 #external
 priv type WritePart
 
 ///|
 priv struct WritePiece {
   data : WritePart
-  width : Int32
+  width : Double
 }
 
 ///|
 priv struct WriterQueue {
   mut queue : @queue.Queue[WritePiece]
-  minimum : Int32
-  limit : Int32
-  batch : Int32
-  mut length : Int32
+  minimum : Double
+  limit : Double
+  batch : Double
+  mut length : Double
 }
 
 ///|
@@ -25,7 +26,7 @@ priv struct WriterQueue {
 fn WriterQueue::restore(
   self : WriterQueue,
   data : WritePart,
-  width : Int32,
+  width : Double,
 ) -> Unit {
   let queue = @queue.Queue([{ data, width, }])
   self.queue.transfer(queue)
@@ -35,9 +36,9 @@ fn WriterQueue::restore(
 
 ///|
 fn WriterQueue::new(
-  minimum : Int32,
-  limit : Int32,
-  batch : Int32,
+  minimum : Double,
+  limit : Double,
+  batch : Double,
 ) -> WriterQueue {
   { queue: @queue.Queue([]), minimum, limit, batch, length: 0, }
 }
@@ -46,8 +47,8 @@ fn WriterQueue::new(
 fn WriterQueue::offer(
   self : WriterQueue,
   part : WritePart,
-  width : Int32,
-  active : Int32,
+  width : Double,
+  active : Double,
 ) -> Bool {
   if self.limit > 0 && width > self.limit - self.length - active {
     return false
@@ -62,7 +63,7 @@ fn WriterQueue::offer(
 ///|
 fn WriterQueue::take(self : WriterQueue) -> FixedArray[WritePart] {
   let parts = []
-  let mut used = 0
+  let mut used = 0.0
   while self.queue.peek() is Some(piece) {
     if used > 0 && piece.width > self.batch - used {
       break
@@ -77,13 +78,14 @@ fn WriterQueue::take(self : WriterQueue) -> FixedArray[WritePart] {
 
 ///|
 fn writer_step(
-  length : Int32,
-  minimum : Int32,
+  length : Double,
+  minimum : Double,
   writing : Bool,
   destroyed : Bool,
   reopening : Bool,
   flushing : Bool,
   ending : Bool,
+  submitted~ : Bool = false,
 ) -> String {
   if writing {
     return "wait"
@@ -96,7 +98,10 @@ fn writer_step(
   if reopening {
     return "open"
   }
-  if length > 0 && (flushing || ending || length >= minimum) {
+  // A direct write starts at the threshold. When a file opens or a previous
+  // batch finishes, an exactly full buffer waits for another write or flush.
+  if length > 0 &&
+    (flushing || ending || length > minimum || (submitted && length == minimum)) {
     return "write"
   }
   if flushing {
@@ -157,12 +162,12 @@ fn written_prefix(text : String, count : Int32) -> Int32 {
 
 ///|
 extern "js" fn bind_writer(
-  create : (Int32, Int32, Int32) -> WriterQueue,
-  offer : (WriterQueue, WritePart, Int32, Int32) -> Bool,
-  restore : (WriterQueue, WritePart, Int32) -> Unit,
+  create : (Double, Double, Double) -> WriterQueue,
+  offer : (WriterQueue, WritePart, Double, Double) -> Bool,
+  restore : (WriterQueue, WritePart, Double) -> Unit,
   take : (WriterQueue) -> FixedArray[WritePart],
-  length : (WriterQueue) -> Int32,
-  next : (WriterQueue, Bool, Bool, Bool, Bool, Bool) -> String,
+  length : (WriterQueue) -> Double,
+  next : (WriterQueue, Bool, Bool, Bool, Bool, Bool, Bool) -> String,
   prefix : (String, Int32) -> Int32,
   retry : (String, Double, Double) -> Bool,
   flush_error : (String) -> Bool,
@@ -179,8 +184,17 @@ fn install_writer() -> Unit {
     WriterQueue::restore,
     WriterQueue::take,
     q => q.length,
-    (q, busy, destroyed, reopen, flush, ending) => {
-      writer_step(q.length, q.minimum, busy, destroyed, reopen, flush, ending)
+    (q, busy, destroyed, reopen, flush, ending, submitted) => {
+      writer_step(
+        q.length,
+        q.minimum,
+        busy,
+        destroyed,
+        reopen,
+        flush,
+        ending,
+        submitted~,
+      )
     },
     written_prefix,
     writer_retry,

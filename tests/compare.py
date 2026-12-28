@@ -1507,7 +1507,22 @@ CASES["inline"] = {
 }
 CASES["temporal"] = runpy.run_path(str(ROOT / "tests/temporal/cases.py"))["CASES"]
 CASES["sqlite"] = runpy.run_path(str(ROOT / "tests/sqlite/cases.py"))["CASES"]
+for name in ("lifetime", "promises", "warnings", "resume", "workers"):
+    CASES["async"]["timers-" + name] = {
+        "main.cjs": (ROOT / "tests/timers" / (name + ".cjs")).read_text(encoding="utf-8"),
+    }
+# The fixture asserts the complete warning sequence without the process ID.
+CASES["async"]["timers-warnings"]["__flags__"] = ["--no-warnings"]
+for flag in ("--async-context-frame", "--no-async-context-frame"):
+    CASES["async"]["timers-" + flag[2:]] = {
+        "main.cjs": (ROOT / "tests/timers/context.cjs").read_text(encoding="utf-8"),
+        "__flags__": ["--expose-internals", flag],
+    }
 CASES["options"] = runpy.run_path(str(ROOT / "tests/loader/options.py"))["CASES"]
+CASES["options"]["trace-sync-io"] = {
+    "main.cjs": (ROOT / "tests/loader/trace-sync-io.cjs").read_text(encoding="utf-8"),
+    "__timeout__": 15,
+}
 CASES["rejections"] = runpy.run_path(str(ROOT / "tests/loader/rejections.py"))["CASES"]
 CASES["resolution"] = runpy.run_path(str(ROOT / "tests/loader/cases.py"))["CASES"]
 CASES["typescript"] = runpy.run_path(str(ROOT / "tests/loader/typescript.py"))["CASES"]
@@ -1519,7 +1534,8 @@ CASES["ipc"].update(runpy.run_path(str(ROOT / "tests/loader/cluster.py"))["IPC"]
 for name in (
     "kdf-inputs", "kdf-errors", "kdf-lifecycle", "kdf-workers", "scrypt",
     "digest-aliases", "digest-stream", "random-views", "random-callbacks", "random-validation",
-    "web-digest", "web-derivation", "web-aes", "web-keygen", "web-getters",
+    "web-digest", "web-derivation", "web-aes", "web-keygen", "web-getters", "web-public",
+    "cipher-state", "cipher-stream", "cipher-options",
 ):
     CASES["crypto"][name] = {
         "main.cjs": (ROOT / "tests/crypto" / (name + ".cjs")).read_text(encoding="utf-8"),
@@ -1527,7 +1543,7 @@ for name in (
     }
 # Observe the warning objects in the fixture without the PID-dependent
 # process prefix used by the default stderr warning renderer.
-for name in ("digest-stream", "web-digest", "web-aes"):
+for name in ("digest-stream", "web-digest", "web-aes", "cipher-options"):
     CASES["crypto"][name]["__flags__"] = ["--no-warnings"]
 for name in ("stdio-positions", "stdio-pipes", "stdio-incomplete"):
     CASES["ipc"][name] = {

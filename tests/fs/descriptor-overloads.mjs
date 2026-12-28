@@ -84,4 +84,20 @@ invalid(['read', 'write', 'readv', 'writev'], [
   [null, Buffer.alloc(2), 0, 1, 0], [-1, null], [null, 2], [1, { buffer: null }, 1],
   [0, 'bad', 2, 2, 1], [0, 0, 1, 2, 1], [1, Buffer.alloc(1), 0, 1, 0]
 ]);
+// The JS overloads and binding validators can expose the same code and
+// message but different Error.prototype.toString results.
+for (const method of ['read', 'write', 'readv', 'writev', 'close', 'fsync', 'fstat']) {
+  const data = method.endsWith('v') ? [[Buffer.alloc(1)]] :
+    method === 'read' || method === 'write' ? [Buffer.alloc(1), 0, 1, null] : [];
+  for (const fd of [-1, 'bad', 1.5, 2 ** 31, null]) {
+    for (const sync of [true, false]) {
+      const name = sync ? method + 'Sync' : method;
+      const args = sync ? data : [...data, () => assert.fail('invalid fd was submitted')];
+      assert.throws(() => fs[name](fd, ...args), error => {
+        print(name, fd, error.code, String(error));
+        return true;
+      });
+    }
+  }
+}
 console.log('done');

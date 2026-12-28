@@ -81,6 +81,53 @@ test "worker web storage flags preserve the file and enable switch" {
 }
 
 ///|
+test "worker Navigator options preserve order for inherited and explicit flags" {
+  for inherited in [false, true] {
+    let applied = []
+    let errors = []
+    let _ = worker_flags(
+      [
+        "--no_experimental_global_navigator", "--experimental-global-navigator",
+        "--no-experimental-global-navigator=false",
+      ],
+      inherited,
+      flag => applied.push(flag),
+      error => errors.push(error),
+      _ => (),
+    )
+    assert_eq(applied, [
+      "--no-experimental-global-navigator", "--experimental-global-navigator",
+      "--no-experimental-global-navigator",
+    ])
+    assert_eq(errors, [])
+  }
+}
+
+///|
+test "worker module detection and explicit input type are independent" {
+  for inherited in [false, true] {
+    let applied = []
+    let invalid = []
+    let visible = worker_flags(
+      [
+        "--no_experimental_detect_module", "--input-type", "module",
+        "--experimental-detect-module=false", "--no-experimental-detect-module",
+      ],
+      inherited,
+      flag => applied.push(flag),
+      error => invalid.push(error),
+      _ => (),
+    )
+    assert_eq(visible, 5)
+    assert_eq(invalid, [])
+    assert_eq(applied, [
+      "--no-experimental-detect-module", "--experimental-detect-module",
+      "--no-experimental-detect-module", "--input-type=module",
+    ])
+  }
+}
+
+///|
 test "worker boolean switches ignore inline text and preserve polarity" {
   let args = []
   let bad = []
@@ -186,4 +233,36 @@ test "worker invalid input types are rejected before any thread is created" {
     "--input-type must be \"module\",\"commonjs\", \"module-typescript\" or \"commonjs-typescript\"",
     "--input-type= requires an argument", "--disable-warning requires an argument",
   ])
+}
+
+///|
+test "worker synchronous I/O tracing follows the last flag" {
+  let applied = []
+  let errors = []
+  let _ = worker_flags(
+    ["--trace_sync_io", "--no-trace-sync-io", "--trace-sync-io"],
+    false,
+    flag => applied.push(flag),
+    error => errors.push(error),
+    _ => (),
+  )
+  assert_eq(applied, ["--trace-sync-io", "--no-trace-sync-io", "--trace-sync-io"])
+  assert_eq(errors, [])
+}
+
+///|
+test "worker async context flags accept inherited and explicit settings" {
+  for inherited in [false, true] {
+    let applied = []
+    let errors = []
+    let _ = worker_flags(
+      ["--no-async-context-frame", "--async_context_frame"],
+      inherited,
+      flag => applied.push(flag),
+      error => errors.push(error),
+      _ => (),
+    )
+    assert_eq(applied, ["--no-async-context-frame", "--async-context-frame"])
+    assert_eq(errors, [])
+  }
 }

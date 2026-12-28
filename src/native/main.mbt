@@ -64,6 +64,8 @@ fn Engine::run(self : Engine) -> Int {
   if !self.stopped() {
     ignore(invoke(self, b"start"))
     self.checkpoint()
+    // Includes beforeExit even if the loop starts without native handles.
+    ignore(invoke(self, b"enterLoop"))
   }
   while !self.stopped() {
     if !self.alive() {
@@ -83,14 +85,18 @@ fn Engine::run(self : Engine) -> Int {
       let n = invoke(self, b"beginCheck")
       for i = 0; i < n && !self.stopped(); i = i + 1 {
         ignore(invoke(self, b"immediate"))
-        self.checkpoint()
+        if invoke(self, b"timerInterrupted") == 0 || i + 1 == n {
+          self.checkpoint()
+        }
       }
     }
     if !self.stopped() {
       let n = invoke(self, b"beginTimers")
       for i = 0; i < n && !self.stopped(); i = i + 1 {
         ignore(invoke(self, b"timer"))
-        self.checkpoint()
+        if invoke(self, b"timerInterrupted") == 0 || i + 1 == n {
+          self.checkpoint()
+        }
       }
     }
   }

@@ -10,6 +10,7 @@ priv enum Stage {
   Opening
   Aborting
   Sizing
+  Measuring
   Reading
   CheckingOverflow
   Writing
@@ -24,7 +25,7 @@ priv struct Transfer {
   own : Bool
   flush : Bool
   synchronous : Bool
-  chunked_writer : Bool
+  callback_writer : Bool
   mut stage : Stage
   mut total : Int32
   mut position : Int32
@@ -39,15 +40,15 @@ fn new_transfer(
   own : Bool,
   size : Int32,
   flush : Bool,
-  synchronous? : Bool = false,
-  chunked_writer? : Bool = true,
+  synchronous~ : Bool = false,
+  callback_writer~ : Bool = false,
 ) -> Transfer {
   {
     reading,
     own,
     flush,
     synchronous,
-    chunked_writer,
+    callback_writer,
     stage: Pending,
     total: size,
     position: 0,
@@ -127,7 +128,14 @@ fn Transfer::step(
       self.stage = Sizing
       return "fstat"
     }
-    Sizing => {
+    Opening if self.callback_writer => {
+      // The caller may resize the source view before open completes.
+      // Query its length after the fd is ours, so a throwing getter
+      // follows the same close protocol as other transfer failures.
+      self.stage = Measuring
+      return "measure"
+    }
+    Sizing | Measuring => {
       if result > 2147483647.0 {
         return "tooLarge"
       }
@@ -142,12 +150,17 @@ fn Transfer::step(
       }
       self.position += result.to_int()
       // fstat reports the complete file size. A borrowed descriptor may
-      // start partway through it. Async reads can finish on a short tail.
-      // Synchronous adapters support partial reads and retry until EOF.
+      // start partway through it. FileHandle can finish on a short tail.
+      // Sync and callback adapters retry until the next read reaches EOF.
       if self.total > 0 &&
         (
           self.position >= self.total ||
-          (!self.own && !self.synchronous && result < self.amount.to_double())
+          (
+            !self.own &&
+            !self.synchronous &&
+            !self.borrowed_callback &&
+            result < self.amount.to_double()
+          )
         ) {
         return self.finish()
       }
@@ -161,7 +174,9 @@ fn Transfer::step(
       return "overflow"
     }
     Writing => {
-      if result == 0.0 {
+      // Callback writes report a partial completion even for zero bytes.
+      // The public adapter retries with the same offset and remainder.
+      if result == 0.0 && !self.callback_writer {
         return "noProgress"
       }
       self.position += result.to_int()
@@ -179,7 +194,11 @@ fn Transfer::step(
         return "probe"
       }
       if self.capacity < 0 {
-        if self.synchronous { 8192 } else { 65536 }
+        if self.synchronous {
+          8192
+        } else {
+          65536
+        }
       } else if self.synchronous {
         self.capacity - self.position
       } else {
@@ -192,10 +211,16 @@ fn Transfer::step(
     }
     return "read"
   }
-  if self.position < self.total {
+  // fs.writeFile on a borrowed fd or a flushed path still submits one
+  // fs.write for an empty input, which can report a descriptor error.
+  let initial_write = match self.stage {
+    Pending | Measuring => self.callback_writer
+    _ => false
+  }
+  if self.position < self.total || initial_write {
     self.stage = Writing
     let remaining = self.total - self.position
-    self.amount = if self.synchronous || !self.chunked_writer {
+    self.amount = if self.synchronous || self.callback_writer {
       remaining
     } else {
       remaining.min(FILE_CHUNK_SIZE)

@@ -27,7 +27,9 @@ fn worker_flags(
     match key {
       "--expose-internals" => expose_internals = true
       "--no-expose-internals" => expose_internals = false
-      "--trace-warnings"
+      "--trace-sync-io"
+      | "--no-trace-sync-io"
+      | "--trace-warnings"
       | "--no-trace-warnings"
       | "--trace-deprecation"
       | "--no-trace-deprecation"
@@ -56,6 +58,12 @@ fn worker_flags(
       | "--no-experimental-eventsource"
       | "--experimental-websocket"
       | "--no-experimental-websocket"
+      | "--experimental-global-navigator"
+      | "--no-experimental-global-navigator"
+      | "--async-context-frame"
+      | "--no-async-context-frame"
+      | "--experimental-detect-module"
+      | "--no-experimental-detect-module"
       | "--network-family-autoselection"
       | "--no-network-family-autoselection"
       | "--enable-network-family-autoselection"

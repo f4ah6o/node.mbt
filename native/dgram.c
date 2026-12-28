@@ -129,7 +129,7 @@ static JSValue udp_bind(JSContext *ctx, JSValueConst self, int argc, JSValueCons
     struct sockaddr_storage addr;
     if (!s || nm_net_parse_address(ctx, argv[1], argv[2], &addr, 1) < 0) return JS_EXCEPTION;
     unsigned flags = JS_ToBool(ctx, argv[3]) ? UV_UDP_REUSEADDR : 0;
-    if (addr.ss_family == AF_INET6 && JS_ToBool(ctx, argv[4])) flags |= UV_UDP_IPV6ONLY;
+    if (JS_ToBool(ctx, argv[4])) flags |= UV_UDP_IPV6ONLY;
     int rc = uv_udp_bind(&s->udp, (struct sockaddr *)&addr, flags);
     if (rc < 0) return JS_Throw(ctx, nm_error(ctx, rc, "bind", NULL));
     s->bound = 1;
@@ -247,8 +247,8 @@ static JSValue udp_setting(JSContext *ctx, JSValueConst self, int argc, JSValueC
         else if (!s->bound) rc = UV_EBADF;
         else rc = uv_udp_recv_start(&s->udp, allocate, received);
         if (rc == UV_EALREADY) rc = 0;
-    } else if (!strcmp(key, "recv")) rc = uv_recv_buffer_size(handle, &value);
-    else if (!strcmp(key, "send")) rc = uv_send_buffer_size(handle, &value);
+    } else if (!strcmp(key, "recv")) rc = value < 0 ? UV_EINVAL : uv_recv_buffer_size(handle, &value);
+    else if (!strcmp(key, "send")) rc = value < 0 ? UV_EINVAL : uv_send_buffer_size(handle, &value);
     else if (!strcmp(key, "ttl")) rc = uv_udp_set_ttl(&s->udp, value);
     else if (!strcmp(key, "count")) value = (int32_t)uv_udp_get_send_queue_count(&s->udp);
     else if (!strcmp(key, "size")) value = (int32_t)uv_udp_get_send_queue_size(&s->udp);

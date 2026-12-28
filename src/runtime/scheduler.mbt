@@ -22,6 +22,8 @@ priv struct Scheduler {
   mut sequence : Int32
   mut refs : Int32
   mut immediate_refs : Int32
+  mut warned_nan : Bool
+  mut warned_negative : Bool
 }
 
 ///|
@@ -52,6 +54,26 @@ fn Scheduler::new() -> Scheduler {
     sequence: 0,
     refs: 0,
     immediate_refs: 0,
+    warned_nan: false,
+    warned_negative: false,
+  }
+}
+
+///|
+/// Preserve fractional delays on the handle. Only scheduling rounds them.
+/// Overflow is reported each time. NaN and negative values are reported
+/// independently, once per event loop, across both timer interfaces.
+fn Scheduler::duration_warning(self : Scheduler, delay : Double) -> String {
+  if delay > 2147483647.0 {
+    "TimeoutOverflowWarning"
+  } else if delay < 0.0 && !self.warned_negative {
+    self.warned_negative = true
+    "TimeoutNegativeWarning"
+  } else if delay.is_nan() && !self.warned_nan {
+    self.warned_nan = true
+    "TimeoutNaNWarning"
+  } else {
+    ""
   }
 }
 
@@ -161,11 +183,12 @@ extern "js" fn publish_scheduler(
   timer : () -> Unit,
   refs : () -> Int32,
   immediate_refs : () -> Int32,
+  duration_warning : (Double) -> String,
 ) -> Unit =
-  #| (enqueue,ticks,needsTicks,schedule,reference,cancel,hasRefs,delay,beginCheck,immediate,due,timer,refs,immediateRefs) => {
+  #| (enqueue,ticks,needsTicks,schedule,reference,cancel,hasRefs,delay,beginCheck,immediate,due,timer,refs,immediateRefs,durationWarning) => {
   #|   const R = globalThis.__nodeMbt;
   #|   Object.assign(R, {enqueue,ticks,needsTicks,schedule,reference,cancel,hasRefs,beginCheck,immediate,timer,
-  #|     refs, immediateRefs, delay: () => delay(R.host.now()), beginTimers: () => due(R.host.now())});
+  #|     refs, immediateRefs, durationWarning, delay: () => delay(R.host.now()), beginTimers: () => due(R.host.now())});
   #| }
 
 ///|
@@ -186,6 +209,7 @@ fn install_scheduler() -> Unit {
     () => s.dispatch(s.ready),
     () => s.refs,
     () => s.count_immediates(),
+    delay => s.duration_warning(delay),
   )
 }
 
@@ -217,4 +241,19 @@ test "cancelled and unreferenced resources disappear from loop counts" {
   assert_eq(s.refs, 1)
   ignore(s.remove(b))
   assert_eq(s.refs, 0)
+}
+
+///|
+test "duration warning suppression is shared within a loop only" {
+  let s = Scheduler::new()
+  assert_eq(s.duration_warning(0.0), "")
+  assert_eq(s.duration_warning(0.75), "")
+  assert_eq(s.duration_warning(-1.0), "TimeoutNegativeWarning")
+  assert_eq(s.duration_warning(-3.0), "")
+  assert_eq(s.duration_warning(0.0 / 0.0), "TimeoutNaNWarning")
+  assert_eq(s.duration_warning(0.0 / 0.0), "")
+  assert_eq(s.duration_warning(2147483647.0), "")
+  assert_eq(s.duration_warning(2147483648.0), "TimeoutOverflowWarning")
+  assert_eq(s.duration_warning(2147483649.0), "TimeoutOverflowWarning")
+  assert_eq(Scheduler::new().duration_warning(-1.0), "TimeoutNegativeWarning")
 }

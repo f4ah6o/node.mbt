@@ -38,8 +38,9 @@ pub fn install() -> Unit {
     retryable,
     read_size,
     read_storage,
-    (reading, own, size, flush, synchronous, chunked_writer) =>
-      new_transfer(reading, own, size, flush, synchronous~, chunked_writer~),
+    (reading, own, size, flush, synchronous, callback_writer) => {
+      new_transfer(reading, own, size, flush, synchronous~, callback_writer~)
+    },
     Transfer::bound_read,
     Transfer::step,
     task => task.amount,

@@ -14,13 +14,26 @@ if (process.argv[2] !== 'child') {
   process.stdout.write(result.stdout);
 } else {
   const { internalBinding } = require('internal/test/binding');
-  const { getDirents, realpathCacheKey, stringToFlags } = require('internal/fs/utils');
+  const { getDirents, getValidatedFd, realpathCacheKey, stringToFlags } = require('internal/fs/utils');
   const { assertEncoding, getOptions, preprocessSymlinkDestination } = require('internal/fs/utils');
+  const { validateCpOptions } = require('internal/fs/utils');
+  const copy = validateCpOptions(Object.freeze({ force: false }));
+  assert.equal(copy.force, false);
+  assert.equal(copy.mode, 0);
+  assert.equal(validateCpOptions().force, true);
+  assert.equal(validateCpOptions().mode, undefined);
   const defaults = Object.freeze({ encoding: 'utf8', flag: 'r' });
   assert.equal(getOptions(undefined, defaults), defaults);
   assert.deepEqual(getOptions('latin1', defaults), { encoding: 'latin1', flag: 'r' });
   assert.throws(() => assertEncoding('buffer'), { code: 'ERR_INVALID_ARG_VALUE' });
   assert.equal(getOptions('buffer').encoding, 'buffer');
+  assert.equal(getValidatedFd(-0), 0);
+  for (const fd of [null, -1, NaN, 1.25, 2 ** 31]) {
+    assert.throws(() => getValidatedFd(fd, 'custom.fd'), error => {
+      assert.match(String(error), /\[ERR_\w+\]: .*"custom\.fd"/);
+      return true;
+    });
+  }
   const link = Buffer.from('../target');
   assert.equal(preprocessSymlinkDestination(link, 'dir', 'child/link'), link);
   const { fs: constants } = internalBinding('constants');

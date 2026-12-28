@@ -17,6 +17,7 @@ CASES = {
     "worker": (),
     "console": ("--trace-event-categories", "node.console"),
     "files": (),
+    "whole": (),
     "async": (),
     "warnings": ("--no-warnings",),
     "flush": (),
@@ -74,6 +75,14 @@ def validate(data, variant, pid, candidate):
         timer = next(t for t in selected if t["name"] == "Timeout" and t["ph"] == "b")
         parent = next(t for t in selected if t["name"] == "trace-fixture")
         check(int(parent["id"], 16) == timer["args"]["data"]["triggerAsyncId"], "invalid trigger")
+    elif variant == "whole":
+        expected = ["write", "read", "write", "read", "read", "write"]
+        check(names == [("node,node.fs,node.fs.async", op, phase)
+                        for op in expected for phase in ("b", "e")],
+              "missing, split or reordered whole-file operation")
+        for begin, end in zip(selected[::2], selected[1::2]):
+            check(begin["id"] == end["id"] and begin["args"] == end["args"] == {},
+                  "unpaired whole-file operation or unexpected arguments")
     elif variant == "files":
         pairs = selected[9:]
         check(len(selected) == 21 and [row["ph"] for row in selected[:9]] == list("BEBEBEXXX"),

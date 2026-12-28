@@ -41,6 +41,11 @@ python3 -B tests/worker/limits.py --out "$out/limits.json"
   転送前後とブロードキャスト受信時に `async_hooks` や `process` から見えるポートを照合します。
   [realm-close.cjs](cases/realm-close.cjs) は VM 間で 2 回移動したポートの通知、参照順、移動先への配送を、
   [realm-close-gc.cjs](cases/realm-close-gc.cjs) は閉鎖後の非同期リソースの破棄とラッパーの回収を確かめます。
+  [navigator.cjs](cases/navigator.cjs) と [navigator-internal.cjs](cases/navigator-internal.cjs)
+  はメインスレッドと Worker での言語・プラットフォーム・ロックの同一性、getter の型検証、
+  `--expose-internals` を指定した場合の初期化とプラットフォーム名の変換を検証します。
+  [navigator-flags.cjs](cases/navigator-flags.cjs) はグローバルのオン・オフを制御するフラグについて、
+  `NODE_OPTIONS` と Worker の `execArgv` による継承と上書きを確認します。
   [port-inspection.cjs](cases/port-inspection.cjs) は転送・閉鎖時に `util.inspect.custom` から
   見える参照状態とユーザー属性を、[port-referencing.cjs](cases/port-referencing.cjs) は
   受信開始・停止と `ref()`・`unref()` の呼び出し順、配送中のポート一覧を検証します。
@@ -64,8 +69,26 @@ python3 -B tests/worker/limits.py --out "$out/limits.json"
   初期化と取り消し、通常起動時の内部モジュールへのアクセス制限を確認します。
   [event-internals.cjs](cases/event-internals.cjs) は `--expose-internals` で起動し、
   ポートと共通の `NodeEventTarget` が Web 形式のリスナーを呼ぶ直前にイベントを作ることを検証します。
+  [events-once.cjs](cases/events-once.cjs) は `events.once()` の解決順とエラー時の解除順、
+  Web リスナーが伝播を止めた場合の通知とポートの中断を比較します。
+  [events-iterator.cjs](cases/events-iterator.cjs) は `events.on()` の一時停止と再開、
+  閉鎖後のデータの読み出し、待機中のエラー、ポートの終了と非同期の登録解除を検証します。
   [worker-environment-data.cjs](cases/worker-environment-data.cjs) も同じオプションで起動し、
   Worker 側での内部モジュールの可視性と、合成した環境データの引き継ぎ、変更の独立性を検証します。
+  [cli-options.cjs](cases/cli-options.cjs) は親から引き継いだ起動オプションと Worker の明示指定、
+  `internal/options` の起動時の値、変更後の復元、GC の利用可否を照合します。
+  [module-detection.cjs](cases/module-detection.cjs) は `--no-experimental-detect-module` のときの
+  文字列評価、ファイルのエントリ、`require()` と `import()` の違いを確認します。
+  [exit-hooks.cjs](cases/exit-hooks.cjs) は `exit` 内で終了コードを変更する場合を比較します。
+  未処理例外、Promise の拒否、例外ハンドラー自身の失敗について、親の `exit` までに届いた
+  ユーザーのメッセージ、エラーと最終コードを照合します。
+  [error-properties.cjs](cases/error-properties.cjs) は未処理例外の親への伝達について、
+  独自の例外クラス、属性と共有参照、`AggregateError`、`cause` の循環、
+  `stack` の取得が失敗したときに例外自体が置き換わらないことを検証します。
+  [error-clone.cjs](cases/error-clone.cjs) は同じ値を `structuredClone()`、ポート、Worker で複製し、
+  データ属性と getter の評価順、共有参照、循環する `cause`、`AggregateError` の扱いを比較します。
+  [domexception.cjs](cases/domexception.cjs) は `DOMException` のオプション、定数、サブクラス、
+  複製対象の属性、復元後の名前・メッセージ・スタックを検証します。
   [directed-options.cjs](cases/directed-options.cjs) は `postMessageToThread()` の待ち時間の検証、
   待ち時間がゼロでも届くメッセージ、宛先が存在しないときの転送元バッファの状態を比較します。
   [messageevent-init.cjs](cases/messageevent-init.cjs) は `MessageEvent` の文字列変換、

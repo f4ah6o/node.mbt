@@ -1,0 +1,25 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const api = require('internal/navigator');
+const { getNavigatorPlatform: platform, kInitialize } = api;
+assert.equal(api.Navigator, Navigator);
+assert.equal(api.navigator, navigator);
+assert.equal(platform(process.arch, process.platform), navigator.platform);
+assert.equal(platform('arm64', 'darwin'), 'MacIntel');
+assert.equal(platform('x64', 'win32'), 'Win32');
+assert.equal(platform('ia32', 'linux'), 'Linux i686');
+assert.equal(platform('riscv64', 'linux'), 'Linux riscv64');
+assert.equal(platform('x64', 'openbsd'), 'OpenBSD amd64');
+assert.equal(platform('ia32', 'freebsd'), 'FreeBSD i386');
+assert.equal(platform('ia32', 'sunos'), 'SunOS i86pc');
+assert.equal(platform('riscv64', 'haiku'), 'Haiku riscv64');
+assert.throws(() => new Navigator(Symbol('kInitialize')), { code: 'ERR_ILLEGAL_CONSTRUCTOR' });
+const custom = new Navigator(kInitialize);
+assert.notEqual(custom, navigator);
+assert.equal(custom.locks, navigator.locks);
+Object.defineProperty(custom, 'language', { value: 'synthetic' });
+assert.deepEqual(custom.languages, ['synthetic']);
+assert.ok(Object.isFrozen(custom.languages));
+assert.notEqual(custom.languages, navigator.languages);
+console.log('navigator factories', Object.keys(api).join());

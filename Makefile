@@ -165,9 +165,9 @@ DISABLED_ARGS += --disable typescript
 endif
 
 # Ensure ordering matches original bootstrap expectations where crypto/zlib/intl/tls precede http/web/loader
-JS_LIB_FULL := lib/buffer.js lib/events.js lib/path.js lib/process.js lib/trace_events.js \
+JS_LIB_FULL := lib/buffer.js lib/events.js lib/path.js lib/process.js lib/timers.js lib/trace_events.js \
 	lib/async_hooks.js lib/domain.js lib/utilities.js lib/stream.js \
-	$(if $(filter 1,$(NM_FEAT_TLS)),lib/crypto.js lib/webcrypto.js,) lib/readline.js \
+	$(if $(filter 1,$(NM_FEAT_TLS)),lib/crypto.js lib/crypto_stream.js lib/webcrypto.js,) lib/readline.js \
 	$(if $(filter 1,$(NM_FEAT_ZLIB)),lib/zlib.js lib/zlib_iter.js,) lib/fs.js \
 	$(if $(filter 1,$(NM_FEAT_ZLIB)),lib/zip.js,) lib/stream_iter.js \
 	$(if $(filter 1,$(NM_FEAT_INTL)),lib/temporal.js,) lib/platform.js \
@@ -280,7 +280,7 @@ build/host.o: build/flags.stamp
 build/net.o build/dgram.o build/child.o: native/net.h
 build/tls.o build/x509.o: native/x509.h
 build/x509.o: native/x509_private.h
-build/crypto.o: native/crypto_work.h native/crypto_kdf.h native/crypto_web.h native/crypto_keygen.h native/crypto_cipher.h native/x509.h
+build/crypto.o: native/crypto_work.h native/crypto_kdf.h native/crypto_web.h native/crypto_keygen.h native/crypto_cipher.h native/crypto_stream.h native/x509.h
 
 build/%.o: native/%.c native/host.h .deps/ready build/flags.stamp | build
 	$(CC) $(CPPFLAGS) $(ADAPTER_CFLAGS) -Wall -Wextra -Wno-unused-parameter -Werror=implicit-function-declaration -c $< -o $@

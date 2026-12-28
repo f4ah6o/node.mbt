@@ -2,6 +2,7 @@
  * private loop so it cannot accidentally re-enter application callbacks. */
 #include "host.h"
 #include "net.h"
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -212,6 +213,14 @@ static void write_done(uv_write_t *req, int status) {
     free(write);
 }
 
+static int try_ipc_write(uv_stream_t *stream, const uv_buf_t *buffer, uv_stream_t *transfer) {
+    if (!transfer) return uv_try_write(stream, buffer, 1);
+    // The runtime can load a system libuv older than the build headers.
+    typedef int (*try_write2_fn)(uv_stream_t *, const uv_buf_t[], unsigned int, uv_stream_t *);
+    try_write2_fn fn = (try_write2_fn)dlsym(RTLD_DEFAULT, "uv_try_write2");
+    return fn ? fn(stream, buffer, 1, transfer) : UV_ENOSYS;
+}
+
 static int send_bytes(Channel *s, JSValueConst bytes, JSValueConst cb, uv_stream_t *transfer) {
     JSContext *ctx = s->child->ctx;
     size_t size;
@@ -220,12 +229,39 @@ static int send_bytes(Channel *s, JSValueConst bytes, JSValueConst cb, uv_stream
     if (size > UINT_MAX) return UV_ENOBUFS;
     Write *write = malloc(sizeof(*write) + size);
     if (!write) return UV_ENOMEM;
+    // Reserve the request first so a partial write can queue its suffix.
+    uv_stream_t *stream = (uv_stream_t *)&s->pipe;
+    uv_stream_t *send_handle = transfer;
+    if (size && s->index == s->child->ipc && !s->child->synchronous &&
+        uv_stream_get_write_queue_size(stream) == 0) {
+        uv_buf_t buf = uv_buf_init((char *)data, (unsigned int)size);
+        int sent = try_ipc_write(stream, &buf, transfer);
+        if (sent > 0) {
+            if ((size_t)sent == size) {
+                free(write);
+                if (!transfer) return sent;
+                // Descriptor sends complete as native requests, even if
+                // sendmsg accepted the complete frame in the current poll.
+                nm_net_sent(transfer);
+                JSValue success = JS_NULL;
+                nm_enqueue(ctx, cb, 1, &success);
+                return 0;
+            }
+            // The first byte carried the descriptor. Retain the transfer
+            // reference for write_done, but never attach it to the suffix.
+            send_handle = NULL;
+            data += sent;
+            size -= sent;
+        } else if (sent < 0 && sent != UV_EAGAIN && sent != UV_ENOSYS) {
+            free(write);
+            return sent;
+        }
+    }
     if (size) memcpy(write->data, data, size);
     write->cb = JS_DupValue(ctx, cb);
     write->transfer = transfer;
     write->buffer = uv_buf_init(write->data, size);
-    int rc = uv_write2(&write->request, (uv_stream_t *)&s->pipe, &write->buffer, 1,
-                       transfer, write_done);
+    int rc = uv_write2(&write->request, stream, &write->buffer, 1, send_handle, write_done);
     if (rc < 0) {
         JS_FreeValue(ctx, write->cb);
         free(write);
@@ -487,6 +523,8 @@ static JSValue child_control(JSContext *ctx, JSValueConst self, int argc, JSValu
             }
             rc = send_bytes(s, argv[3], argv[4], transfer);
             if (rc < 0 && transfer) nm_net_sent(transfer);
+            if (rc > 0) return JS_NewInt32(ctx, rc);
+            if (rc < 0 && n == c->ipc) return JS_Throw(ctx, nm_error(ctx, rc, "write", NULL));
         } else if (op == 6) {
             return JS_NewFloat64(ctx, (double)uv_stream_get_write_queue_size((uv_stream_t *)&s->pipe));
         } else if (op == 7 && argc >= 4) {

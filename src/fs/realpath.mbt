@@ -90,7 +90,7 @@ fn install_realpath() -> Unit {
   bind_realpath(
     Realpath::new,
     Realpath::next,
-    cursor => { cursor.hard[cursor.current] = true },
+    cursor => cursor.hard[cursor.current] = true,
     Realpath::follow,
     cursor => cursor.path,
   )

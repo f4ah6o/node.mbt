@@ -61,10 +61,13 @@ static JSValue save_cursor(JSContext *ctx, uv_dir_t *value) {
 
 typedef struct FsRequest FsRequest;
 
-/* Some operations require system calls with no equivalent in libuv 1.48.
- * Queue those on the same worker pool, retaining the usual fs completion. */
+/* Operations with no direct libuv equivalent share its worker pool and the
+ * usual fs completion. A path read can return bytes or hand an fd back to
+ * the event loop for the chunked protocol. */
 typedef struct {
     uv_work_t work;
+    enum { FS_RESULT_DEFAULT, FS_RESULT_BYTES, FS_RESULT_FD } result;
+    uint64_t size;
 #ifdef __linux__
     struct statfs value;
 #endif
@@ -417,6 +420,7 @@ static int fs_decode(FsRequest *r, const char *name, int argc, JSValueConst *arg
         {"close",     UV_FS_CLOSE,     "fG"},
         {"read",      UV_FS_READ,      "flo"},
         {"write",     UV_FS_WRITE,     "fwo"},
+        {"readFileJob",  UV_FS_CUSTOM, "pabM"},
         {"writeFileJob", UV_FS_CUSTOM, "pabw"},
         {"access",    UV_FS_ACCESS,    "pa"},
         {"fsync",     UV_FS_FSYNC,     "f"},
@@ -585,21 +589,35 @@ static void times_work(uv_work_t *work) {
 }
 #endif
 
-/* A whole-file write submitted as one job has no externally held fd.
- * Keep the open, all short-write retries and the close on this worker.
- * The path and bytes were copied on the submitting thread by fs_decode. */
+/* Paths and write data are already copied by fs_decode. Keep the descriptor
+ * private to this worker unless a read explicitly hands it back. */
+static int job_open(FsRequest *r, int mode) {
+    uv_fs_t operation;
+    int fd = uv_fs_open(NULL, &operation, r->path, r->a, mode, NULL);
+    uv_fs_req_cleanup(&operation);
+    if (fd < 0) r->req.result = fd;
+    return fd;
+}
+
+static void job_close(FsRequest *r, int fd, int status) {
+    uv_fs_t operation;
+    int rc = uv_fs_close(NULL, &operation, fd, NULL);
+    uv_fs_req_cleanup(&operation);
+    if (status >= 0 && rc < 0) {
+        r->name = "close";
+        status = rc;
+    }
+    r->req.result = status;
+}
+
 static void write_file_work(uv_work_t *work) {
     FsRequest *r = work->data;
-    uv_fs_t operation;
-    int fd = uv_fs_open(NULL, &operation, r->path, r->a, r->b, NULL);
-    uv_fs_req_cleanup(&operation);
-    if (fd < 0) {
-        r->req.result = fd;
-        return;
-    }
+    int fd = job_open(r, r->b);
+    if (fd < 0) return;
 
     r->name = "write";
     int status = 0;
+    uv_fs_t operation;
     const size_t limit = 256u * 1024u * 1024u;
     for (size_t offset = 0; offset < r->data.len;) {
         size_t left = r->data.len - offset;
@@ -612,18 +630,81 @@ static void write_file_work(uv_work_t *work) {
         }
         offset += (size_t)n;
     }
-    int rc = uv_fs_close(NULL, &operation, fd, NULL);
+    job_close(r, fd, status);
+}
+
+static void hand_off_read(FsRequest *r, int fd, uint64_t size) {
+    r->custom->result = FS_RESULT_FD;
+    r->custom->size = size;
+    r->req.result = fd;
+}
+
+static void read_file_work(uv_work_t *work) {
+    FsRequest *r = work->data;
+    int fd = job_open(r, 0666);
+    if (fd < 0) return;
+
+    uv_fs_t operation;
+    r->name = "fstat";
+    int status = uv_fs_fstat(NULL, &operation, fd, NULL);
+    int regular = !status && S_ISREG(operation.statbuf.st_mode);
+    uint64_t size = regular ? operation.statbuf.st_size : 0;
     uv_fs_req_cleanup(&operation);
-    if (!status && rc < 0) {
-        r->name = "close";
-        status = rc;
+    if (status < 0) {
+        job_close(r, fd, status);
+        return;
     }
-    r->req.result = status;
+    if (!regular || size > (uint64_t)r->b) {
+        hand_off_read(r, fd, size);
+        return;
+    }
+
+    /* A regular file with reported size zero can still produce bytes.
+     * Bound each syscall and never grow beyond the JS whole-file limit. */
+    r->name = "read";
+    size_t used = 0, capacity = size ? (size_t)size : 65536;
+    char *data = malloc(capacity);
+    if (!data) status = UV_ENOMEM;
+    while (!status) {
+        if (used == capacity) {
+            if (size) break;
+            if (capacity == INT_MAX) {
+                free(data);
+                hand_off_read(r, fd, (uint64_t)INT_MAX + 1);
+                return;
+            }
+            size_t next = capacity > INT_MAX / 2 ? INT_MAX : capacity * 2;
+            char *larger = realloc(data, next);
+            if (!larger) { status = UV_ENOMEM; break; }
+            data = larger;
+            capacity = next;
+        }
+        const size_t limit = 256u * 1024u * 1024u;
+        size_t available = capacity - used;
+        uv_buf_t part = uv_buf_init(data + used, (unsigned)(available < limit ? available : limit));
+        int n = uv_fs_read(NULL, &operation, fd, &part, 1, -1, NULL);
+        uv_fs_req_cleanup(&operation);
+        if (n <= 0) { status = n; break; }
+        used += (size_t)n;
+    }
+    r->data = uv_buf_init(data, (unsigned)capacity);
+    r->custom->result = FS_RESULT_BYTES;
+    job_close(r, fd, status < 0 ? status : (int)used);
+}
+
+/* Only the event-loop thread changes the dispatch type. Cancellation can
+ * inspect it while the worker is still running. Reuse the normal open path
+ * for fd tracking, including shutdown before JS receives the result. */
+static void custom_result(FsRequest *r) {
+    if (r->req.result < 0) return;
+    if (r->custom->result == FS_RESULT_FD) r->op = UV_FS_OPEN;
+    if (r->custom->result == FS_RESULT_BYTES) r->op = UV_FS_READ;
 }
 
 static void custom_done(uv_work_t *work, int status) {
     FsRequest *r = work->data;
     if (status < 0) r->req.result = status;
+    custom_result(r);
     fs_done(&r->req);
 }
 
@@ -634,6 +715,7 @@ static int custom_submit(FsRequest *r, uv_loop_t *loop, uv_fs_cb cb, uv_work_cb 
     work->data = r;
     if (cb) return uv_queue_work(loop, work, fn, custom_done);
     fn(work);
+    custom_result(r);
     return (int)r->req.result;
 }
 
@@ -642,9 +724,11 @@ static int fs_submit(FsRequest *r, uv_loop_t *loop, uv_fs_cb cb) {
     const char *p = r->path;
     q->data = r;
     switch (r->op) {
-    case UV_FS_CUSTOM:
+    case UV_FS_CUSTOM: {
+        uv_work_cb fn = !strcmp(r->name, "readFileJob") ? read_file_work : write_file_work;
         r->name = "open";
-        return custom_submit(r, loop, cb, write_file_work);
+        return custom_submit(r, loop, cb, fn);
+    }
     case UV_FS_OPEN:
         if (r->no_links) return custom_submit(r, loop, cb, open_work);
         return uv_fs_open(loop, q, p, r->a, r->b, cb);
@@ -868,7 +952,8 @@ static JSValue fs_value(FsRequest *r, int status) {
     case UV_FS_MKSTEMP: {
         int64_t lease = r->managed ? ++lease_sequence : 0;
         if (fs_track_open(ctx, status, lease) < 0) return JS_EXCEPTION;
-        if (r->op == UV_FS_OPEN && !lease) return JS_NewInt32(ctx, status);
+        int handoff = r->custom && r->custom->result == FS_RESULT_FD;
+        if (r->op == UV_FS_OPEN && !lease && !handoff) return JS_NewInt32(ctx, status);
         JSValue file = JS_NewObjectProto(ctx, JS_NULL);
         if (JS_IsException(file)) {
             fs_track_close(ctx, status, lease);
@@ -877,6 +962,7 @@ static JSValue fs_value(FsRequest *r, int status) {
         }
         JS_SetPropertyStr(ctx, file, "fd", JS_NewInt32(ctx, status));
         if (lease) JS_SetPropertyStr(ctx, file, "lease", JS_NewInt64(ctx, lease));
+        if (handoff) JS_SetPropertyStr(ctx, file, "size", JS_NewFloat64(ctx, (double)r->custom->size));
         if (r->op == UV_FS_MKSTEMP)
             JS_SetPropertyStr(ctx, file, "path", fs_name(ctx, q->path, r->raw));
         return file;

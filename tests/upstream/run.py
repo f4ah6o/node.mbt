@@ -74,11 +74,19 @@ def sha(file):
     return h.hexdigest()
 
 
+SERIAL_DIRS = {"sequential", "pummel"}
+
+
 def source_path(name, spec):
     directory = spec.get("directory", "parallel")
-    if directory not in {"parallel", "module-hooks", "es-module", "async-hooks"} or Path(name).name != name:
+    # Directories can contain different tests with the same basename.
+    # Preserve all existing identifiers and qualify serial test IDs.
+    leaf = Path(name).name
+    expected = f"{directory}/{leaf}" if directory in SERIAL_DIRS else leaf
+    if (directory not in {"parallel", "module-hooks", "es-module", "async-hooks", *SERIAL_DIRS}
+            or not leaf or leaf in {".", ".."} or name != expected):
         raise ValueError(f"Unreviewed source location: {directory}/{name}")
-    return f"{directory}/{name}"
+    return f"{directory}/{leaf}"
 
 
 # Test helpers are source files, not separately executed cases.
@@ -93,8 +101,15 @@ def prepare(archive, destination, tests):
     if sha(archive) != SHA:
         raise ValueError(f"Use the unmodified nodejs.org/dist/{VERSION}/{ARCHIVE}")
     wanted = {source_path(key, spec) for key, spec in tests.items()} | {"fixtures/" + key for key in FIXTURES}
-    helpers = ASYNC_HOOKS_HELPERS if any(
+    helpers = dict(ASYNC_HOOKS_HELPERS) if any(
         spec.get("directory") == "async-hooks" for spec in tests.values()) else {}
+    if "test-crypto-authenticated.js" in tests:
+        helpers["fixtures/aead-vectors.js"] = "336456ce59114a8648725577bf4980535d3f4bd8c7d467f3efa6e3772f3cd3ec"
+    if "sequential/test-fs-stat-sync-overflow.js" in tests:
+        helpers["fixtures/test-fs-stat-sync-overflow.js"] = (
+            "0b2a5a155db5f2bbcb236a28e12d51ecdbe99267bed024b1b1b208d20df4d364")
+    if "sequential/test-stream2-fs.js" in tests:
+        helpers["fixtures/x1024.txt"] = "49abd65bbf7f7e40c7055093ed2e3fd75f2f602f2c5fcf955c213e3135eb03f7"
     wanted.update(helpers)
     hashes = {}
     prefix = f"node-{VERSION}/test/"
@@ -322,7 +337,8 @@ def classify(a, b, diff):
 
 
 def exercise(source, spec, opts):
-    name = source.name
+    directory = spec.get("directory")
+    name = f"{directory}/{source.name}" if directory in SERIAL_DIRS else source.name
     row = dict(name=name, **spec)
     flags = [arg for line in source.read_text().splitlines() if line.startswith("// Flags:")
              for arg in line.split()[2:]]
@@ -357,6 +373,17 @@ def exercise(source, spec, opts):
         return dict(row, reference=left, candidate=right, status=classify(left, right, diff), differences=diff)
 
 
+def scheduled(tests, compare, jobs):
+    """Finish all ordinary jobs before the sequential and pummel tests."""
+    ordinary, sequential = [], []
+    for name, spec in tests.items():
+        (sequential if spec.get("directory") in SERIAL_DIRS else ordinary).append(name)
+    with ThreadPoolExecutor(max_workers=jobs) as executor:
+        yield from executor.map(compare, ordinary)
+    for name in sequential:
+        yield compare(name)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--node", type=Path, default=os.getenv("NODE26", shutil.which("node")))
@@ -385,15 +412,14 @@ def main():
     with tempfile.TemporaryDirectory(prefix="node-mbt-node-source-") as tmp:
         tree = Path(tmp)
         report["source_sha256"] = prepare(opts.archive, tree, tests)
-        with ThreadPoolExecutor(max_workers=opts.jobs) as executor:
-            def compare(name):
-                return exercise(tree / "test" / source_path(name, tests[name]), tests[name], opts)
-            for row in executor.map(compare, tests):
-                report["tests"].append(row)
-                if row["status"] != "PASS":
-                    print(row["status"], row["name"], row.get("differences", []), flush=True)
-                if len(report["tests"]) % 20 == 0:
-                    opts.out.write_text(json.dumps(report, ensure_ascii=False) + "\n")
+        def compare(name):
+            return exercise(tree / "test" / source_path(name, tests[name]), tests[name], opts)
+        for row in scheduled(tests, compare, opts.jobs):
+            report["tests"].append(row)
+            if row["status"] != "PASS":
+                print(row["status"], row["name"], row.get("differences", []), flush=True)
+            if len(report["tests"]) % 20 == 0:
+                opts.out.write_text(json.dumps(report, ensure_ascii=False) + "\n")
     if report["runtime_sha256"] != sha(opts.runtime):
         raise RuntimeError("Runtime changed during the run")
     report["summary"] = dict(Counter(t["status"] for t in report["tests"]))

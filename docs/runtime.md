@@ -104,12 +104,39 @@ Node-API の外部 Latin-1 文字列と外部 UTF-16 文字列は、呼び出し
 - HMR 用 3 モジュール: `internal/bootstrap/realm`（`internalBinding('modules')` のみに限定）、`internal/modules/package_json_reader`、`internal/modules/esm/module_map`（実 `ResolveCache`）
 - 既定モード、`--no-addons` によるネイティブ拡張の拒否、および公開 Node-API 経路の挙動は変更しません。
 
+## タイマーと非同期コンテキスト
+
+[タイマー](../lib/timers.js) の予約、期限順の取り出し、イベントループを維持する参照数は [MoonBit のスケジューラー](../src/runtime/scheduler.mbt) で管理します。
+`setTimeout()` と `setInterval()` は Timeout、`setImmediate()` は Immediate を返します。Timeout には `refresh()` と数値への変換があり、両方の種類で `ref()`、`unref()`、`hasRef()`、`[Symbol.dispose]()` が使えます。
+遅延時間の NaN と負数に対する警告は、通常のタイマーと Promise 版で共有し、それぞれ最初の1回だけ発行します。32ビット符号付き整数の上限を超えた場合は毎回警告します。
+
+`node:timers/promises` のタイマーと scheduler.wait は AbortSignal と ref 指定に対応します。中断時は AbortError の cause に中断理由が入ります。
+非同期コンテキストは既定で有効です。`--no-async-context-frame` では AsyncLocalStorage の従来形式でタイマーに値を関連付けます。CLI、NODE_OPTIONS、Worker の execArgv で切り替えられます。
+
+```sh
+python3 tests/compare.py --node "$NODE26" --out /tmp/node-mbt-async.json async
+python3 tests/upstream/run.py --node "$NODE26" --group timers --out /tmp/node-mbt-timers.json
+```
+
+## 同期 I/O の追跡
+
+`--trace-sync-io` を指定すると、起動時のスクリプトと直後の nextTick・Promise の処理を終えてから、同期 API の利用を標準エラーに表示します。
+`--no-trace-sync-io` で無効にできます。環境変数 NODE_OPTIONS と Worker の execArgv でも指定できます。
+ファイル操作、プロセスの同期起動、暗号処理の同期ジョブ、圧縮処理で利用します。内部のフレームとソース位置には実行エンジンによる違いがあります。
+非同期の読み書きを調べるには `--trace-event-categories=node.fs.async` を使います。一括のファイル操作では、個々のシステムコールではなくジョブ単位で開始と終了を記録します。
+
 ## 暗号処理と非同期ジョブ
 
 通常版の `node:crypto` は OpenSSL のプロバイダーを使います。`getHashes()` に出る別名や `getFips()` の値は有効なプロバイダーに依存します。
 `pbkdf2` と `hkdf` は引数の部分ビューを含めて呼び出し時に入力を確保し、libuv のワーカープールで処理します。コールバックは呼び出し元のイベントループで実行します。
 `pbkdf2Sync` は Buffer、`hkdfSync` は ArrayBuffer を返します。非同期版の成功コールバックの第2引数も同じ型です。
 HKDF の info は最大 1,024 バイトで、出力長はダイジェストの長さの 255 倍までです。QuickJS の ArrayBuffer 上限を超える長さはネイティブ整数に変換する前に拒否します。
+
+[Cipheriv と Decipheriv](../lib/crypto_stream.js) は、OpenSSL の EVP コンテキストをインスタンスごとに持ちます。
+`getCiphers()` と `getCipherInfo()` は使用中のプロバイダーから方式、別名、モード、鍵長などを取得します。
+`update()` と `final()` のほか、Transform ストリームとしても利用できます。復号中の出力は、認証が成功するまで信頼できません。
+認証付き暗号では `final()` の正常終了を確認してから平文を利用してください。CCM の復号は空のメッセージでも `update()` の呼び出しが必要です。
+CryptoKey の利用時には、生成・インポート時に指定した AES の方式と encrypt または decrypt の用途を確認します。
 
 乱数の生成にも OpenSSL を使います。`randomFill` はビューの内部のオフセット、長さ、要素幅を使い、処理結果は所有元のループで反映します。長さゼロのコールバックは同期的に実行します。
 `randomInt` では、読み出し中のバッファと非同期の補充先を分けています。Web Crypto の `getRandomValues` は共有・サイズ変更可能なバッファを受け付けず、1回の呼び出しで 65,536 バイトまで処理します。
@@ -121,7 +148,7 @@ HKDF の info は最大 1,024 バイトで、出力長はダイジェストの�
 
 [Web Crypto](../lib/webcrypto.js) では、ダイジェスト、PBKDF2 と HKDF、HMAC、AES、対応する鍵の生成・複製・入出力を実装しています。
 AES-GCM と AES-OCB は認証が成功したあとで復号結果を渡します。鍵の利用権限は、JavaScript から変更できる metadata とは別に保存します。
-非対称鍵は生成と SPKI・PKCS8 の出力を中心に対応しており、すべての署名・暗号化・鍵共有の処理をサポートしているわけではありません。
+非対称鍵は生成、getPublicKey による公開鍵の取得と SPKI・PKCS8 の出力に対応しています。すべての署名・暗号化・鍵共有の処理をサポートしているわけではありません。
 プロバイダーが SHAKE だけに対応する環境での cSHAKE は、関数名とカスタマイズ文字列がいずれも空の場合に限ります。
 非抽出の CryptoKey から KeyObject への変換は引き続き拒否します。
 

@@ -24,12 +24,13 @@ typedef struct {
     unsigned char bytes[];
 } Secret;
 
-static JSClassID digest_class, secret_class;
+static JSClassID digest_class, secret_class, stream_cipher_class;
 static uv_once_t once = UV_ONCE_INIT;
 
 static void register_classes(void) {
     JS_NewClassID(&digest_class);
     JS_NewClassID(&secret_class);
+    JS_NewClassID(&stream_cipher_class);
 }
 
 static void finalize_secret(JSRuntime *rt, JSValue obj) {
@@ -356,14 +357,20 @@ static JSValue crypto_hash_names(JSContext *ctx, JSValueConst self, int argc, JS
     return a.list;
 }
 
+#include "crypto_stream.h"
+
 int nm_install_crypto(JSContext *ctx, JSValueConst host) {
     uv_once(&once, register_classes);
     JSRuntime *rt = JS_GetRuntime(ctx);
     const JSClassDef def = {.class_name = "Digest", .finalizer = finalize_digest};
+    const JSClassDef stream_cipher = {.class_name = "CipherBase", .finalizer = finalize_stream_cipher};
     const JSClassDef secret = {.class_name = "SecretKey", .finalizer = finalize_secret};
+    if (!JS_IsRegisteredClass(rt, stream_cipher_class) && JS_NewClass(rt, stream_cipher_class, &stream_cipher) < 0) return -1;
     if (!JS_IsRegisteredClass(rt, digest_class) && JS_NewClass(rt, digest_class, &def) < 0) return -1;
     if (!JS_IsRegisteredClass(rt, secret_class) && JS_NewClass(rt, secret_class, &secret) < 0) return -1;
     const struct { const char *name; JSCFunction *fn; int argc; } methods[] = {
+        {"cipherOpen", cipher_open, 7}, {"cipherStep", cipher_step, 4},
+        {"cipherInfo", cipher_info, 1}, {"cipherNames", cipher_names, 0},
         {"digestBegin", digest_begin, 2}, {"digestStep", digest_step, 3},
         {"secretKey", secret_key, 1}, {"secretGenerate", secret_generate, 1},
         {"secretSize", secret_size, 1}, {"keyPair", crypto_keypair, 5},
