@@ -83,6 +83,15 @@ python3 tests/compare.py --node "$NODE26" --out /tmp/node-mbt-loader.json option
 `--experimental-test-module-mocks` で `node:test` のモジュール差し替えを有効にできます。
 `NODE_OPTIONS` から指定できる引数は `process.allowedNodeEnvironmentFlags` にあります。
 
+### 環境ファイル
+
+`--env-file=ファイル` は起動時に環境変数を読み込みます。複数のファイルに同じキーがあれば後の値を採用します。親から渡された値は空文字列でも維持します。
+`--env-file-if-exists` では、ファイルが見つからないときに標準エラーに通知して処理を続けます。
+起動時に読み込んだ `NODE_OPTIONS` は通常の許可リストに従います。設定ファイルは信頼できるものを使用してください。
+node.mbt ではスクリプト名より前のオプションだけを起動設定として読みます。Node.js v26.15.0 がスクリプト引数内の同名の指定も探索する場合には差があります。
+`process.loadEnvFile(path)` は実行中に未設定の変数を追加します。パス省略時はカレントディレクトリの `.env` を読み、起動オプションは再処理しません。
+文字列の解析だけを行う場合は `node:util` の `parseEnv` が使えます。
+
 ## ネイティブ拡張
 
 `require()` と `process.dlopen()` は Node-API の C ABI を使う拡張を読み込みます。

@@ -181,7 +181,7 @@ JS_LIB_FULL := lib/buffer.js lib/events.js lib/path.js lib/process.js lib/warnin
 	lib/histogram.js $(if $(filter 1,$(NM_FEAT_WASM)),lib/wasm.js,) lib/worker.js \
 	$(if $(filter 1,$(NM_FEAT_ADDON)),lib/addon.js,) lib/websocket.js lib/eventsource.js \
 	lib/test.js lib/test_cli.js lib/performance.js \
-	$(if $(filter 1,$(NM_FEAT_AMARO)),lib/typescript.js,) lib/options.js lib/hooks.js lib/loader.js
+	$(if $(filter 1,$(NM_FEAT_AMARO)),lib/typescript.js,) lib/options.js lib/env_file.js lib/hooks.js lib/loader.js
 
 JS_SRC := $(shell find src/runtime src/addon src/sqlite src/wasm src/console src/repl src/serialization src/diagnostics src/readline src/stream src/path src/buffer src/fs src/utilities src/net src/http src/web src/tls src/worker src/http2 src/async_hooks src/zlib src/temporal -name '*.mbt' -o -name moon.pkg)
 

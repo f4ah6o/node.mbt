@@ -51,6 +51,7 @@ extern const uint8_t nm_bootstrap[], nm_bootstrap_end[];
 extern const uint8_t nm_amaro[], nm_amaro_end[];
 #endif
 extern char **environ;
+extern void nm_qjs_clear_kept(JSRuntime *rt);
 
 #if NM_COMPRESS_ASSETS
 static uint8_t *nm_inflate_asset(const uint8_t *src, size_t src_len, size_t *out_len) {
@@ -790,7 +791,15 @@ int32_t nm_invoke(Engine *e, moonbit_bytes_t stage) {
         exception(e);
         // Distinguish a callback that unwound into the uncaught handler
         // from a tick drain or beforeExit that completed normally.
-        if (atom == e->atom_ticks || (length == 10 && !memcmp(raw, "beforeExit", 10))) rc = -1;
+        if (atom == e->atom_ticks) {
+            // A caught nextTick error ends this checkpoint without
+            // executing the remaining Promise jobs. Drop its WeakRef
+            // roots after, not during, the uncaught exception handler.
+            if (!e->stopped) nm_qjs_clear_kept(e->rt);
+            rc = -1;
+        } else if (length == 10 && !memcmp(raw, "beforeExit", 10)) {
+            rc = -1;
+        }
     }
     JS_FreeValue(e->ctx, result);
     return rc;

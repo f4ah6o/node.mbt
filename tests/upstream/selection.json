@@ -636,6 +636,134 @@
     "group": "child-process",
     "sha256": "565e8b9fad8f04778f27e5796e9436ed7946ebc116883f6cdb778f0d62b3a51e"
   },
+  "test-cluster-advanced-serialization.js": {
+    "group": "child-process",
+    "sha256": "3673d94a582b256766920414b007bffaf55223d53ecd0767b3a00b259a8d677f"
+  },
+  "test-cluster-basic.js": {
+    "group": "net-loopback",
+    "sha256": "e8dfe86f00ad06221fe3ce5b6e4b4de4c51ca2e338ce7e015e7edf016a5edef8"
+  },
+  "test-cluster-call-and-destroy.js": {
+    "group": "child-process",
+    "sha256": "8712dcf35dd5decfb8f2f11cf6e824c50c75e146ad0d9e405196044c597d5d4b"
+  },
+  "test-cluster-cwd.js": {
+    "group": "child-process",
+    "sha256": "c228422ba0eb0b7d8282b06a9917cb77d7036764da14a8bef0dcfc47dc18fa23"
+  },
+  "test-cluster-disconnect-before-exit.js": {
+    "group": "child-process",
+    "sha256": "ab50408ba7cc1f5bd24ddb2dd8c715afa21a9cc04ee45c91d982fffa45a4e501"
+  },
+  "test-cluster-disconnect-exitedAfterDisconnect-race.js": {
+    "group": "child-process",
+    "sha256": "2ef29ebba2b866a8d161133c2c769ba2b479fde0d6f6dc210d71ddf74b6874b4"
+  },
+  "test-cluster-disconnect-idle-worker.js": {
+    "group": "child-process",
+    "sha256": "03af1580106736a238139b2b52fbb3701366183c338a6520d8cad5a2409740cb"
+  },
+  "test-cluster-disconnect-with-no-workers.js": {
+    "group": "child-process",
+    "sha256": "22e2c326751d30b733531566545bd89f3d74a2eb8f8b72c47619bf48e336a9dd"
+  },
+  "test-cluster-fork-env.js": {
+    "group": "child-process",
+    "sha256": "1896ff5ec6f03d3bb723e73d503d839750453b20699056e2552a5e53dbff7054"
+  },
+  "test-cluster-fork-stdio.js": {
+    "group": "child-process",
+    "sha256": "686b09542ece18a62e9339a1bbb45d4e641e76be99497f78590b98d4dbdb68e2"
+  },
+  "test-cluster-invalid-message.js": {
+    "group": "child-process",
+    "sha256": "8aa4f9b67b87012fd180cb7d6a430a121a7d2bae164f2f6e485f6d815c189cc5"
+  },
+  "test-cluster-kill-disconnect.js": {
+    "group": "child-process",
+    "sha256": "1a49883dbb4b37887303dba9654a92269fde96b92b05a562d2deaaae10540bd8"
+  },
+  "test-cluster-net-listen-backlog.js": {
+    "group": "net-loopback",
+    "sha256": "8f1c14877fa7f1c64aeaf7411b49c79b8d353b0906d940c65ba88239fb48fc92"
+  },
+  "test-cluster-rr-domain-listen.js": {
+    "group": "net-loopback",
+    "sha256": "d9e8827ade6803b391a3a6115e83e9665af5db1490b809d9ce7b51ae1f9d0af4"
+  },
+  "test-cluster-setup-primary-argv.js": {
+    "group": "child-process",
+    "sha256": "8937d9f285364353d1d2b2e6094e042db57e47c8fd7f0b843983f713d3107c2f"
+  },
+  "test-cluster-setup-primary-cumulative.js": {
+    "group": "child-process",
+    "sha256": "5b06d9a66e3f7bc97cb14fa986cc5718bb10479b943f62c307e6a1fa0d55fd9e"
+  },
+  "test-cluster-setup-primary-emit.js": {
+    "group": "child-process",
+    "sha256": "96e3240897543b36a32ecdbf7dd9bc5a353c252a6b617c589bf4422c5273eaa5"
+  },
+  "test-cluster-setup-primary-multiple.js": {
+    "group": "child-process",
+    "sha256": "5a234201296b1a7d8690ea19b7f389c82047a934a5de3ae9f9b35f4b06a13318"
+  },
+  "test-cluster-setup-primary.js": {
+    "group": "child-process",
+    "sha256": "ce38f42203eae0e160c6af52dad60d2820b2ab55175693b80199f862a731742f"
+  },
+  "test-cluster-worker-constructor.js": {
+    "group": "child-process",
+    "sha256": "ae5455a3a3c25705321240d6e4b0bda5629ac4b5710995dd71916df33e880cf4"
+  },
+  "test-cluster-worker-death.js": {
+    "group": "child-process",
+    "sha256": "c1db96dbd2240b4f1ca26784633ce639e25252251fb0953edb374db7bb5b1630"
+  },
+  "test-cluster-worker-destroy.js": {
+    "group": "child-process",
+    "sha256": "31a458167b24f242198373626516620b9fd998dbfff4b6d6e456b6f4a9416733"
+  },
+  "test-cluster-worker-disconnect.js": {
+    "group": "net-loopback",
+    "sha256": "73dbf5eeb0392423d1506badce47c83ddda3426fbbcd825c61c306bdcad2a236"
+  },
+  "test-cluster-worker-events.js": {
+    "group": "child-process",
+    "sha256": "9171230482b50e6f6d8dc1f591ad055757fffcf0398333775356a6b68ad7f048"
+  },
+  "test-cluster-worker-exit.js": {
+    "group": "net-loopback",
+    "sha256": "3d10044c966d284296c2a389d432d7e6d902d0878b2bbf594caf9c8eb87cacd9"
+  },
+  "test-cluster-worker-forced-exit.js": {
+    "group": "child-process",
+    "sha256": "4776f2d11ef48c21e59ad8d4e24836cfebfecbf35d33a24b2d2e566baf0c5c30"
+  },
+  "test-cluster-worker-init.js": {
+    "group": "child-process",
+    "sha256": "b718495f4df972458eb691e26fa30134fafe6a3d356d797df6e9e4ec83306106"
+  },
+  "test-cluster-worker-isconnected.js": {
+    "group": "child-process",
+    "sha256": "1448031dc80bf0ec83457b43ffe118c102df808bb4a7b1911f3c1e256d98e35b"
+  },
+  "test-cluster-worker-isdead.js": {
+    "group": "child-process",
+    "sha256": "6ecba013c98519fcc14d77d670ca992fd73ec4c67ee4a07abe0218d9b60bf642"
+  },
+  "test-cluster-worker-kill-signal.js": {
+    "group": "net-loopback",
+    "sha256": "834c0f02b6c7e0a8d3197596caed71a41acd8dfa7550f728830af0a3aea690a3"
+  },
+  "test-cluster-worker-kill.js": {
+    "group": "net-loopback",
+    "sha256": "dfbf249864b1e979d53fde8d95a6728fb3c21b98a0efe3b7095487c8ffe770a5"
+  },
+  "test-cluster-worker-wait-server-close.js": {
+    "group": "net-loopback",
+    "sha256": "70f184144c7a30d2a689fae33e21d78706579f3d1ac65fb786a33491692426af"
+  },
   "test-common-expect-warning.js": {
     "group": "process",
     "sha256": "b9fd9137d3ca13eee6a992d7d247fcf77018aacccd92f295b9a0dcde3f2dd0db"
@@ -1227,6 +1355,13 @@
   "test-domexception-subclass.js": {
     "group": "utilities",
     "sha256": "33a4885b2ffb1db1422cbd99fe8d6f3d18cdb34df2e89cbafc452288f8787b79"
+  },
+  "test-dotenv.js": {
+    "group": "process",
+    "sha256": "65140f3b20cedb11b6cc0275b26ed438097a0568030dfa05f6d0c52be1f723f7",
+    "project_fixtures": [
+      "dotenv"
+    ]
   },
   "test-env-var-no-warnings.js": {
     "group": "process",
@@ -6378,6 +6513,34 @@
     "group": "stream",
     "sha256": "b81379f46ff58cf8044a19dbf38d0b688ad9d9af711eb79004b2d32db15f700f"
   },
+  "test-webworker-blob-module-url.js": {
+    "group": "worker",
+    "sha256": "3b6ae63ba9fc618e7226a45161f4aad6eb83667a87a15506acf0dfeaec689a0a"
+  },
+  "test-webworker-importscripts-conversion.js": {
+    "group": "worker",
+    "sha256": "f7d5960a37803c2485efcb591409ceb792a4126969ad68d197d000e25b6a8fff"
+  },
+  "test-webworker-postmessage-lifecycle.js": {
+    "group": "worker",
+    "sha256": "314e7ab0099a514d519a63a75b6ed618ccd89f44f69661c9728bfe80f476d64e"
+  },
+  "test-webworker-postmessage-overloads.js": {
+    "group": "worker",
+    "sha256": "2885e39bd4094db52228808e768e4d77a21c24492e1a3b8d60dd1e3182998a36"
+  },
+  "test-webworker-ref-unref.js": {
+    "group": "worker",
+    "sha256": "843edf52f96124cea3ca3fc9d1ed0756ed365ceec2c4c47d0d26294804ec0f86"
+  },
+  "test-webworker-typescript-disabled.js": {
+    "group": "worker",
+    "sha256": "b2aba40bca8296fda9dae7689114f4864ea53e6c7f766eefebb7fc4d5e2dea0b"
+  },
+  "test-webworker-typescript.js": {
+    "group": "worker",
+    "sha256": "f7742dcae6634b973eb2ac90d4e10d628de5627fa07a4eadab2286158f6c82e5"
+  },
   "test-whatwg-encoding-custom-api-basics.js": {
     "group": "buffer",
     "sha256": "1a8091be6a227aaba700d86a377fbf130f924a9a80bf507bdabab640dacc51ff"
@@ -6874,6 +7037,10 @@
   "test-worker-safe-getters.js": {
     "group": "worker",
     "sha256": "4e969a8438c52676688672101b412ab56863c761f01cc1fb28a4507b37a1dee6"
+  },
+  "test-worker-spec-differences.js": {
+    "group": "worker",
+    "sha256": "af4e85d154a962cdcd34e9c59a35743f9a78fe1d0dee30353d3d2390b9be7fa0"
   },
   "test-worker-stdio-flush-inflight.js": {
     "group": "worker",

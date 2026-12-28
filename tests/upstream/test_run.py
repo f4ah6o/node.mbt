@@ -148,6 +148,18 @@ class TestFsReadfileStdoutComparison(unittest.TestCase):
             self.assertEqual(upstream_run.classify(reference, swapped, diff), "DIFF")
 
 
+class ReviewedFlagsTests(unittest.TestCase):
+    def test_environment_file_pair(self):
+        approved = ["--env-file", "test/fixtures/dotenv/valid.env"]
+        spec = {"project_fixtures": ["dotenv"]}
+        self.assertTrue(upstream_run.reviewed_flags(approved, spec))
+        self.assertFalse(upstream_run.reviewed_flags(approved, {}))
+        for other in [approved[:1], approved[1:], list(reversed(approved)),
+                      ["--env-file", "../file"], ["--env-file=.env"],
+                      approved + ["--no-warnings"]]:
+            self.assertFalse(upstream_run.reviewed_flags(other, spec))
+
+
 class SequentialSelectionTests(unittest.TestCase):
     def test_same_basename(self):
         filename = "test-fs-watch.js"

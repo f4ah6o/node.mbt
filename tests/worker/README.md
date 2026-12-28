@@ -46,6 +46,16 @@ python3 -B tests/worker/limits.py --out "$out/limits.json"
   `--expose-internals` を指定した場合の初期化とプラットフォーム名の変換を検証します。
   [navigator-flags.cjs](cases/navigator-flags.cjs) はグローバルのオン・オフを制御するフラグについて、
   `NODE_OPTIONS` と Worker の `execArgv` による継承と上書きを確認します。
+  [web-worker-flags.cjs](cases/web-worker-flags.cjs) は `--experimental-web-worker` の有効化と
+  無効化、`process.execArgv` を変更した後も起動時の設定を引き継ぐことを検証します。
+  [web-worker-entry.cjs](cases/web-worker-entry.cjs) は classic と module の読み込み、グローバルの型、
+  `importScripts()` の解決順、Blob のメディア型とオブジェクト URL の破棄を確認します。
+  [web-worker-conditions.cjs](cases/web-worker-conditions.cjs) は一時ディレクトリにパッケージを作成し、
+  専用 Worker の import とそこから起動した通常のスレッドの require が選ぶエントリを比較します。
+  [web-worker-message.cjs](cases/web-worker-message.cjs) はポートとバッファを往復させ、
+  転送リストの評価順、受信側の同一参照、メッセージの順序と転送済みバッファの長さを確かめます。
+  [web-worker-lifecycle.cjs](cases/web-worker-lifecycle.cjs) はメッセージ処理中に `terminate()` を呼ぶ場合と
+  読み込み失敗時を扱い、終了後もメッセージを検証して転送元を無効にすることを確認します。
   [port-inspection.cjs](cases/port-inspection.cjs) は転送・閉鎖時に `util.inspect.custom` から
   見える参照状態とユーザー属性を、[port-referencing.cjs](cases/port-referencing.cjs) は
   受信開始・停止と `ref()`・`unref()` の呼び出し順、配送中のポート一覧を検証します。
@@ -138,6 +148,8 @@ python3 -B tests/worker/limits.py --out "$out/limits.json"
 
 ## 既知の差
 
+- `--experimental-web-worker` の専用 Worker はローカルのファイルとデータ URL、
+  メモリ上の Blob から起動できます。`node:module` の非同期フック登録用 `register()` は未対応です。
 - `moveMessagePortToContext()` で移動元のラッパーだけが残ったとき、独立版では参照状態を表示し、
   明示的な `close()` を受け付けます。このラッパーだけではイベントループを維持せず、
   到達できなくなると回収します。対照では明示的に閉じるまで保持される場合があります。

@@ -60,6 +60,8 @@ fn worker_flags(
       | "--no-experimental-eventsource"
       | "--experimental-websocket"
       | "--no-experimental-websocket"
+      | "--experimental-web-worker"
+      | "--no-experimental-web-worker"
       | "--experimental-global-navigator"
       | "--no-experimental-global-navigator"
       | "--async-context-frame"
@@ -71,7 +73,9 @@ fn worker_flags(
       | "--enable-network-family-autoselection"
       | "--webstorage"
       | "--no-webstorage" => apply(key)
-      "--require"
+      "--env-file"
+      | "--env-file-if-exists"
+      | "--require"
       | "-r"
       | "--import"
       | "--conditions"
@@ -95,6 +99,11 @@ fn worker_flags(
             invalid(flag + " requires an argument")
             return i
           }
+        }
+        // Env files belong to process startup. Workers validate the
+        // argument and retain it in execArgv without reopening the file.
+        if key == "--env-file" || key == "--env-file-if-exists" {
+          continue
         }
         if key == "--input-type" {
           format = value

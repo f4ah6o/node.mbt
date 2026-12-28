@@ -1513,6 +1513,10 @@ for name in ("lifetime", "promises", "warnings", "resume", "workers"):
     }
 # The fixture asserts the complete warning sequence without the process ID.
 CASES["async"]["timers-warnings"]["__flags__"] = ["--no-warnings"]
+CASES["async"]["weak-checkpoint"] = {
+    "main.cjs": (ROOT / "tests/process/weak-checkpoint.cjs").read_text(encoding="utf-8"),
+    "__flags__": ["--expose-internals", "--expose-gc"],
+}
 CASES["async"]["domain-stack"] = {
     "main.cjs": (ROOT / "tests/process/domain-stack.cjs").read_text(encoding="utf-8"),
 }
@@ -1522,7 +1526,8 @@ for flag in ("--async-context-frame", "--no-async-context-frame"):
         "__flags__": ["--expose-internals", flag],
     }
 CASES["options"] = runpy.run_path(str(ROOT / "tests/loader/options.py"))["CASES"]
-for name in ("arguments", "exit", "warnings", "environment", "redirect", "timezone", "recovery"):
+for name in ("arguments", "exit", "warnings", "environment", "redirect", "timezone", "recovery",
+             "env-file", "env-file-cli", "env-file-worker"):
     CASES["options"]["process-" + name] = {
         "main.cjs": (ROOT / "tests/process" / (name + ".cjs")).read_text(encoding="utf-8"),
         "__timeout__": 25 if name in {"exit", "redirect", "recovery"} else 8,

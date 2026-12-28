@@ -413,6 +413,7 @@ static int fs_decode(FsRequest *r, const char *name, int argc, JSValueConst *arg
         {"realpath",  UV_FS_REALPATH,  "p?"},
         {"readlink",  UV_FS_READLINK,  "p?"},
         {"scandir",   UV_FS_SCANDIR,   "p?"},
+        {"readdirRecursive", UV_FS_CUSTOM, "p"},
         {"opendir",   UV_FS_OPENDIR,   "p"},
         {"readdir",   UV_FS_READDIR,   "fa?"},
         {"closedir",  UV_FS_CLOSEDIR,  "f"},
@@ -692,6 +693,122 @@ static void read_file_work(uv_work_t *work) {
     job_close(r, fd, status < 0 ? status : (int)used);
 }
 
+/* Recursive readdir is a single request. Each pending directory owns its
+ * relative bytes. The worker scans in breadth-first order and leaves the
+ * requested text encoding and Dirent construction to the event loop. */
+typedef struct FsScanDir {
+    struct FsScanDir *next;
+    char *relative;
+} FsScanDir;
+
+static char *scan_join(const char *parent, const char *name) {
+    size_t n = strlen(parent);
+    const char *sep = n && *name && parent[n - 1] != '/' ? "/" : "";
+    char *result;
+    if (asprintf(&result, "%s%s%s", parent, sep, name) < 0) return NULL;
+    return result;
+}
+
+/* One tag byte followed by a NUL-terminated raw name. 0xff starts a
+ * directory, all other tags are UV_DIRENT_* values. No POSIX entry name
+ * can contain a NUL. The same request buffer is used by sync and async. */
+static int scan_append(FsRequest *r, unsigned char tag, const char *name) {
+    size_t length = strlen(name) + 1;
+    size_t used = r->custom->size;
+    if (length >= INT_MAX - used) return UV_EFBIG;
+    size_t needed = used + length + 1;
+    if (needed > r->data.len) {
+        size_t cap = r->data.len ? r->data.len : 4096;
+        while (cap < needed) cap = cap > INT_MAX / 2 ? INT_MAX : cap * 2;
+        char *base = realloc(r->data.base, cap);
+        if (!base) return UV_ENOMEM;
+        r->data.base = base;
+        r->data.len = cap;
+    }
+    r->data.base[used] = (char)tag;
+    memcpy(r->data.base + used + 1, name, length);
+    r->custom->size = needed;
+    return 0;
+}
+
+static uv_dirent_type_t scan_type(mode_t mode) {
+    if (S_ISDIR(mode)) return UV_DIRENT_DIR;
+    if (S_ISREG(mode)) return UV_DIRENT_FILE;
+    if (S_ISLNK(mode)) return UV_DIRENT_LINK;
+    if (S_ISFIFO(mode)) return UV_DIRENT_FIFO;
+    if (S_ISSOCK(mode)) return UV_DIRENT_SOCKET;
+    if (S_ISCHR(mode)) return UV_DIRENT_CHAR;
+    if (S_ISBLK(mode)) return UV_DIRENT_BLOCK;
+    return UV_DIRENT_UNKNOWN;
+}
+
+static int scan_directory(FsRequest *r, const char *path, const char *relative, FsScanDir **tail) {
+    int rc = scan_append(r, 0xff, relative);
+    if (rc < 0) return rc;
+    uv_fs_t scan;
+    rc = uv_fs_scandir(NULL, &scan, path, 0, NULL);
+    while (rc >= 0) {
+        uv_dirent_t entry;
+        rc = uv_fs_scandir_next(&scan, &entry);
+        if (rc == UV_EOF) { rc = 0; break; }
+        if (rc < 0) break;
+        int follow = 0;
+        if (entry.type == UV_DIRENT_LINK || entry.type == UV_DIRENT_UNKNOWN) {
+            char *file = scan_join(path, entry.name);
+            if (!file) { rc = UV_ENOMEM; break; }
+            struct stat st;
+            if (entry.type == UV_DIRENT_UNKNOWN && lstat(file, &st) == 0)
+                entry.type = scan_type(st.st_mode);
+            /* Preserve the link type even when its target is a directory.
+             * Broken links and failed lookups remain leaf entries. */
+            if (entry.type == UV_DIRENT_LINK && stat(file, &st) == 0)
+                follow = S_ISDIR(st.st_mode);
+            free(file);
+        }
+        rc = scan_append(r, entry.type, entry.name);
+        if (rc < 0) break;
+        if (entry.type == UV_DIRENT_DIR || follow) {
+            FsScanDir *dir = calloc(1, sizeof(*dir));
+            if (!dir) { rc = UV_ENOMEM; break; }
+            dir->relative = scan_join(relative, entry.name);
+            if (!dir->relative) { free(dir); rc = UV_ENOMEM; break; }
+            (*tail)->next = dir;
+            *tail = dir;
+        }
+    }
+    uv_fs_req_cleanup(&scan);
+    return rc;
+}
+
+static void recursive_readdir_work(uv_work_t *work) {
+    FsRequest *r = work->data;
+    FsScanDir root = { .relative = "" };
+    FsScanDir *tail = &root;
+    int rc = 0;
+    for (FsScanDir *dir = &root; dir;) {
+        if (rc == 0) {
+            char *path = scan_join(r->path, dir->relative);
+            if (!path) rc = UV_ENOMEM;
+            else {
+                rc = scan_directory(r, path, dir->relative, &tail);
+                if (rc < 0) {
+                    /* Surface the directory whose scan failed. */
+                    free(r->path);
+                    r->path = path;
+                } else free(path);
+            }
+        }
+        FsScanDir *next = dir->next;
+        if (dir != &root) {
+            free(dir->relative);
+            free(dir);
+        }
+        dir = next;
+    }
+    r->custom->result = FS_RESULT_BYTES;
+    r->req.result = rc < 0 ? rc : (int)r->custom->size;
+}
+
 /* Only the event-loop thread changes the dispatch type. Cancellation can
  * inspect it while the worker is still running. Reuse the normal open path
  * for fd tracking, including shutdown before JS receives the result. */
@@ -725,6 +842,10 @@ static int fs_submit(FsRequest *r, uv_loop_t *loop, uv_fs_cb cb) {
     q->data = r;
     switch (r->op) {
     case UV_FS_CUSTOM: {
+        if (!strcmp(r->name, "readdirRecursive")) {
+            r->name = "scandir";
+            return custom_submit(r, loop, cb, recursive_readdir_work);
+        }
         uv_work_cb fn = !strcmp(r->name, "readFileJob") ? read_file_work : write_file_work;
         r->name = "open";
         return custom_submit(r, loop, cb, fn);
@@ -917,7 +1038,8 @@ static JSValue fs_value(FsRequest *r, int status) {
     uv_fs_t *q = &r->req;
     if (status < 0) {
         const char *path = r->op == UV_FS_OPENDIR && JS_IsUndefined(r->callback) ? NULL : r->path;
-        if (r->op == UV_FS_CUSTOM && strcmp(r->name, "open")) path = NULL;
+        if (r->op == UV_FS_CUSTOM && strcmp(r->name, "open") && strcmp(r->name, "scandir"))
+            path = NULL;
         JSValue err = nm_error(ctx, status, r->name, path);
         /* Error properties can have inherited setters. Do not replace an
          * exception raised while constructing the error with the I/O error. */

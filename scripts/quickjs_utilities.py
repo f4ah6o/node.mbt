@@ -249,7 +249,7 @@ static int nm_read_only(JSContext *ctx, JSValueConst receiver, JSAtom prop, int 
     int nm_kept_size, nm_kept_capacity;
     uint64_t nm_kept_epoch;""")
     field = "BOOL JS_IsJobPending(JSRuntime *rt)"
-    replace(field, """static void nm_clear_kept(JSRuntime *rt)
+    replace(field, """void nm_qjs_clear_kept(JSRuntime *rt)
 {
     if (rt->nm_kept_size == 0)
         return;
@@ -266,10 +266,10 @@ static int nm_read_only(JSContext *ctx, JSValueConst receiver, JSAtom prop, int 
 """ + field)
     field = "    if (list_empty(&rt->job_list)) {\n        if (pctx)"
     replace(field, """    if (list_empty(&rt->job_list))
-        nm_clear_kept(rt);
+        nm_qjs_clear_kept(rt);
 """ + field)
     field = "    JS_FreeValueRT(rt, rt->current_exception);"
-    replace(field, """    nm_clear_kept(rt);
+    replace(field, """    nm_qjs_clear_kept(rt);
     js_free_rt(rt, rt->nm_kept);
     rt->nm_kept = NULL;
 """ + field)

@@ -407,3 +407,20 @@ test "inspection budget counts output independently per indentation level" {
   assert_true(over(2, 1))
   assert_true(over(4, 0x7fffffff))
 }
+
+///|
+test "dotenv literal quotes, empty export and multiline separators" {
+  let entries = []
+  parse_env(
+    "export A=\nB= \t\nC=3\n=K=ok\nA=\u0060x\ny\u0060\nD='left#tail\nE=after",
+    (key, value) => entries.push((key, value)),
+  )
+  assert_eq(entries, [
+    ("export A", ""),
+    ("B", "C=3"),
+    ("K", "ok"),
+    ("A", "x\ny"),
+    ("D", "'left#tail"),
+    ("E", "after"),
+  ])
+}

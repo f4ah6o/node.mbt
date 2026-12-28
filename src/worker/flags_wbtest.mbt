@@ -104,6 +104,30 @@ test "worker Navigator options preserve order for inherited and explicit flags" 
 }
 
 ///|
+test "dedicated worker flag accepts both polarities in order" {
+  for inherited in [false, true] {
+    let applied = []
+    let invalid = []
+    let visible = worker_flags(
+      [
+        "--experimental_web_worker", "--no-experimental-web-worker",
+        "--experimental-web-worker",
+      ],
+      inherited,
+      flag => applied.push(flag),
+      error => invalid.push(error),
+      _ => (),
+    )
+    assert_eq(visible, 3)
+    assert_eq(invalid, [])
+    assert_eq(applied, [
+      "--experimental-web-worker", "--no-experimental-web-worker",
+      "--experimental-web-worker",
+    ])
+  }
+}
+
+///|
 test "worker module detection and explicit input type are independent" {
   for inherited in [false, true] {
     let applied = []

@@ -103,6 +103,23 @@ def prepare(archive, destination, tests):
     wanted = {source_path(key, spec) for key, spec in tests.items()} | {"fixtures/" + key for key in FIXTURES}
     helpers = dict(ASYNC_HOOKS_HELPERS) if any(
         spec.get("directory") == "async-hooks" for spec in tests.values()) else {}
+    if any(name.startswith("test-webworker-") or name == "test-worker-spec-differences.js" for name in tests):
+        helpers.update({
+            "fixtures/web-worker/classic.mjs": "68874a3b5f01261226279f3876a27679ddff589cb1b2d461d1e735112fcc4fdc",
+            "fixtures/web-worker/close.js": "39ee68707c66b481ebf8f14f98e2cddbe800b7a96c0afb46b3cd5e66f9666edf",
+            "fixtures/web-worker/echo.js": "f2228c5c8731c7c09c2d384c02e8d27e356c1d26af3d9517c0edb662d601c9b7",
+            "fixtures/web-worker/import-scheme.js": "1e60b7c9e1ab766061054608a97e63f4435fb819457ba935e37ef123e2fe2243",
+            "fixtures/web-worker/module-dependency.mjs": "1e9b5c9910fe722ab2686f251dabb0faa442a7a997ac38d20366fbdf688e744b",
+            "fixtures/web-worker/module.cjs": "77ba366e1d2d0795b9b46874b1f22178399c5cf1d49a2452365a794241995896",
+            "fixtures/web-worker/no-events.js": "21fdf675df5d915556309a61f138f7a0a3f216d5f82927e78e845e6ec8f8a152",
+            "fixtures/web-worker/relative.js": "cb50eee4a0a9679502a757bfc39523988733f2d960c00f502d0da89ef9fec54d",
+            "fixtures/web-worker/typescript/dependency.ts": "f4ce5df2e0467218f5a3a348ee2319944a53477d3c717dc0d667eaee23977af8",
+            "fixtures/web-worker/typescript/entry.ts": "a937f5a9d19f4eb370fca107e9015c3c8ec01f564140edbc08dab94d4fd07ee7",
+            "fixtures/web-worker/typescript/module.ts": "d053385cb21cf2b51d2b25bd3d5595dca509c6198d2c442451d606bb9787602d",
+        })
+    if "test-dotenv.js" in tests:
+        helpers["fixtures/dotenv/valid.env"] = (
+            "2630934c3515ecf460aa2cec305630f6fce0666f14de661c51ac3bd602882ce8")
     if "test-crypto-authenticated.js" in tests:
         helpers["fixtures/aead-vectors.js"] = "336456ce59114a8648725577bf4980535d3f4bd8c7d467f3efa6e3772f3cd3ec"
     if "sequential/test-fs-stat-sync-overflow.js" in tests:
@@ -347,18 +364,28 @@ def classify(a, b, diff):
     return "PASS"
 
 
+def reviewed_flags(flags, spec):
+    # Treat the env-file pair as a unit. Neither arbitrary paths nor
+    # environment flags from an unreviewed test may enter the CLI.
+    if flags == ["--env-file", "test/fixtures/dotenv/valid.env"]:
+        return spec.get("project_fixtures") == ["dotenv"]
+    if flags in (["--experimental-web-worker"], ["--experimental-web-worker", "--no-strip-types"]):
+        return True
+    return set(flags) <= {"--expose-gc", "--expose_gc", "--expose-internals", "--no-warnings", "--zero-fill-buffers",
+                     "--experimental-test-module-mocks", "--experimental-require-module", "--enable-source-maps",
+                     "--network-family-autoselection-attempt-timeout=123", "--no-network-family-autoselection",
+                     "--no-node-snapshot", "--pending-deprecation", "--experimental-stream-iter",
+                     "--unhandled-rejections=warn", "--disable-warning=ExperimentalWarning",
+                     "--no-experimental-strip-types", "--experimental-eventsource", "--no-experimental-websocket", "--test-only", "--no-deprecation"}
+
+
 def exercise(source, spec, opts):
     directory = spec.get("directory")
     name = f"{directory}/{source.name}" if directory in SERIAL_DIRS else source.name
     row = dict(name=name, **spec)
     flags = [arg for line in source.read_text().splitlines() if line.startswith("// Flags:")
              for arg in line.split()[2:]]
-    if set(flags) - {"--expose-gc", "--expose_gc", "--expose-internals", "--no-warnings", "--zero-fill-buffers",
-                     "--experimental-test-module-mocks", "--experimental-require-module", "--enable-source-maps",
-                     "--network-family-autoselection-attempt-timeout=123", "--no-network-family-autoselection",
-                     "--no-node-snapshot", "--pending-deprecation", "--experimental-stream-iter",
-                     "--unhandled-rejections=warn",
-                     "--no-experimental-strip-types", "--experimental-eventsource", "--no-experimental-websocket", "--test-only", "--no-deprecation"}:
+    if not reviewed_flags(flags, spec):
         return dict(row, status="NOT_RUN", reason=f"Unreviewed upstream flags: {flags}")
     with tempfile.TemporaryDirectory(prefix="node-mbt-official-") as work:
         cwd = Path(work) / "cwd"
