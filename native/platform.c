@@ -10,7 +10,6 @@
 #endif
 #include <string.h>
 #include <sys/stat.h>
-#include <sys/ioctl.h>
 #include <sys/resource.h>
 #include <unistd.h>
 
@@ -341,18 +340,6 @@ HOST(output_type) {
     }
 }
 
-HOST(terminal) {
-    int32_t fd;
-    if (JS_ToInt32(ctx, &fd, args[0]) < 0) return JS_EXCEPTION;
-    if (!isatty(fd)) return JS_NULL;
-    struct winsize size = {0};
-    if (ioctl(fd, TIOCGWINSZ, &size) < 0) return fail(ctx, -errno, "ioctl");
-    JSValue result = JS_NewArray(ctx);
-    JS_SetPropertyUint32(ctx, result, 0, JS_NewUint32(ctx, size.ws_col));
-    JS_SetPropertyUint32(ctx, result, 1, JS_NewUint32(ctx, size.ws_row));
-    return result;
-}
-
 HOST(priority) {
     int32_t pid;
     if (JS_ToInt32(ctx, &pid, args[0]) < 0) return JS_EXCEPTION;
@@ -377,7 +364,7 @@ int nm_install_platform(JSContext *ctx, JSValueConst host) {
         {"loadavg", loadavg, 0}, {"resident", resident, 0}, {"heap", heap, 0},
         {"setHeapLimit", heap_limit, 1}, {"setStackLimit", stack_limit, 1},
         {"outputType", output_type, 1},
-        {"resourceUsage", usage, 0}, {"terminal", terminal, 1}, {"priority", priority, 1}
+        {"resourceUsage", usage, 0}, {"priority", priority, 1}
     };
     for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); ++i)
         if (nm_bind(ctx, host, methods[i].name, methods[i].fn, methods[i].arity)) return -1;

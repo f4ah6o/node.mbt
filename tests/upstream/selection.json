@@ -6221,6 +6221,10 @@
     "group": "stream",
     "sha256": "2e2ecba5e7010e8f50b6ddb746261f5d4b1fdcebcacca2b8afec23a0188515dd"
   },
+  "test-stream-base-prototype-accessors-enumerability.js": {
+    "group": "stream",
+    "sha256": "9fde2f65764212e4b64ec596c6d1c6d6b3b45d156bc8cc559f8304e384a1c8f9"
+  },
   "test-stream-big-packet.js": {
     "group": "stream",
     "sha256": "c779c5ebf5b8c157d37e65e2c74fca85387bed2a5f19aa48260bc49c2d6927f5"
@@ -7402,6 +7406,22 @@
   "test-trace-exit.js": {
     "group": "process",
     "sha256": "15dc07743902486d641662c8b4bf1f362853de75b0d190d672972b1cc05b8947"
+  },
+  "test-tty-backwards-api.js": {
+    "group": "stream",
+    "sha256": "b4d9624bac6cbe0114c8d08b21262cab4453c7cac51643ac941d092100a32674"
+  },
+  "test-tty-stdin-end.js": {
+    "group": "stream",
+    "sha256": "3904acdb96d3f3d06e94e17847df9e7657d62d0d319078b7947b649105261c59"
+  },
+  "test-tty-stdin-pipe.js": {
+    "group": "stream",
+    "sha256": "71668ef2ea41ec5fdf0c4b4ea3a3c55fe7dfa0d15a7bc01b781f420534f9b288"
+  },
+  "test-ttywrap-invalid-fd.js": {
+    "group": "stream",
+    "sha256": "174625226f4dca14090769a5777139041ddeb2846e872c206dca11186d630145"
   },
   "test-typescript-commonjs.mjs": {
     "group": "typescript",

@@ -113,7 +113,7 @@ QJS_OBJ := $(addprefix build/qjs-,quickjs.o cutils.o dtoa.o libregexp.o libunico
 
 HOST_OBJ := build/host.o build/performance.o build/signals.o build/vm.o build/utilities.o \
 	build/dns.o build/child.o build/async_hooks.o build/dgram.o build/modules.o build/merve.o \
-	build/platform.o build/fs.o build/js_stream.o build/net.o build/buffer.o \
+	build/platform.o build/tty.o build/fs.o build/js_stream.o build/net.o build/buffer.o \
 	build/worker.o build/embedded.o
 
 ifeq ($(NM_FEAT_ADDON),1)
@@ -174,7 +174,7 @@ JS_LIB_FULL := lib/buffer.js lib/events.js lib/path.js lib/process.js lib/warnin
 	$(if $(filter 1,$(NM_FEAT_INTL)),lib/intl.js,) \
 	$(if $(filter 1,$(NM_FEAT_SQLITE)),lib/sqlite.js,) lib/diagnostics.js lib/vm.js \
 	lib/repl.js lib/serialization.js lib/child_process.js lib/ipc.js lib/signals.js \
-	lib/net.js lib/js_stream.js lib/stdio.js lib/console.js lib/cluster.js lib/dgram.js lib/dns.js \
+	lib/net.js lib/js_stream.js lib/tty.js lib/stdio.js lib/console.js lib/cluster.js lib/dgram.js lib/dns.js \
 	$(if $(filter 1,$(NM_FEAT_TLS)),lib/tls.js,) lib/http.js \
 	$(if $(filter 1,$(NM_FEAT_HTTP2)),lib/http2.js,) \
 	$(if $(filter 1,$(NM_FEAT_TLS)),lib/https.js,) lib/web.js lib/webstorage.js \

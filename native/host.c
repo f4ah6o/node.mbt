@@ -583,6 +583,7 @@ static int bindings(JSContext *ctx, JSValueConst host) {
     if (nm_install_addon(ctx, host) < 0) return -1;
 #endif
     if (nm_install_buffer(ctx, host) < 0) return -1;
+    if (nm_install_tty(ctx, host) < 0) return -1;
     if (nm_install_platform(ctx, host) < 0) return -1;
     if (nm_install_performance(ctx, host) < 0) return -1;
     if (nm_install_worker(ctx, host) < 0) return -1;
@@ -634,6 +635,7 @@ static void dispose(void *opaque) {
     if (e->ctx) nm_shutdown_worker(e->ctx);
     if (e->ctx) nm_shutdown_fs(e->ctx);
     if (e->ctx) nm_shutdown_net(e->ctx);
+    if (e->ctx) nm_shutdown_tty(e->ctx);
     if (e->initialized) {
         uv_close((uv_handle_t *)&e->timeout, NULL);
         uv_run(&e->loop, UV_RUN_DEFAULT);

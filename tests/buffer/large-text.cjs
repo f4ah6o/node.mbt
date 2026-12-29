@@ -39,3 +39,29 @@ for (const size of [4095, 4096, 32767, 32768, 65536]) {
   assert.equal(Buffer.stringLength(bytes), size);
   console.log('boundary', size, bytes.length);
 }
+
+// UTF-16LE is a sequence of code units. Keep NUL and lone surrogates
+// intact, even on unaligned views and when a limit falls between a pair.
+for (const unit of ['A\0éÿ', 'a\ud83d\ude42\udc01水\ud801']) {
+  for (const count of [7, 8, 9, 1025, 8193]) {
+    const text = unit.repeat(count);
+    const expected = Buffer.alloc(text.length * 2);
+    for (let i = 0; i < text.length; ++i) {
+      const value = text.charCodeAt(i);
+      expected[2 * i] = value & 255;
+      expected[2 * i + 1] = value >>> 8;
+    }
+    assert.deepEqual(Buffer.from(text, 'utf-16le'), expected);
+    for (const size of [1, 63, 64, 65, 66, 67, expected.length + 1]) {
+      const length = Math.min(size & ~1, expected.length);
+      const dest = Buffer.alloc(size + 5, 0xa5);
+      const view = dest.subarray(2);
+      assert.equal(view.write(text, 1, size, 'ucs-2'), length);
+      assert.deepEqual(dest.subarray(3, 3 + length), expected.subarray(0, length));
+      assert.equal(dest[2], 0xa5);
+      assert.ok(dest.subarray(3 + length).every(byte => byte === 0xa5));
+      assert.equal(view.toString('UTF16LE', 1, 1 + length + 1), text.slice(0, length / 2));
+    }
+    console.log('code units', text.length, expected.length);
+  }
+}
