@@ -29,6 +29,8 @@ void nm_worker_loop_started(void);
 void nm_shutdown_worker(JSContext *ctx);
 int nm_worker_error(JSContext *ctx, JSValueConst error);
 int nm_worker_cancelled(void);
+int nm_install_tty(JSContext *ctx, JSValueConst host);
+void nm_shutdown_tty(JSContext *ctx);
 int nm_install_platform(JSContext *ctx, JSValueConst host);
 int nm_install_performance(JSContext *ctx, JSValueConst host);
 void nm_shutdown_performance(JSContext *ctx);

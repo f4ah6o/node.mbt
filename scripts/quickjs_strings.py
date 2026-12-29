@@ -1,4 +1,4 @@
-"""External JS string storage for the Node-API bridge in the pinned QuickJS."""
+"""External strings and UTF-16 code unit access in the pinned QuickJS."""
 
 import re
 
@@ -127,4 +127,58 @@ static inline void nm_release_string(JSRuntime *rt, JSString *s)
 }
 
 ''' + anchor)
-    return source
+    return source + r'''
+/* Buffer's UTF-16LE codec copies code units, including unpaired surrogates.
+   Never cast a byte view to uint16_t: offsets may be odd, and the wire
+   format is little-endian independently of host byte order. */
+JSValue nm_qjs_utf16le_read(JSContext *ctx, const uint8_t *src, size_t bytes)
+{
+    size_t length = bytes / 2;
+    if (length > JS_STRING_LEN_MAX)
+        return JS_ThrowRangeError(ctx, "UTF-16 string is too long");
+    int wide = 0;
+    for (size_t i = 0; i < length; i++) {
+        if (src[i * 2 + 1]) {
+            wide = 1;
+            break;
+        }
+    }
+    JSString *s = js_alloc_string(ctx, (int)length, wide);
+    if (!s) return JS_EXCEPTION;
+    if (wide) {
+        uint16_t *dest = nm_chars16(s);
+        for (size_t i = 0; i < length; i++)
+            dest[i] = src[2 * i] | ((uint16_t)src[2 * i + 1] << 8);
+    } else {
+        uint8_t *dest = nm_chars8(s);
+        for (size_t i = 0; i < length; i++)
+            dest[i] = src[2 * i];
+        dest[length] = 0;
+    }
+    return JS_MKPTR(JS_TAG_STRING, s);
+}
+
+JSValue nm_qjs_utf16le_write(JSContext *ctx, uint8_t *dest, size_t bytes,
+                             JSValueConst text)
+{
+    if (!JS_IsString(text))
+        return JS_ThrowTypeError(ctx, "Expected a UTF-16 string");
+    const JSString *s = JS_VALUE_GET_STRING(text);
+    size_t n = bytes / 2;
+    if (n > s->len) n = s->len;
+    if (s->is_wide_char) {
+        const uint16_t *src = nm_chars16(s);
+        for (size_t i = 0; i < n; i++) {
+            dest[2 * i] = (uint8_t)src[i];
+            dest[2 * i + 1] = src[i] >> 8;
+        }
+    } else {
+        const uint8_t *src = nm_chars8(s);
+        for (size_t i = 0; i < n; i++) {
+            dest[2 * i] = src[i];
+            dest[2 * i + 1] = 0;
+        }
+    }
+    return JS_NewInt64(ctx, n * 2);
+}
+'''

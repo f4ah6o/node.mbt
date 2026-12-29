@@ -174,6 +174,29 @@ static JSValue from_unicode(JSContext *ctx, const UChar *units, int32_t count) {
     return result;
 }
 
+JSValue nm_qjs_utf16le_read(JSContext *ctx, const uint8_t *src, size_t bytes);
+JSValue nm_qjs_utf16le_write(JSContext *ctx, uint8_t *dest, size_t bytes, JSValueConst text);
+
+// Keep the backing store rooted across the string allocation. Callers
+// leave shared buffers on the existing typed-array path.
+static JSValue utf16le(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 1) return JS_ThrowTypeError(ctx, "Expected a typed array");
+    size_t offset, length, size;
+    JSValue backing = JS_GetTypedArrayBuffer(ctx, argv[0], &offset, &length, NULL);
+    if (JS_IsException(backing)) return JS_EXCEPTION;
+    uint8_t *data = JS_GetArrayBuffer(ctx, &size, backing);
+    JSValue result;
+    if (!data) result = JS_EXCEPTION;
+    else if (offset > size || length > size - offset)
+        result = JS_ThrowRangeError(ctx, "Invalid UTF-16 byte range");
+    else if (argc > 1)
+        result = nm_qjs_utf16le_write(ctx, data + offset, length, argv[1]);
+    else
+        result = nm_qjs_utf16le_read(ctx, data + offset, length);
+    JS_FreeValue(ctx, backing);
+    return result;
+}
+
 // The caller replaces lone surrogates before handing the string to QuickJS.
 // JS_ToCStringLen preserves embedded NULs. Copy the result into an ordinary,
 // transferable ArrayBuffer that owns its data independently of the string.
@@ -414,6 +437,7 @@ int nm_install_buffer(JSContext *ctx, JSValueConst host) {
     if (nm_bind(ctx, host, "viewFlags", view_flags, 1) < 0 ||
         nm_bind(ctx, host, "protectBuffer", protect_pool, 1) < 0 ||
         nm_bind(ctx, host, "bufferAlignedOffset", aligned_offset, 2) < 0 ||
+        nm_bind(ctx, host, "utf16le", utf16le, 1) < 0 ||
         nm_bind(ctx, host, "encodeUtf8", encode_utf8, 2) < 0 ||
         nm_bind(ctx, host, "utf8Chunk", utf8_chunk, 2) < 0 ||
         nm_bind(ctx, host, "asciiOnly", ascii_only, 1) < 0 ||
