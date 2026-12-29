@@ -19,9 +19,11 @@ CASES = ("util", "args", "assert", "query", "url", "search", "fileurl", "legacy"
          "root-cleanup", "iterators", "tags", "tag-events", "log-events", "global-hooks", "queue-order",
          "array-order", "plan-order", "stack-owners", "report-factory", "report-compose", "source-maps",
          "readonly", "mock-modules", "inspect-width", "error-colors", "inspect-properties", "generated", "engine-errors", "url-context",
-         "callables", "internal")
+         "callables", "internal", "runner-todo", "runner-patterns", "runner-snapshots")
 EXPECTED_EXIT = {"invalid-focus.cjs": 1}
 CLI_FLAGS = {
+    "runner-patterns.cjs": ("--expose-internals",),
+    "runner-snapshots.cjs": ("--expose-internals",),
     "weak-ref.cjs": ("--expose-gc",),
     "test-punycode.js": ("--pending-deprecation",),
     "test-source-map-api.js": ("--enable-source-maps",),
@@ -243,28 +245,34 @@ def warning_output(output):
     return re.sub(prefix, "(node:<pid>)", output, flags=re.MULTILINE)
 
 
-def snapshot_roundtrip(node, runtime, cwd):
+def snapshot_roundtrip(node, runtime, cwd, *, multiline=False):
     """Compare bytes from independent writes, then read each other's output."""
     fixture = HERE / "fixtures" / "snapshots.cjs"
+    # Exercise names containing literal newlines without stripping any
+    # bytes from a multi-line spec report. Dot output is deterministic.
+    flags = ["--test-reporter=dot"] if multiline else []
+    params = ["multiline"] if multiline else []
+    prefix = "multiline-" if multiline else ""
     originals = []
     for executable, name in ((node, "reference"), (runtime, "runtime")):
-        folder = Path(cwd) / name
+        folder = Path(cwd) / (prefix + name)
         folder.mkdir()
         path = folder / fixture.name
         shutil.copyfile(fixture, path)
-        update = run(executable, ["--test-update-snapshots", path], str(folder))
-        update["files"] = {p.name: p.read_bytes().hex() for p in folder.glob("*.snap*")}
+        update = run(executable, [*flags, "--test-update-snapshots", path, *params], str(folder))
+        update["files"] = {str(p.relative_to(folder)): p.read_bytes().hex() for p in folder.rglob("*.snap*")}
         originals.append((path, update))
     (ref_path, ref), (candidate_path, candidate) = originals
     status = classify(ref, candidate)
-    if status == "PASS" and (len(ref["files"]) != 2 or ref["files"] != candidate["files"]):
+    if status == "PASS" and (set(ref["files"]) != {"snapshots.cjs.snapshot", "value.snap", "nested/more/raw.snap"} or
+                             ref["files"] != candidate["files"]):
         status = "DIFF"
-    common = dict(kind="differential", normalization="node:test spec reporter elapsed times",
+    common = dict(kind="differential", normalization="none" if multiline else "node:test spec reporter elapsed times",
                   sha256=hashlib.sha256(fixture.read_bytes()).hexdigest())
-    yield dict(common, name="snapshots-write", reference=ref, runtime=candidate, status=status)
-    ref = run(node, [candidate_path], cwd)
-    candidate = run(runtime, [ref_path], cwd)
-    yield dict(common, name="snapshots-read", reference=ref, runtime=candidate, status=classify(ref, candidate))
+    yield dict(common, name=prefix + "snapshots-write", reference=ref, runtime=candidate, status=status)
+    ref = run(node, [*flags, candidate_path, *params], cwd)
+    candidate = run(runtime, [*flags, ref_path, *params], cwd)
+    yield dict(common, name=prefix + "snapshots-read", reference=ref, runtime=candidate, status=classify(ref, candidate))
 
 
 def rerun_roundtrip(node, runtime, cwd):
@@ -368,7 +376,8 @@ def main():
     tests.extend(("differential", HERE / "fixtures" / name) for name in (
         "global-checks.cjs", "forced-completion.cjs", "invalid-focus.cjs", "queue-order-cli.cjs"))
     if args.ipc:
-        tests.append(("differential", HERE / "run-ipc.cjs"))
+        tests.extend(("differential", HERE / name) for name in (
+            "run-ipc.cjs", "runner-live.cjs", "runner-files.cjs", "runner-selection.cjs"))
     if args.official:
         directory = args.official.resolve() / "test" / "parallel"
         tests.extend(("official", directory / (name if name.endswith(".mjs") else name + ".js"))
@@ -386,7 +395,8 @@ def main():
         if version["exit"] or version["stdout"].strip() != "v26.15.0":
             parser.error("reference must be Node.js v26.15.0")
         engine = run(runtime, ["-p", "JSON.stringify(process.versions)"], cwd)
-        roundtrips = [*snapshot_roundtrip(node, runtime, cwd), *reporter_roundtrip(node, runtime, cwd),
+        roundtrips = [*snapshot_roundtrip(node, runtime, cwd), *snapshot_roundtrip(node, runtime, cwd, multiline=True),
+                      *reporter_roundtrip(node, runtime, cwd),
                       *rerun_roundtrip(node, runtime, cwd)]
         for record in roundtrips:
             results.append(record)

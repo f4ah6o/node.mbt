@@ -26,6 +26,16 @@ SHA = "b41e7fba2d7ecb25d3a6155bb6a4308023ac1df783e05ae078d3e24340235f4b"
 # These are upstream files, including the test harness. No rewriting, preload,
 # environment flag for skipping checks, or substitutions in the tested code.
 FIXTURES = {
+    "test-runner/execution-ordered-bypass/fast-fail.mjs",
+    "test-runner/execution-ordered-bypass/slow.mjs",
+    "test-runner/concurrency/a.mjs", "test-runner/concurrency/b.mjs",
+    "test-runner/coverage/stdin.test.js", "test-runner/index.js",
+    "test-runner/entry-file/a.test.mjs", "test-runner/entry-file/b.test.mjs",
+    "test-runner/entry-file/helper.mjs", "test-runner/root-duration.mjs",
+    "test-runner/mock-nm-dual-pkg.js", "test-runner/todo-suite-failing-hook.mjs",
+    "test-runner/node_modules/dual-pkg-with-exports/index.js",
+    "test-runner/node_modules/dual-pkg-with-exports/index.cjs",
+    "test-runner/node_modules/dual-pkg-with-exports/package.json",
     "test-runner/mock-nm.js", "test-runner/rerun.js", "test-runner/rerun-todo.js", "test-runner/rerun-duration.js",
     "test-runner/rerun-shared-helper-swallows-failure.mjs",
     "source-map/disk-relative-path.js", "source-map/disk.map", "source-map/disk-index.map",
@@ -178,6 +188,8 @@ def prepare(archive, destination, tests):
             support |= suffix.startswith("fixtures/copy/") and suffix.endswith((".js", ".json", ".md"))
             support |= suffix.startswith(("fixtures/test-runner/no-isolation/", "fixtures/test-runner/plan/")) \
                        and suffix.endswith((".js", ".mjs", ".cjs"))
+            support |= suffix.startswith("fixtures/test-runner/snapshots/") and suffix.endswith(
+                (".js", ".snapshot"))
             if not support and suffix not in wanted:
                 continue
             path = destination / "test" / suffix

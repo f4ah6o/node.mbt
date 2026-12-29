@@ -17,10 +17,30 @@ fn snapshot_string(text : String, start : Int32) -> (String, Int32)? {
     if c == '\\' {
       out.write_view(text[mark:pos])
       pos += 1
-      if pos == text.length() || !"\\$\u0060".contains_code_unit(text[pos]) {
-        return None
+      guard pos < text.length() else { return None }
+      let unit = match text[pos] {
+        'n' => 10
+        'r' => 13
+        'b' => 8
+        'f' => 12
+        't' => 9
+        '"' | '\\' | '/' | '$' | '\u0060' => text[pos].to_int()
+        'u' => {
+          // Snapshot names can contain JSON-escaped lone surrogates.
+          guard pos + 4 < text.length() else { return None }
+          let mut value = 0
+          for _ in 0..<4 {
+            pos += 1
+            let digit = hex_val(text[pos].to_int())
+            guard digit >= 0 else { return None }
+            value = value * 16 + digit
+          }
+          value
+        }
+        _ => return None
       }
-      mark = pos
+      out.write_string(snapshot_unit(unit))
+      mark = pos + 1
     }
     pos += 1
   }
@@ -75,13 +95,25 @@ fn snapshot_quote(text : String) -> String {
 }
 
 ///|
+extern "js" fn snapshot_unit(unit : Int32) -> String =
+  #| (unit) => String.fromCharCode(unit)
+
+///|
+/// Encoded values are also used for comparing an existing snapshot.
+fn snapshot_line(key : String, content : String) -> String {
+  "exports[\u0060\{key}\u0060] = \u0060\{content}\u0060;\n"
+}
+
+///|
 fn snapshot_entry(name : String, value : String) -> String {
-  "exports[\u0060\{snapshot_quote(name)}\u0060] = \u0060\{snapshot_quote(value)}\u0060;\n"
+  snapshot_line(snapshot_quote(name), snapshot_quote(value))
 }
 
 ///|
 extern "js" fn bind_snapshots(
   read : (String, (String, String) -> Unit) -> Bool,
   entry : (String, String) -> String,
+  quote : (String) -> String,
+  line : (String, String) -> String,
 ) -> Unit =
-  #| (read, entry) => { globalThis.__nodeMbt.testCore.snapshots = { read, entry }; }
+  #| (read, entry, quote, line) => { globalThis.__nodeMbt.testCore.snapshots = { read, entry, quote, line }; }

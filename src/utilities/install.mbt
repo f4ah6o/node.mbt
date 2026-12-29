@@ -48,5 +48,5 @@ pub fn install() -> Unit {
   install_tags()
   install_clock()
   install_limit()
-  bind_snapshots(snapshot_read, snapshot_entry)
+  bind_snapshots(snapshot_read, snapshot_entry, snapshot_quote, snapshot_line)
 }

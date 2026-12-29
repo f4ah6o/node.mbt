@@ -425,3 +425,18 @@ test "dotenv literal quotes, empty export and multiline separators" {
     ("E", "after"),
   ])
 }
+
+///|
+test "snapshot keys round-trip UTF-16 code units without evaluating the file" {
+  let keys : Array[String] = []
+  let emit = (name, _) => keys.push(name)
+  let text = snapshot_line("\\r\\n\\t\\b\\f\\\"\\u1234", "ok") +
+    snapshot_line("\\ud800", "ok")
+  assert_true(snapshot_read(text, emit))
+  assert_eq(keys[0], "\r\n\t\u0008\u000c\"\u1234")
+  assert_eq(keys[1].length(), 1)
+  assert_eq(keys[1][0].to_int(), 0xd800)
+  assert_false(snapshot_read(snapshot_line("\\u12eg", "bad"), emit))
+  assert_false(snapshot_read(snapshot_line("\\u123", "bad"), emit))
+  assert_false(snapshot_read(snapshot_line("a", "${foo}"), emit))
+}
