@@ -4,6 +4,9 @@ import itertools
 from pathlib import Path
 import unittest
 import threading
+import tempfile
+from types import SimpleNamespace
+from unittest.mock import patch
 
 RUN_PATH = Path(__file__).resolve().with_name("run.py")
 SPEC = importlib.util.spec_from_file_location("upstream_run", RUN_PATH)
@@ -148,7 +151,125 @@ class TestFsReadfileStdoutComparison(unittest.TestCase):
             self.assertEqual(upstream_run.classify(reference, swapped, diff), "DIFF")
 
 
+
+class MeasuredWebWorkerTests(unittest.TestCase):
+    name = "test-webworker-conditions.js"
+    count = 16
+    spec = {"sha256": upstream_run.WEBWORKER_CONDITIONS_SHA, "group": "worker"}
+    warning = "(node:123) [DEP0205] DeprecationWarning: example\n"
+
+    def compare(self, references, candidates):
+        return upstream_run.compare_measured_samples(self.name, references, candidates)
+
+    def samples(self, *items):
+        return [items[i % len(items)] for i in range(self.count)]
+
+    def test_scope_is_exact_name_directory_and_source(self):
+        self.assertEqual(upstream_run.measured_sample_count(self.name, self.spec), self.count)
+        self.assertEqual(upstream_run.measured_sample_count("other.js", self.spec), 1)
+        self.assertEqual(upstream_run.measured_sample_count(self.name, {**self.spec, "sha256": "0"*64}), 1)
+        self.assertEqual(upstream_run.measured_sample_count(self.name, {**self.spec, "directory": "module-hooks"}), 1)
+
+    def test_exact_observed_variations_match_all_samples(self):
+        refs = self.samples(make_run(""), make_run("", self.warning))
+        cands = self.samples(make_run("", self.warning.replace("123", "456")), make_run(""))
+        result = self.compare(refs, cands)
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(result["differences"], [])
+        obs = result["measured_oracle"]
+        self.assertEqual(obs["reference_samples"], refs)
+        self.assertEqual(obs["candidate_samples"], cands)
+        self.assertEqual(obs["matched_reference_indices"], [1, 0]*8)
+        self.assertEqual(result["reference"], refs[1])
+
+    def test_unobserved_warning_or_missing_warning_fails(self):
+        for references, candidate in [
+            (self.samples(make_run("")), make_run("", self.warning)),
+            (self.samples(make_run("", self.warning)), make_run("")),
+            (self.samples(make_run("", self.warning)), make_run("", self.warning+"other\n")),
+        ]:
+            with self.subTest(candidate=candidate):
+                result = self.compare(references, self.samples(candidate))
+                self.assertEqual(result["status"], "DIFF")
+                self.assertIn("stderr", result["differences"])
+
+    def test_no_cross_sample_field_mixing(self):
+        refs = self.samples(make_run("A", "x", files={"a": 1}), make_run("B", "y", files={"b": 2}))
+        for bad in [make_run("A", "y", files={"a": 1}), make_run("A", "x", files={"b": 2}),
+                    make_run("C", "x", files={"a": 1})]:
+            self.assertEqual(self.compare(refs, self.samples(bad))["status"], "DIFF")
+
+    def test_last_candidate_failure_is_not_discarded(self):
+        refs = self.samples(make_run(""))
+        for failed, expected in [
+            (make_run("oops"), "DIFF"), (make_run("", exit_code=1), "FAIL"),
+            (make_run("", exit_code=-9), "CRASH"), (make_run("", exit_code=None), "TIMEOUT"),
+            (make_run("1..0 # Skip"), "CANDIDATE_SKIP"),
+        ]:
+            cands = self.samples(make_run(""))
+            cands[-1] = failed
+            result = self.compare(refs, cands)
+            self.assertEqual(result["status"], expected)
+            self.assertEqual(result["measured_oracle"]["representative_candidate_index"], 15)
+
+    def test_failed_timedout_or_skipped_reference_fails_closed(self):
+        for ref, expected in [(make_run("", exit_code=1), "REFERENCE_FAIL"),
+                              (make_run("", exit_code=None), "REFERENCE_TIMEOUT"),
+                              (make_run("1..0 # Skip"), "REFERENCE_SKIP")]:
+            refs = self.samples(make_run(""))
+            refs[-1] = ref
+            result = self.compare(refs, self.samples(make_run("")))
+            self.assertEqual(result["status"], expected)
+            self.assertEqual(result["measured_oracle"]["representative_reference_index"], 15)
+
+    def test_partial_batch_rejected(self):
+        refs = self.samples(make_run(""))
+        with self.assertRaises(ValueError):
+            self.compare(refs[:-1], refs)
+        with self.assertRaises(ValueError):
+            self.compare(refs, refs[:-1])
+        with self.assertRaises(ValueError):
+            upstream_run.compare_measured_samples("other.js", refs, refs)
+
+    def test_exercise_runs_every_sample_in_fresh_workdir(self):
+        calls = []
+        def fake_run(binary, source, cwd, timeout, flags, terminal, file_stdio):
+            self.assertEqual(list(cwd.iterdir()), [])
+            (cwd / "marker").write_text("sample")
+            calls.append((binary, cwd))
+            return make_run("")
+        with tempfile.TemporaryDirectory() as temp:
+            p = Path(temp) / self.name
+            p.write_text("// Flags: --experimental-web-worker --conditions=custom-condition\n")
+            with patch.object(upstream_run, "run", fake_run):
+                result = upstream_run.exercise(p, self.spec, SimpleNamespace(
+                    node="reference", runtime="candidate", timeout=2))
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual([binary for binary, _ in calls], ["reference"]*16+["candidate"]*16)
+        self.assertEqual(len(set(cwd for _, cwd in calls)), 1)
+
+
+
 class ReviewedFlagsTests(unittest.TestCase):
+    def test_preserve_symlinks_fixtures(self):
+        approved = ["--preserve-symlinks"]
+        self.assertFalse(upstream_run.reviewed_flags(approved, {}))
+        for digest in (
+            "d47dc6b08bf941816c019a915c8be01e57d9db888f9825cc9468560a8dbf1b2e",
+            "63892768b834d7a27bb8cf359adf7a6607ace6812d17708d47167a9238d79893",
+        ):
+            spec = {"sha256": digest}
+            self.assertTrue(upstream_run.reviewed_flags(approved, spec))
+            self.assertFalse(upstream_run.reviewed_flags(["--preserve-symlinks-main"], spec))
+            self.assertFalse(upstream_run.reviewed_flags(approved + ["--no-warnings"], spec))
+
+    def test_title_fixture(self):
+        spec = {"sha256": "7dd455b83d5e81b8727867d4e1698e15549f53bef9b17edc3b9fd2e740246c11"}
+        self.assertTrue(upstream_run.reviewed_flags(["--title=foo"], spec))
+        self.assertFalse(upstream_run.reviewed_flags(["--title=foo"], {}))
+        for other in [["--title=bar"], ["--title", "foo"], ["--title=foo", "--no-warnings"]]:
+            self.assertFalse(upstream_run.reviewed_flags(other, spec))
+
     def test_environment_file_pair(self):
         approved = ["--env-file", "test/fixtures/dotenv/valid.env"]
         spec = {"project_fixtures": ["dotenv"]}

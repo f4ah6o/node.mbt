@@ -29,6 +29,8 @@ fn worker_flags(
       "--no-expose-internals" => expose_internals = false
       "--trace-sync-io"
       | "--no-trace-sync-io"
+      | "--trace-exit"
+      | "--no-trace-exit"
       | "--trace-warnings"
       | "--no-trace-warnings"
       | "--trace-deprecation"
@@ -43,6 +45,12 @@ fn worker_flags(
       | "--no-pending-deprecation"
       | "--addons"
       | "--no-addons"
+      | "--global-search-paths"
+      | "--no-global-search-paths"
+      | "--preserve-symlinks"
+      | "--no-preserve-symlinks"
+      | "--preserve-symlinks-main"
+      | "--no-preserve-symlinks-main"
       | "--strip-types"
       | "--no-strip-types"
       | "--experimental-strip-types"
@@ -54,6 +62,8 @@ fn worker_flags(
       | "--experimental-require-module"
       | "--no-experimental-require-module"
       | "--experimental-stream-iter"
+      | "--experimental-vfs"
+      | "--no-experimental-vfs"
       | "--enable-source-maps"
       | "--no-enable-source-maps"
       | "--experimental-eventsource"
@@ -73,11 +83,29 @@ fn worker_flags(
       | "--enable-network-family-autoselection"
       | "--webstorage"
       | "--no-webstorage" => apply(key)
+      "--title" =>
+        if !inherited {
+          invalid(flag)
+        } else if inline is None && i < flags.length() {
+          i += 1
+        }
+      "--stack-trace-limit" =>
+        if !inherited {
+          invalid(flag)
+        } else if inline is Some(value) {
+          apply(key + "=" + value)
+        } else if i < flags.length() {
+          apply(key + "=" + flags[i])
+          i += 1
+        }
       "--env-file"
       | "--env-file-if-exists"
+      | "--vfs-load"
       | "--require"
       | "-r"
       | "--import"
+      | "--experimental-loader"
+      | "--loader"
       | "--conditions"
       | "--disable-warning"
       | "--redirect-warnings"

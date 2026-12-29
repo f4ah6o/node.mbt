@@ -290,3 +290,76 @@ test "worker async context flags accept inherited and explicit settings" {
     assert_eq(errors, [])
   }
 }
+
+///|
+test "worker startup separates process-wide and per-thread options" {
+  let applied = []
+  let errors = []
+  let visible = worker_flags(
+    [
+      "--title", "parent", "--trace_exit", "--stack_trace_limit", "+3",
+      "--no-trace-exit", "--stack-trace-limit=-1",
+    ],
+    true,
+    flag => applied.push(flag),
+    error => errors.push(error),
+    _ => (),
+  )
+  assert_eq(visible, 7)
+  assert_eq(applied, [
+    "--trace-exit", "--stack-trace-limit=+3", "--no-trace-exit",
+    "--stack-trace-limit=-1",
+  ])
+  assert_eq(errors, [])
+  let _ = worker_flags(
+    ["--title=local", "--stack-trace-limit=3", "--trace-exit"],
+    false,
+    flag => applied.push(flag),
+    error => errors.push(error),
+    _ => (),
+  )
+  assert_eq(errors, ["--title=local", "--stack-trace-limit=3"])
+  assert_eq(applied.length(), 5)
+}
+
+///|
+test "worker symlink controls are independent and preserve CLI order" {
+  for inherited in [false, true] {
+    let applied = []
+    let errors = []
+    let visible = worker_flags(
+      [
+        "--preserve_symlinks_main", "--preserve-symlinks",
+        "--no-preserve-symlinks-main", "--no-preserve_symlinks",
+      ],
+      inherited,
+      flag => applied.push(flag),
+      error => errors.push(error),
+      _ => (),
+    )
+    assert_eq(visible, 4)
+    assert_eq(applied, [
+      "--preserve-symlinks-main", "--preserve-symlinks",
+      "--no-preserve-symlinks-main", "--no-preserve-symlinks",
+    ])
+    assert_eq(errors, [])
+  }
+}
+
+///|
+test "worker mounts retain a spaced source and reject a missing value" {
+  for inherited in [false, true] {
+    let applied = []
+    let errors = []
+    let visible = worker_flags(
+      ["--experimental-vfs", "--vfs_load", "a b", "--vfs-load"],
+      inherited,
+      flag => applied.push(flag),
+      error => errors.push(error),
+      _ => (),
+    )
+    assert_eq(visible, 4)
+    assert_eq(applied, ["--experimental-vfs", "--vfs-load", "a b"])
+    assert_eq(errors, ["--vfs-load requires an argument"])
+  }
+}

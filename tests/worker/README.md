@@ -41,6 +41,10 @@ python3 -B tests/worker/limits.py --out "$out/limits.json"
   転送前後とブロードキャスト受信時に `async_hooks` や `process` から見えるポートを照合します。
   [realm-close.cjs](cases/realm-close.cjs) は VM 間で 2 回移動したポートの通知、参照順、移動先への配送を、
   [realm-close-gc.cjs](cases/realm-close-gc.cjs) は閉鎖後の非同期リソースの破棄とラッパーの回収を確かめます。
+  [vm-import-policy.cjs](cases/vm-import-policy.cjs) はスクリプトと遅延呼び出しでの動的 import の拒否、
+  例外の型とコード、変換順、未許可のモジュールが評価されないことを検査します。
+  [vm-import-main.cjs](cases/vm-import-main.cjs) は Worker のメインコンテキストで相対パス、
+  JSON 属性、組み込みモジュール、モジュールの同一性と警告を比較します。警告の PID だけを正規化します。
   [navigator.cjs](cases/navigator.cjs) と [navigator-internal.cjs](cases/navigator-internal.cjs)
   はメインスレッドと Worker での言語・プラットフォーム・ロックの同一性、getter の型検証、
   `--expose-internals` を指定した場合の初期化とプラットフォーム名の変換を検証します。
@@ -85,6 +89,11 @@ python3 -B tests/worker/limits.py --out "$out/limits.json"
   閉鎖後のデータの読み出し、待機中のエラー、ポートの終了と非同期の登録解除を検証します。
   [worker-environment-data.cjs](cases/worker-environment-data.cjs) も同じオプションで起動し、
   Worker 側での内部モジュールの可視性と、合成した環境データの引き継ぎ、変更の独立性を検証します。
+  [title-argv.cjs](cases/title-argv.cjs) と [title-transfer.cjs](cases/title-transfer.cjs) は
+  テストプロセスの表題、起動引数の保持、Worker の参照とローカル代入を確認します。
+  [stack-options.cjs](cases/stack-options.cjs) は環境から受け継ぐスタック上限と不正な明示指定を、
+  [trace-exit.cjs](cases/trace-exit.cjs) は明示終了と自然終了の警告、終了コード、Worker の
+  標準エラーを検証します。フレーム数が 0 の警告全文を照合し、PID だけを正規化します。
   [cli-options.cjs](cases/cli-options.cjs) は親から引き継いだ起動オプションと Worker の明示指定、
   `internal/options` の起動時の値、変更後の復元、GC の利用可否を照合します。
   [module-detection.cjs](cases/module-detection.cjs) は `--no-experimental-detect-module` のときの
@@ -148,6 +157,8 @@ python3 -B tests/worker/limits.py --out "$out/limits.json"
 
 ## 既知の差
 
+- `vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER` は各スレッドのメインコンテキストに限り使えます。
+  別コンテキストからの利用と `--experimental-vm-modules` による任意の import コールバックは未対応です。
 - `--experimental-web-worker` の専用 Worker はローカルのファイルとデータ URL、
   メモリ上の Blob から起動できます。`node:module` の非同期フック登録用 `register()` は未対応です。
 - `moveMessagePortToContext()` で移動元のラッパーだけが残ったとき、独立版では参照状態を表示し、

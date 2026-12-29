@@ -117,6 +117,20 @@ def prepare(archive, destination, tests):
             "fixtures/web-worker/typescript/entry.ts": "a937f5a9d19f4eb370fca107e9015c3c8ec01f564140edbc08dab94d4fd07ee7",
             "fixtures/web-worker/typescript/module.ts": "d053385cb21cf2b51d2b25bd3d5595dca509c6198d2c442451d606bb9787602d",
         })
+    if any(name.startswith(("test-async-loader-hooks-", "test-module-")) or name in {
+            "test-webworker-conditions.js", "test-common-wpt-webworker-error.js",
+            "test-require-symlink.js", "test-esm-symlink-main.js", "test-esm-symlink-type.js",
+            "test-require-resolve.js",
+            "test-require-resolve-opts-paths-relative.js"} for name in tests):
+        helpers.update(json.loads((HERE / "loader-fixtures.json").read_text()))
+    if "test-worker-node-options.js" in tests:
+        helpers["fixtures/spawn-worker-with-copied-env.js"] = (
+            "d136082c8554385b26ca5f9841e4304d169c6efe8e438b67e8214cf29fc1f090")
+        helpers["fixtures/spawn-worker-with-trace-exit.js"] = (
+            "00db132cfd9e6adad0c91db077a9017daa8f707f2cf3de6f298fc878e1ece300")
+    if "test-trace-exit-stack-limit.js" in tests:
+        helpers["fixtures/deep-exit.js"] = (
+            "1975bd0fba1392788b8dae8485cae126927e633830f57ac31f23814d258459b4")
     if "test-dotenv.js" in tests:
         helpers["fixtures/dotenv/valid.env"] = (
             "2630934c3515ecf460aa2cec305630f6fce0666f14de661c51ac3bd602882ce8")
@@ -364,18 +378,81 @@ def classify(a, b, diff):
     return "PASS"
 
 
+
+# This exact upstream test terminates its Web Worker upon the result message.
+# The worker's real DEP0205 warning can race with termination even on Node
+# itself (including regular files and raw PTYs). Qualify only this pinned test
+# by a bounded, predeclared batch of complete observations, never by ignoring
+# stderr, synthesizing an expected warning, or retrying until a match.
+WEBWORKER_CONDITIONS_SHA = "e49ed7120ca474950289fe4af633abf8bdb1bf9026c68680437ceb56755eba6b"
+WEBWORKER_CONDITIONS_SAMPLES = 16
+
+
+def measured_sample_count(name, spec):
+    if (name == "test-webworker-conditions.js"
+            and spec.get("directory", "parallel") == "parallel"
+            and spec.get("sha256") == WEBWORKER_CONDITIONS_SHA):
+        return WEBWORKER_CONDITIONS_SAMPLES
+    return 1
+
+
+def compare_measured_samples(name, references, candidates, console_time=False):
+    if (name != "test-webworker-conditions.js"
+            or len(references) != WEBWORKER_CONDITIONS_SAMPLES
+            or len(candidates) != WEBWORKER_CONDITIONS_SAMPLES):
+        raise ValueError("Incomplete or unreviewed measured oracle batch")
+    matches = []
+    observations = []
+    for candidate in candidates:
+        comparisons = [diff_runs(name, reference, candidate, console_time=console_time)
+                       for reference in references]
+        matched = next((i for i, (reference, diff) in enumerate(zip(references, comparisons))
+                        if classify(reference, candidate, diff) == "PASS"), None)
+        matches.append(matched)
+        observations.append(comparisons)
+    def result(status, ref_index, candidate_index):
+        return dict(status=status, reference=references[ref_index],
+                    candidate=candidates[candidate_index],
+                    differences=observations[candidate_index][ref_index],
+                    measured_oracle=dict(reference_samples=references, candidate_samples=candidates,
+                                         matched_reference_indices=matches,
+                                         representative_reference_index=ref_index,
+                                         representative_candidate_index=candidate_index,
+                                         comparisons=observations))
+    # Every oracle run must pass its upstream assertions. A failed or skipped
+    # sample cannot be discarded just because other runs matched the candidate.
+    for i, reference in enumerate(references):
+        status = classify(reference, reference, [])
+        if status != "PASS":
+            return result("REFERENCE_SKIP" if status == "SKIP" else status, i, 0)
+    # All candidates must match a *single complete* successful observation.
+    # No cross-sample mixing of stdout, stderr, file state or exit status.
+    for j, matched in enumerate(matches):
+        if matched is None:
+            return result(classify(references[0], candidates[j], observations[j][0]), 0, j)
+    return result("PASS", matches[0], 0)
+
+
 def reviewed_flags(flags, spec):
+    if flags == ["--preserve-symlinks"]:
+        return spec.get("sha256") in {
+            "d47dc6b08bf941816c019a915c8be01e57d9db888f9825cc9468560a8dbf1b2e",
+            "63892768b834d7a27bb8cf359adf7a6607ace6812d17708d47167a9238d79893",
+        }
+    if flags == ["--title=foo"]:
+        return spec.get("sha256") == "7dd455b83d5e81b8727867d4e1698e15549f53bef9b17edc3b9fd2e740246c11"
     # Treat the env-file pair as a unit. Neither arbitrary paths nor
     # environment flags from an unreviewed test may enter the CLI.
     if flags == ["--env-file", "test/fixtures/dotenv/valid.env"]:
         return spec.get("project_fixtures") == ["dotenv"]
-    if flags in (["--experimental-web-worker"], ["--experimental-web-worker", "--no-strip-types"]):
+    if flags in (["--experimental-web-worker"], ["--experimental-web-worker", "--no-strip-types"],
+                 ["--experimental-web-worker", "--conditions=custom-condition"]):
         return True
     return set(flags) <= {"--expose-gc", "--expose_gc", "--expose-internals", "--no-warnings", "--zero-fill-buffers",
                      "--experimental-test-module-mocks", "--experimental-require-module", "--enable-source-maps",
                      "--network-family-autoselection-attempt-timeout=123", "--no-network-family-autoselection",
                      "--no-node-snapshot", "--pending-deprecation", "--experimental-stream-iter",
-                     "--unhandled-rejections=warn", "--disable-warning=ExperimentalWarning",
+                     "--unhandled-rejections=warn", "--disable-warning=ExperimentalWarning", "--experimental-vfs",
                      "--no-experimental-strip-types", "--experimental-eventsource", "--no-experimental-websocket", "--test-only", "--no-deprecation"}
 
 
@@ -405,6 +482,17 @@ def exercise(source, spec, opts):
                     shutil.copytree(source.parents[1] / subdir, cwd / "test" / subdir)
             return run(executable, entry, cwd, spec.get("timeout", opts.timeout), flags, terminal,
                        spec.get("file_stdio", False))
+        count = measured_sample_count(name, spec)
+        if count > 1:
+            references, candidates = [], []
+            # Fixed-size batches are completed even after a successful match
+            # (or failure). Each sample has a fresh, identical working path.
+            for target, results in ((opts.node, references), (opts.runtime, candidates)):
+                for _ in range(count):
+                    results.append(one(target))
+                    shutil.rmtree(cwd)
+            return dict(row, **compare_measured_samples(
+                name, references, candidates, console_time=spec.get("console_time", False)))
         left = one(opts.node)
         shutil.rmtree(cwd)
         right = one(opts.runtime)
@@ -446,7 +534,7 @@ def main():
     opts.out.parent.mkdir(exist_ok=True, parents=True)
     report = dict(reference=VERSION, commit=COMMIT, archive=ARCHIVE, sha256=SHA,
                   reference_sha256=sha(opts.node), runtime_sha256=sha(opts.runtime),
-                  normalization="Ignore warning and temporary readFile filename PIDs, node:test duration, en-US wall time and OS file descriptor IDs only. Keep close operand equality. Separate Worker warnings refer to independent opens. For test-fs-readfile.js only, accept any permutation of the exact 5 expected readFile validation lines (1K=1024, 64K=65536, 64KLessOne=65535, 1M=1048576, 1MPlusOne=1048577) with matching directory prefix.",
+                  normalization="Ignore warning and temporary readFile filename PIDs, node:test duration, en-US wall time and OS file descriptor IDs only. Keep close operand equality. Separate Worker warnings refer to independent opens. For test-fs-readfile.js only, accept any permutation of the exact 5 expected readFile validation lines (1K=1024, 64K=65536, 64KLessOne=65535, 1M=1048576, 1MPlusOne=1048577) with matching directory prefix. For the exact source-pinned test-webworker-conditions.js only, compare fixed batches of 16 independent observations from each runtime, require every run successful and every complete candidate output to match a complete measured reference; retain all raw observations.",
                   planned=len(tests), tests=[])
     with tempfile.TemporaryDirectory(prefix="node-mbt-node-source-") as tmp:
         tree = Path(tmp)

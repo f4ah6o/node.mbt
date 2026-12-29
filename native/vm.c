@@ -13,6 +13,29 @@ typedef struct Deadline {
 
 static _Thread_local Deadline *active_deadline;
 
+void nm_qjs_vm_import_hook(JSRuntime *rt, JSValue (*hook)(JSContext *, int));
+int nm_qjs_vm_tag(JSContext *ctx, JSValueConst fn, int policy, JSAtom filename);
+
+static JSValue vm_before_import(JSContext *ctx, int policy) {
+    JSValue arg = JS_NewInt32(ctx, policy);
+    return nm_call(ctx, "vmBeforeImport", 1, &arg);
+}
+
+static JSValue vm_configure_function(JSContext *ctx, JSValueConst self,
+                                     int argc, JSValueConst *args) {
+    int32_t policy;
+    if (argc < 3) return JS_ThrowTypeError(ctx, "Missing function arguments");
+    if (JS_ToInt32(ctx, &policy, args[1]) < 0) return JS_EXCEPTION;
+    JSAtom filename = JS_ATOM_NULL;
+    if (!JS_IsUndefined(args[2])) {
+        filename = JS_ValueToAtom(ctx, args[2]);
+        if (filename == JS_ATOM_NULL) return JS_EXCEPTION;
+    }
+    int rc = nm_qjs_vm_tag(ctx, args[0], policy, filename);
+    JS_FreeAtom(ctx, filename);
+    return rc < 0 ? JS_EXCEPTION : JS_UNDEFINED;
+}
+
 static int should_interrupt(JSRuntime *runtime, void *opaque) {
     if (nm_worker_cancelled()) return 1;
     if (!active_deadline) return 0;
@@ -30,6 +53,8 @@ static JSValue vm_eval(JSContext *ctx, JSValueConst self, int argc, JSValueConst
     if (argc < 4) return JS_ThrowTypeError(ctx, "Missing Script arguments");
     uint32_t timeout = 0;
     if (JS_ToUint32(ctx, &timeout, args[2]) < 0) return JS_EXCEPTION;
+    int32_t policy = 0;
+    if (argc > 7 && JS_ToInt32(ctx, &policy, args[7]) < 0) return JS_EXCEPTION;
     size_t length;
     const char *source = JS_ToCStringLen(ctx, &length, args[0]);
     if (!source) return JS_EXCEPTION;
@@ -39,7 +64,7 @@ static JSValue vm_eval(JSContext *ctx, JSValueConst self, int argc, JSValueConst
         return JS_EXCEPTION;
     }
     int compile = JS_ToBool(ctx, args[3]);
-    int flags = JS_EVAL_TYPE_GLOBAL | (compile ? JS_EVAL_FLAG_COMPILE_ONLY : 0);
+    int flags = JS_EVAL_TYPE_GLOBAL | ((compile || policy) ? JS_EVAL_FLAG_COMPILE_ONLY : 0);
     // The interactive evaluator can request a strict script or a global
     // async program without rewriting declarations into an async function.
     if (argc > 4 && JS_ToBool(ctx, args[4])) flags |= JS_EVAL_FLAG_ASYNC;
@@ -48,6 +73,14 @@ static JSValue vm_eval(JSContext *ctx, JSValueConst self, int argc, JSValueConst
     Deadline frame = {uv_hrtime() + (uint64_t)timeout * 1000000, 0, active_deadline};
     if (timeout) active_deadline = &frame;
     JSValue result = JS_Eval(ctx, source, length, filename, flags);
+    if (policy && !compile && !JS_IsException(result)) {
+        if (nm_qjs_vm_tag(ctx, result, policy, JS_ATOM_NULL) < 0) {
+            JS_FreeValue(ctx, result);
+            result = JS_EXCEPTION;
+        } else {
+            result = JS_EvalFunction(ctx, result);
+        }
+    }
     if (timeout) active_deadline = frame.parent;
     JS_FreeCString(ctx, filename);
     JS_FreeCString(ctx, source);
@@ -93,6 +126,8 @@ static JSValue vm_create(JSContext *ctx, JSValueConst self, int argc, JSValueCon
 
 int nm_install_vm(JSContext *ctx, JSValueConst host) {
     JS_SetInterruptHandler(JS_GetRuntime(ctx), should_interrupt, NULL);
+    nm_qjs_vm_import_hook(JS_GetRuntime(ctx), vm_before_import);
+    if (nm_bind(ctx, host, "vmConfigureFunction", vm_configure_function, 3) < 0) return -1;
     if (nm_bind(ctx, host, "vmCreate", vm_create, 1) < 0) return -1;
     return nm_bind(ctx, host, "vmEval", vm_eval, 4);
 }

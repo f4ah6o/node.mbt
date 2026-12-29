@@ -19,7 +19,9 @@ def sha256_file(path: Path) -> str:
 
 
 def build_flags(args: argparse.Namespace) -> list[str]:
-    flags = ["build/host.a"]
+    # Let libuv retain the original Linux argv area for process.title before
+    # the generated MoonBit entry point consumes the copied arguments.
+    flags = ["build/host.a", "-Wl,--wrap=main"]
     if args.wasm:
         flags.append(args.wasm_lib)
     if args.addon:

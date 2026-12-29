@@ -97,7 +97,7 @@ struct Port {
     Agent *owner;
     Port *next, *peer, *in_transit_to;
     Packet *head, *tail;
-    bool enabled, referenced, control, closing;
+    bool enabled, referenced, control, closing, waiting;
     char *topic;
     size_t topic_length;
 };
@@ -138,6 +138,9 @@ struct Agent {
 static _Thread_local Agent *local;
 static _Thread_local Worker *current;
 static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
+// Only internal synchronous reads wait here. JS state never crosses
+// threads, and the queue mutex is released for the entire wait.
+static pthread_cond_t port_ready = PTHREAD_COND_INITIALIZER;
 static atomic_uint next_port, next_worker;
 static Agent *agents;
 static Worker *starting;
@@ -537,6 +540,7 @@ static void enqueue(Port *p, Packet *packet) {
     if (p->tail) p->tail->next = packet;
     else p->head = packet;
     p->tail = packet;
+    if (p->waiting) pthread_cond_broadcast(&port_ready);
     if (p->enabled) notify(p->owner);
 }
 
@@ -562,6 +566,7 @@ static void discard(Port *p) {
         pending = p->next;
         if (p->peer) {
             p->peer->peer = NULL;
+            if (p->peer->waiting) pthread_cond_broadcast(&port_ready);
             notify(p->peer->owner);
         }
         for (Packet *packet = p->head; packet;) {
@@ -1302,8 +1307,18 @@ BIND(send_port) {
 BIND(read_port) {
     uint32_t id;
     if (JS_ToUint32(ctx, &id, argv[0])) return JS_EXCEPTION;
+    const bool wait = argc > 1 && JS_ToBool(ctx, argv[1]);
     pthread_mutex_lock(&gate);
     Port *p = lookup(id);
+    // Only the owning JS thread can close or transfer this endpoint.
+    // Waking on peer shutdown also covers errors during worker startup.
+    if (p && wait) {
+        p->waiting = true;
+        while (p->peer && !p->head &&
+               !(current && atomic_load_explicit(&current->cancelled, memory_order_acquire)))
+            pthread_cond_wait(&port_ready, &gate);
+        p->waiting = false;
+    }
     Packet *packet = p ? take(p) : NULL;
     pthread_mutex_unlock(&gate);
     return packet ? event(ctx, "message", id, packet, 0) : JS_UNDEFINED;
@@ -1312,6 +1327,7 @@ BIND(read_port) {
 static void cancel(Worker *w) {
     if (w->done) return;
     atomic_store_explicit(&w->cancelled, true, memory_order_release);
+    pthread_cond_broadcast(&port_ready);
     notify(w->child);
 }
 
