@@ -148,7 +148,7 @@ int nm_qjs_vm_should_throw(JSContext *ctx, int flags)
 {
     JSFunctionBytecode *b = JS_VALUE_GET_PTR(code);
     struct NMVMPosition site = { JS_UNDEFINED,
-                                 b->has_debug ? b->debug.filename : JS_ATOM_NULL, 0, 0 };
+                                 b && b->has_debug ? b->debug.filename : JS_ATOM_NULL, 0, 0 };
     struct NMVMPosition *saved = ctx->nm_vm_position;
     ctx->nm_vm_position = &site;
     JSValue result = JS_EvalFunction(ctx, code);
@@ -221,12 +221,14 @@ JSValue nm_qjs_vm_instantiate(JSContext *ctx, JSValueConst code, JSValueConst ex
 
 JSValue nm_qjs_vm_execute(JSContext *ctx, JSValue code, int *line, int *column)
 {
-    if (JS_VALUE_GET_TAG(code) != JS_TAG_FUNCTION_BYTECODE) {
+    JSFunctionBytecode *b = NULL;
+    if (JS_VALUE_GET_TAG(code) == JS_TAG_FUNCTION_BYTECODE) {
+        b = JS_VALUE_GET_PTR(code);
+        ctx = b->realm;
+    } else if (JS_VALUE_GET_TAG(code) != JS_TAG_MODULE) {
         JS_FreeValue(ctx, code);
-        return JS_ThrowTypeError(ctx, "Expected compiled script");
-    }
-    JSFunctionBytecode *b = JS_VALUE_GET_PTR(code);
-    ctx = b->realm;''')
+        return JS_ThrowTypeError(ctx, "Expected compiled script or module");
+    }''')
     # For a leading unresolved identifier the reported position is the
     # return/throw keyword. Once evaluation has emitted an operand, keep
     # the individual expression's coordinates. Positions belong to the

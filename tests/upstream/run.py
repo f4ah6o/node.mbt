@@ -475,7 +475,21 @@ LOADER_PRELOADS = {
 }
 
 
+# VM-module tests can select either of the two parser features as a
+# second switch. Bind each additional switch to the reviewed source file.
+VM_MODULE_SYNTAX = {
+    "a1b7d9282f4e1524835c551c7d2a83b48e601441faf3446e2b52badf41d07ce9": "--harmony-import-attributes",
+    "2fc84c4a4fa2091981efb38698bbd5af118a85e3496cf088f85f3e657a837c63": "--js-source-phase-imports",
+    "ecdfd643214ae81b85158fb36116a165eb4ec853feac73475056e4066f874e28": "--js-source-phase-imports",
+    "552e922e6bab16e65679fafafa2c95488ebd042d8c66baef2ac6b5d3de986e72": "--js-source-phase-imports",
+    "281cd98b9f59e1623e4e9b44a88410399b41cfa390c705b258c78a1286597217": "--js-source-phase-imports",
+}
+
+
 def reviewed_flags(flags, spec):
+    if flags[:1] == ["--experimental-vm-modules"]:
+        syntax = VM_MODULE_SYNTAX.get(spec.get("sha256"))
+        return spec.get("group") == "vm-modules" and flags[1:] == ([syntax] if syntax else [])
     preload = LOADER_PRELOADS.get(spec.get("sha256"))
     if preload:
         flag, filename = preload

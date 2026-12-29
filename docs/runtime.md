@@ -378,7 +378,22 @@ Buffer で返します。同一コンテキストで最近コンパイルした�
 `vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER` を指定した `Script` と
 `compileFunction` は、呼び出し元のコンテキストで Promise を作り、
 同じスレッドのメインローダーでモジュールを共有します。
-指定のない動的 import と任意のコールバックには従来のエラーコードを返します。
+コールバックを指定しない動的 import には
+`ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING` を返します。
+`--experimental-vm-modules` を有効にすると、`Script`、`compileFunction`、
+`SourceTextModule` で呼び出し元ごとの動的 import コールバックを使えます。
+
+同じフラグで `vm.SourceTextModule` と `vm.SyntheticModule` を公開します。
+同一コンテキスト内のモジュールを `link()` で再帰的に接続するか、
+`moduleRequests` 順に `linkRequests()` で依存先を渡し、ルートで
+`instantiate()` を呼び出してください。`evaluate()` が返す Promise は
+トップレベルの await を含むグラフの評価を待ちます。合成モジュールは作成時に
+リンク済みで、`setExport()` の変更は再エクスポート先にも反映されます。
+VM モジュールの識別子はアプリケーションのモジュールキャッシュとは独立しています。
+JavaScript の VM モジュールにはソース段階のオブジェクトがないため、
+これらを `import source` の依存先にすると `ERR_SOURCE_PHASE_NOT_DEFINED` になります。
+WebAssembly のソース段階の読み込みや `breakOnSigint` には対応していません。
+
 WebAssembly を含むビルドでは、`codeGeneration.wasm: false` により
 新たなモジュールのコンパイルを禁止します。バイト列の検証と既にコンパイルした
 モジュールのインスタンス化は許可されます。利用可能な命令はメイン側の実装と同じです。

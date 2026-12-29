@@ -81,6 +81,8 @@ fn worker_flags(
       | "--no-experimental-eventsource"
       | "--experimental-websocket"
       | "--no-experimental-websocket"
+      | "--experimental-vm-modules"
+      | "--no-experimental-vm-modules"
       | "--experimental-web-worker"
       | "--no-experimental-web-worker"
       | "--experimental-global-navigator"
