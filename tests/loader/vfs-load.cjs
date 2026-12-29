@@ -71,6 +71,42 @@ switch (process.argv[2]) {
     run([vfs, '-r', './first.cjs', '--import', './provider.mjs', target, 'arg']);
     break;
   }
+  case 'custom': {
+    fs.writeFileSync('custom.cjs', `
+      const { registerProvider, MemoryProvider } = require('node:vfs');
+      class Application extends MemoryProvider {
+        readFileSync(file, options) {
+          const data = super.readFileSync(file, options);
+          if (file !== '/answer.cjs') return data;
+          return data.replace('placeholder', '42');
+        }
+      }
+      registerProvider({
+        name: 'application',
+        canHandle(file, stat) { return stat.isDirectory(); },
+        create() {
+          const tree = new Application();
+          tree.writeFileSync('/package.json', JSON.stringify({ main: 'entry.mjs' }));
+          tree.writeFileSync('/answer.cjs', 'module.exports = placeholder');
+          tree.writeFileSync('/entry.mjs', [
+            "import { createRequire } from 'node:module';",
+            "import { basename } from 'node:path';",
+            "import { readFile } from 'node:fs/promises';",
+            "const load = createRequire(import.meta.url);",
+            "const value = load('./answer.cjs');",
+            "const text = await readFile(new URL('./data', import.meta.url), 'utf8');",
+            "console.log(JSON.stringify([import.meta.main, value, text,",
+            "  basename(process.argv[1]), process.argv.slice(2)]));",
+          ].join(' '));
+          tree.writeFileSync('/data', 'mounted');
+          return tree;
+        },
+      });
+    `);
+    run([vfs, '-r', './custom.cjs', target, '--', 'one', 'two words']);
+    run([vfs, '--import', './custom.cjs', target, 'three']);
+    break;
+  }
   case 'workers': {
     fs.writeFileSync(source + '/package.json', '{"type":"module","main":"index.js"}');
     fs.writeFileSync(source + '/index.js', `

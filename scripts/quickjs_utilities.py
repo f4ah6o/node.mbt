@@ -141,7 +141,8 @@ static const char *nm_assignment_label(JSContext *ctx, JSValueConst value,
         }
         if (seen_method && seen_tag) break;
     }
-    const char *kind = nm_qjs_object_kind(value);
+    const char *kind = ctx->nm_vm_intrinsics && JS_VALUE_GET_OBJ(ctx->global_obj) == obj ?
+        "Object" : nm_qjs_object_kind(value);
     if (!ordinary && id != JS_CLASS_PROXY) {
         snprintf(buf, capacity, "[object %s]", tag ? tag : kind ? kind : "Object");
         JS_FreeCString(ctx, tag);
@@ -891,6 +892,12 @@ static JSValue nm_collect_sites(JSContext *ctx, JSValueConst skip, uint32_t limi
             if (line == 1) column = max_int(1, column - b->nm_wrapper_width);
             if (first_line == 1) first_column = max_int(1, first_column - b->nm_wrapper_width);
         }
+        // Only the first physical line uses the column offset. Use a
+        // wider type for INT32_MAX offsets plus a non-zero source position.
+        int64_t display_line = (int64_t)line + b->nm_vm_line;
+        int64_t display_column = (int64_t)column + (line == 1 ? b->nm_vm_column : 0);
+        int64_t start_line = (int64_t)first_line + b->nm_vm_line;
+        int64_t start_column = (int64_t)first_column + (first_line == 1 ? b->nm_vm_column : 0);
         JSValue frame = JS_NewObjectProto(ctx, JS_NULL);
         if (JS_IsException(frame)) goto fail;
         const char *name = get_prop_string(ctx, sf->cur_func, JS_ATOM_name);
@@ -901,10 +908,10 @@ static JSValue nm_collect_sites(JSContext *ctx, JSValueConst skip, uint32_t limi
              (nm_site_field(ctx, frame, "typeName", nm_receiver_type(ctx, sf->nm_receiver)) < 0 ||
               nm_site_field(ctx, frame, "methodName", nm_receiver_method(ctx, sf)) < 0)) ||
             nm_site_field(ctx, frame, "scriptName", JS_AtomToString(ctx, b->debug.filename)) < 0 ||
-            nm_site_field(ctx, frame, "lineNumber", JS_NewInt32(ctx, line)) < 0 ||
-            nm_site_field(ctx, frame, "columnNumber", JS_NewInt32(ctx, column)) < 0 ||
-            nm_site_field(ctx, frame, "firstLine", JS_NewInt32(ctx, first_line)) < 0 ||
-            nm_site_field(ctx, frame, "firstColumn", JS_NewInt32(ctx, first_column)) < 0 ||
+            nm_site_field(ctx, frame, "lineNumber", JS_NewInt64(ctx, display_line)) < 0 ||
+            nm_site_field(ctx, frame, "columnNumber", JS_NewInt64(ctx, display_column)) < 0 ||
+            nm_site_field(ctx, frame, "firstLine", JS_NewInt64(ctx, start_line)) < 0 ||
+            nm_site_field(ctx, frame, "firstColumn", JS_NewInt64(ctx, start_column)) < 0 ||
             nm_site_field(ctx, frame, "constructorCall", JS_NewBool(ctx, sf->nm_constructor)) < 0 ||
             nm_site_field(ctx, frame, "topLevel", JS_NewBool(ctx, sf->nm_toplevel)) < 0 ||
             (b->nm_source_url != JS_ATOM_NULL &&

@@ -177,11 +177,12 @@ fn Resolver::format(self : Resolver, file : String) -> String {
 }
 
 ///|
-fn Resolver::file(self : Resolver, path : String, esm? : Bool = false) -> String? {
+fn Resolver::with_extensions(
+  self : Resolver,
+  path : String,
+  esm? : Bool = false,
+) -> String? {
   let kind = if esm { self.kind } else { self.cjs_kind }
-  if kind(path) == 1 {
-    return Some(path)
-  }
   // CommonJS extension keys are mutable and ordered. Legacy ESM main
   // lookup always uses Node's built-in list, independent of that table.
   let extensions : FixedArray[String] = if esm {
@@ -258,20 +259,20 @@ fn Resolver::as_directory(
   esm? : Bool = false,
 ) -> DirectoryEntry {
   let kind = if esm { self.kind } else { self.cjs_kind }
-  if kind(path) != 2 {
-    return Absent
-  }
   if self.manifest(path) is Some(fields) &&
     fields.get("main") is Some(String(main)) &&
     main != "" {
     let dest = absolute(path, main)
-    if self.file(dest, esm=esm) is Some(file) {
+    if kind(dest) == 1 {
+      return Found(dest)
+    }
+    if self.with_extensions(dest, esm=esm) is Some(file) {
       return Found(file)
     }
-    if self.file(below(dest, "index"), esm=esm) is Some(file) {
+    if self.with_extensions(below(dest, "index"), esm=esm) is Some(file) {
       return Found(file)
     }
-    if self.file(below(path, "index"), esm=esm) is Some(file) {
+    if self.with_extensions(below(path, "index"), esm=esm) is Some(file) {
       if !esm {
         warn_main(below(path, "package.json"), main)
       }
@@ -279,7 +280,7 @@ fn Resolver::as_directory(
     }
     return InvalidMain(dest)
   }
-  match self.file(below(path, "index"), esm=esm) {
+  match self.with_extensions(below(path, "index"), esm=esm) {
     Some(file) => Found(file)
     None => Absent
   }
@@ -746,7 +747,12 @@ fn Resolver::try_package(
       below(root, sub_path[2:].to_owned())
     }
     if sub == "." {
-      let missing = match self.as_directory(lookup_path, esm=true) {
+      let entry = if self.map_dependency is Some(_) && (self.kind)(lookup_path) != 2 {
+        DirectoryEntry::Absent
+      } else {
+        self.as_directory(lookup_path, esm=true)
+      }
+      let missing = match entry {
         Found(file) => {
           if self.format(file) == "module" {
             let main = if self.manifest(lookup_path) is Some(pkg) &&
@@ -788,17 +794,36 @@ fn Resolver::try_package(
   } else {
     below(root, sub[2:].to_owned())
   }
-  if (self.map_dependency is None || !trailing_path(sub)) && self.file(path) is Some(file) {
-    return Some((self.real)(file))
+  let trailing = self.map_dependency is Some(_) && trailing_path(sub)
+  match self.cjs_entry(path, trailing) {
+    Found(file) => Some((self.real)(file))
+    InvalidMain(dest) => Some(invalid_main(dest, path, id))
+    Absent => None
   }
-  if (self.cjs_kind)(path) != 0 {
-    match self.as_directory(path) {
-      Found(file) => return Some((self.real)(file))
-      InvalidMain(dest) => return Some(invalid_main(dest, path, id))
-      Absent => ()
+}
+
+///|
+/// Keep the first stat result for the directory fallback. Stateful
+/// providers and Module._stat must see a single probe of the base name.
+fn Resolver::cjs_entry(
+  self : Resolver,
+  path : String,
+  trailing : Bool,
+) -> DirectoryEntry {
+  let kind = (self.cjs_kind)(path)
+  if !trailing {
+    if kind == 1 {
+      return Found(path)
+    }
+    if self.with_extensions(path) is Some(file) {
+      return Found(file)
     }
   }
-  None
+  if kind == 2 {
+    self.as_directory(path)
+  } else {
+    Absent
+  }
 }
 
 ///|
@@ -837,24 +862,14 @@ fn Resolver::resolve(
       }
       return self.exact(path, parent, true, meta, cjs_error=cjs_error)
     }
-    if trailing {
-      match self.as_directory(path) {
-        Found(file) => return (self.real)(file)
-        InvalidMain(dest) => return invalid_main(dest, path, id)
-        Absent => return Resolver::missing(id, parent, false)
-      }
-    }
-    if self.file(path) is Some(file) {
-      return (self.real)(file)
-    }
-    match self.as_directory(path) {
+    match self.cjs_entry(path, trailing) {
       Found(file) => return (self.real)(file)
       InvalidMain(dest) => return invalid_main(dest, path, id)
       Absent => ()
     }
     // CJS retains the original request in a failure, whereas the ESM
     // error above identifies the normalized path.
-    return if meta { path } else { Resolver::missing(id, parent, false) }
+    return if meta && !trailing { path } else { Resolver::missing(id, parent, false) }
   }
   // Package maps replace bare-package search, including package self
   // resolution. Relative paths and the local "imports" table stay local.
@@ -1039,7 +1054,7 @@ extern "js" fn publish_resolver(
   #|   const kind = file => R.moduleKind ? R.moduleKind(file) : H.kind(file);
   #|   setup(kind, file => R.readPackageText(file),
   #|         file => R.moduleRealpath ? R.moduleRealpath(file) : H.realpath(file),
-  #|         file => R.moduleStat ? R.moduleStat(file) : kind(file),
+  #|         file => R.cjsKind ? R.cjsKind(file) : kind(file),
   #|         () => R.extensionNames?.() ?? [".js", ".json", ".node"],
   #|         file => R.resolutionRoot?.(file) ?? "/");
   #| }
@@ -1062,7 +1077,7 @@ extern "js" fn bind_resolver(
   condition : (String, Bool) -> Unit,
   scoped : (String, String, Bool, Bool, FixedArray[String], Bool) -> String,
   with_paths : (String, String, Bool, Bool, FixedArray[String], Bool, FixedArray[String], Bool) -> String,
-  native_pkg : (String) -> String,
+  native_pkg : (String, Bool) -> String,
   set_override : ((String) -> String) -> Unit,
   clear_packages : (String) -> Unit,
   set_dependency_map : ((String, String, String) -> String) -> Unit,
@@ -1079,7 +1094,7 @@ extern "js" fn bind_resolver(
   #|     scoped(id, parent, esm, meta, conditions, keep(main));
   #|   R.resolveWithPaths = (id, parent, esm, meta, conditions, paths, main) =>
   #|     withPaths(id, parent, esm, meta, conditions ?? [], conditions !== undefined, paths, keep(main));
-  #|   R.nativeReadPackage = nativePkg;
+  #|   R.nativeReadPackage = (root, fresh = false) => nativePkg(root, fresh);
   #|   R.setPackageOverride = setOverride;
   #|   R.clearPackageCache = clearPackages;
   #|   R.setDependencyMap = setDependencyMap;
@@ -1129,9 +1144,12 @@ fn install_resolver() -> Unit {
           id, parent, esm, 0, meta, search_paths=Some(search),
         )
       },
-      root => match r.native_manifest(root) {
-        Some(fields) => Json::object(fields).stringify()
-        None => ""
+      (root, fresh) => {
+        let reader = if fresh { { ..r, packages: {} } } else { r }
+        match reader.native_manifest(root) {
+          Some(fields) => Json::object(fields).stringify()
+          None => ""
+        }
       },
       hook => r.override_pkg = hook,
       root => {

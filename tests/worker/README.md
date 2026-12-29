@@ -45,6 +45,13 @@ python3 -B tests/worker/limits.py --out "$out/limits.json"
   例外の型とコード、変換順、未許可のモジュールが評価されないことを検査します。
   [vm-import-main.cjs](cases/vm-import-main.cjs) は Worker のメインコンテキストで相対パス、
   JSON 属性、組み込みモジュール、モジュールの同一性と警告を比較します。警告の PID だけを正規化します。
+  [vm-context-state.cjs](cases/vm-context-state.cjs) は VM 内外での読み書き、変数宣言、削除、
+  コールバック実行後の状態を、[vm-context-options.cjs](cases/vm-context-options.cjs) は引数検証と
+  getter の呼び出し順を調べます。[vm-context-stack.cjs](cases/vm-context-stack.cjs) は
+  例外位置、表示切り替え、遅延呼び出しのフレームを比較します。
+  [vm-context-import.cjs](cases/vm-context-import.cjs) は Worker 上の異なる VM での Promise、
+  モジュールの同一性と警告を、[vm-context-wasm.cjs](cases/vm-context-wasm.cjs) は
+  コンパイル禁止時の既存モジュールの再利用と例外の所属を確認します。
   [navigator.cjs](cases/navigator.cjs) と [navigator-internal.cjs](cases/navigator-internal.cjs)
   はメインスレッドと Worker での言語・プラットフォーム・ロックの同一性、getter の型検証、
   `--expose-internals` を指定した場合の初期化とプラットフォーム名の変換を検証します。
@@ -157,8 +164,7 @@ python3 -B tests/worker/limits.py --out "$out/limits.json"
 
 ## 既知の差
 
-- `vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER` は各スレッドのメインコンテキストに限り使えます。
-  別コンテキストからの利用と `--experimental-vm-modules` による任意の import コールバックは未対応です。
+- `--experimental-vm-modules` による任意の import コールバックは未対応です。
 - `--experimental-web-worker` の専用 Worker はローカルのファイルとデータ URL、
   メモリ上の Blob から起動できます。`node:module` の非同期フック登録用 `register()` は未対応です。
 - `moveMessagePortToContext()` で移動元のラッパーだけが残ったとき、独立版では参照状態を表示し、

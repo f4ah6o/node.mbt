@@ -6,6 +6,7 @@ from quickjs_dates import adapt_dates
 from quickjs_json import adapt_json
 from quickjs_strings import adapt_strings
 from quickjs_utilities import adapt_utilities
+from quickjs_vm import adapt_vm
 from quickjs_worker import adapt_worker
 from quickjs_wasm import adapt_wasm
 
@@ -20,6 +21,7 @@ def adapt(before, after):
 
 
 adapt_json(adapt)
+adapt_vm(adapt)
 
 # Match V8/Node.js single-line native function toString format so intrinsic
 # constructor checks (e.g. DSH json-schema.ts hasIntrinsicConstructor) match.
@@ -151,16 +153,18 @@ adapt('    return JS_ThrowInternalError(ctx, "stack overflow");',
 # callers. Attach their import policy to freshly compiled bytecode, including
 # every nested function. Ordinary bytecode retains the zero policy.
 adapt("    /* XXX: 10 bits available */",
-      "    uint8_t nm_vm_import : 2; /* see lib/vm.js importPolicy */")
+      "    uint8_t nm_vm_import : 2; /* see lib/vm.js importPolicy */\n    int32_t nm_vm_line, nm_vm_column;")
 adapt("    BOOL module_loader_has_attr;",
-      "    JSValue (*nm_vm_before_import)(JSContext *, int);\n    BOOL module_loader_has_attr;")
+      "    JSContext *nm_vm_main; /* borrowed until runtime teardown */\n    JSValue (*nm_vm_before_import)(JSContext *, int);\n    BOOL module_loader_has_attr;")
 adapt("static JSValue js_dynamic_import(JSContext *ctx, JSValueConst specifier, JSValueConst options)\n{", """
-void nm_qjs_vm_import_hook(JSRuntime *rt, JSValue (*hook)(JSContext *, int))
+void nm_qjs_vm_import_hook(JSContext *main, JSValue (*hook)(JSContext *, int))
 {
-    rt->nm_vm_before_import = hook;
+    main->rt->nm_vm_main = main;
+    main->rt->nm_vm_before_import = hook;
 }
 
-int nm_qjs_vm_tag(JSContext *ctx, JSValueConst fn, int policy, JSAtom filename)
+int nm_qjs_vm_tag(JSContext *ctx, JSValueConst fn, int policy, JSAtom filename,
+                  int32_t line_offset, int32_t column_offset)
 {
     JSFunctionBytecode *b = JS_VALUE_GET_TAG(fn) == JS_TAG_FUNCTION_BYTECODE ?
         JS_VALUE_GET_PTR(fn) : JS_GetFunctionBytecode(fn);
@@ -173,13 +177,19 @@ int nm_qjs_vm_tag(JSContext *ctx, JSValueConst fn, int policy, JSAtom filename)
         return -1;
     }
     b->nm_vm_import = policy;
+    b->nm_vm_line = line_offset;
+    b->nm_vm_column = column_offset;
+    if (filename != JS_ATOM_NULL && b->nm_function_ctor) {
+        b->nm_function_ctor = FALSE;
+        b->nm_generated = FALSE;
+    }
     if (filename != JS_ATOM_NULL && b->has_debug) {
         JS_FreeAtom(ctx, b->debug.filename);
         b->debug.filename = JS_DupAtom(ctx, filename);
     }
     for (int i = 0; i < b->cpool_count; i++) {
         if (JS_VALUE_GET_TAG(b->cpool[i]) == JS_TAG_FUNCTION_BYTECODE &&
-            nm_qjs_vm_tag(ctx, b->cpool[i], policy, filename) < 0)
+            nm_qjs_vm_tag(ctx, b->cpool[i], policy, filename, line_offset, column_offset) < 0)
             return -1;
     }
     return 0;
@@ -200,7 +210,7 @@ adapt("    /* Could add a flag to avoid resolution if necessary */", """
             int direct = eval_type == JS_EVAL_TYPE_DIRECT;
             int policy = direct ? owner->nm_vm_import : 1;
             JSAtom name = direct && owner->has_debug ? owner->debug.filename : JS_ATOM_NULL;
-            if (nm_qjs_vm_tag(ctx, fun_obj, policy, name) < 0) {
+            if (nm_qjs_vm_tag(ctx, fun_obj, policy, name, 0, 0) < 0) {
                 JS_FreeValue(ctx, fun_obj);
                 goto fail1;
             }
@@ -370,13 +380,17 @@ adapt("""    JS_LoadModuleInternal(ctx, basename, filename,
 adapt("""    /* cannot run JS_LoadModuleInternal synchronously because it would
        cause an unexpected recursion in js_evaluate_module() */
     JS_EnqueueJob(ctx, js_dynamic_import_job, 5, args);""", """
-    int handled = ctx->rt->nm_async_import ? ctx->rt->nm_async_import(ctx, args) : 0;
+    /* A VM import creates its promise in the calling realm, but the
+       default loader owns the module identity, evaluation and cache. */
+    JSContext *loader = source && source->nm_vm_import == 3 && ctx->rt->nm_vm_main
+        ? ctx->rt->nm_vm_main : ctx;
+    int handled = ctx->rt->nm_async_import ? ctx->rt->nm_async_import(loader, args) : 0;
     if (handled < 0)
         goto nm_reject_import;
     if (!handled)
-        nm_dynamic_prepare(ctx, 5, args);
+        nm_dynamic_prepare(loader, 5, args);
     extern JSValue nm_trace_dynamic_import(JSContext *, JSValueConst, JSValueConst, JSValueConst);
-    ret = nm_trace_dynamic_import(ctx, promise, specifier_str, basename_val);
+    ret = nm_trace_dynamic_import(loader, promise, specifier_str, basename_val);
     JS_FreeValue(ctx, promise);
     promise = ret;""")
 
