@@ -228,6 +228,26 @@ def classify(baseline, native):
     return "PASS" if comparable(baseline) == comparable(native) else "DIFF"
 
 
+
+def private_key_inputs(reference, runtime, directory):
+    """Create shared random ciphertext once per producer, never archive it."""
+    script = HERE / "private-keys.cjs"
+    for label, exe in (("reference", reference), ("native", runtime)):
+        result = subprocess.run([str(exe), str(script), "--prepare-shared", label],
+                                cwd=directory, env=ENV, capture_output=True, timeout=8)
+        if result.returncode or result.stdout or result.stderr:
+            raise RuntimeError("private-key shared input creation failed: " + label)
+    return private_key_input_hashes(directory)
+
+
+def private_key_input_hashes(directory):
+    return {
+        name: hashlib.sha256((directory / name).read_bytes()).hexdigest()
+        for producer in ("reference", "native")
+        for suffix in ("pkcs8.pem", "pkcs8.der", "sec1.pem")
+        for name in ("private-" + producer + "-" + suffix,)
+    }
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--node", type=Path, default=os.getenv("NODE26") or shutil.which("node"))
@@ -258,10 +278,17 @@ def main():
             pfx = name.startswith("pfx-")
             make_credentials(directory, names=name == "names", revocation=name.startswith("crl-"), pfx=pfx,
                              intermediate=pfx or name in ("chain", "chain-incomplete"), expired=name == "expired")
+            shared = private_key_inputs(reference, runtime, directory) if name == "private-keys" else None
             baseline = run(reference, name, directory)
+            if shared is not None and private_key_input_hashes(directory) != shared:
+                raise RuntimeError("reference changed private-key shared inputs")
             native = run(runtime, name, directory)
+            if shared is not None and private_key_input_hashes(directory) != shared:
+                raise RuntimeError("candidate changed private-key shared inputs")
         status = classify(baseline, native)
         row = {"name": name, "reference": baseline, "native": native, "status": status}
+        if shared is not None:
+            row["shared_encrypted_inputs_sha256"] = shared
         print(f"{status} tls/{name}", flush=True)
         data["cases"].append(row)
         if opts.out:

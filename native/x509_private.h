@@ -4,6 +4,7 @@
 #include <openssl/asn1err.h>
 #include <openssl/evperr.h>
 #include <openssl/proverr.h>
+#include <openssl/pemerr.h>
 
 static void private_finalizer(JSRuntime *rt, JSValue obj) {
     EVP_PKEY_free(JS_GetOpaque(obj, private_class));
@@ -48,6 +49,75 @@ static JSValue key_failure(JSContext *ctx, const char *fallback) {
     return fail(ctx, code, message);
 }
 
+/* PKCS8 PrivateKeyInfo starts with an INTEGER version; encrypted
+ * PKCS8 starts with an AlgorithmIdentifier. Inspect only the bounded
+ * outer SEQUENCE, rather than attempting a failed decode and polluting
+ * the OpenSSL error queue before the actual encrypted-key decoder. */
+static int encrypted_pkcs8(const Input *input) {
+    const uint8_t *data = input->bytes;
+    size_t size = (size_t)input->size;
+    if (size < 2 || data[0] != 0x30) return 0;
+    size_t offset = 2, length = data[1];
+    if (length & 0x80) {
+        size_t count = length & 0x7f;
+        if (count > sizeof(size_t) || count > size - offset) return 0;
+        length = 0;
+        for (size_t i = 0; i < count; ++i) length = (length << 8) | data[offset++];
+    }
+    return length > 0 && offset < size && data[offset] != 2;
+}
+
+/* Node reports the first OpenSSL error for PKCS8 DER. Valid CBC padding
+ * with invalid decrypted ASN.1, unlike bad padding, can produce ASN.1
+ * errors. Preserve that original reason (and library) rather than
+ * converting every non-decryption failure to unsupported. */
+static JSValue pkcs8_der_failure(JSContext *ctx, int had_passphrase) {
+    unsigned long error = ERR_peek_error();
+    if (!error) return fail(ctx, "ERR_OSSL_UNSUPPORTED", "Unable to decode private key");
+    if (!had_passphrase && ERR_GET_LIB(error) == ERR_LIB_PEM &&
+        ERR_GET_REASON(error) == PEM_R_BAD_PASSWORD_READ) {
+        ERR_clear_error();
+        JS_ThrowTypeError(ctx, "Passphrase required for encrypted key");
+        JSValue exception = JS_GetException(ctx);
+        text(ctx, exception, "code", "ERR_MISSING_PASSPHRASE");
+        return JS_Throw(ctx, exception);
+    }
+    const char *reason = ERR_reason_error_string(error);
+    const char *library = "";
+    switch (ERR_GET_LIB(error)) {
+        case ERR_LIB_ASN1: library = "ASN1_"; break;
+        case ERR_LIB_EVP: library = "EVP_"; break;
+        case ERR_LIB_PKCS12: library = "PKCS12_"; break;
+        case ERR_LIB_PEM: library = "PEM_"; break;
+        case ERR_LIB_OBJ: library = "OBJ_"; break;
+        case ERR_LIB_EC: library = "EC_"; break;
+        case ERR_LIB_RSA: library = "RSA_"; break;
+        case ERR_LIB_DSA: library = "DSA_"; break;
+        case ERR_LIB_DH: library = "DH_"; break;
+        case ERR_LIB_BN: library = "BN_"; break;
+        case ERR_LIB_BIO: library = "BIO_"; break;
+        case ERR_LIB_X509: library = "X509_"; break;
+    }
+    char code[128] = "ERR_OSSL_";
+    size_t pos = strlen(code), prefix = strlen(library);
+    memcpy(code + pos, library, prefix);
+    pos += prefix;
+    if (reason) {
+        while (*reason && pos + 1 < sizeof(code)) {
+            char c = *reason++;
+            code[pos++] = c == ' ' ? '_' : c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c;
+        }
+    } else {
+        const char *fallback = "UNSUPPORTED";
+        memcpy(code + pos, fallback, strlen(fallback));
+        pos += strlen(fallback);
+    }
+    code[pos] = 0;
+    char message[256];
+    ERR_error_string_n(error, message, sizeof(message));
+    return fail(ctx, code, message);
+}
+
 static JSValue import_private(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     if (argc < 4) return JS_ThrowTypeError(ctx, "Private key and format required");
     Input input, pass = { .root = JS_UNDEFINED };
@@ -64,13 +134,14 @@ static JSValue import_private(JSContext *ctx, JSValueConst self, int argc, JSVal
         if (!binary) {
             key = PEM_read_bio_PrivateKey(bio, NULL, key_password, &pass);
         } else if (pkcs8) {
-            PKCS8_PRIV_KEY_INFO *info = d2i_PKCS8_PRIV_KEY_INFO_bio(bio, NULL);
-            if (info) {
-                key = EVP_PKCS82PKEY(info);
-                PKCS8_PRIV_KEY_INFO_free(info);
-            } else if (BIO_reset(bio) == 1) {
-                ERR_clear_error();
+            if (encrypted_pkcs8(&input)) {
                 key = d2i_PKCS8PrivateKey_bio(bio, NULL, key_password, &pass);
+            } else {
+                PKCS8_PRIV_KEY_INFO *info = d2i_PKCS8_PRIV_KEY_INFO_bio(bio, NULL);
+                if (info) {
+                    key = EVP_PKCS82PKEY(info);
+                    PKCS8_PRIV_KEY_INFO_free(info);
+                }
             }
         } else {
             key = d2i_PrivateKey_bio(bio, NULL);
@@ -79,7 +150,7 @@ static JSValue import_private(JSContext *ctx, JSValueConst self, int argc, JSVal
     }
     JS_FreeValue(ctx, input.root);
     JS_FreeValue(ctx, pass.root);
-    if (!key) return key_failure(ctx, "ERR_OSSL_UNSUPPORTED");
+    if (!key) return binary && pkcs8 ? pkcs8_der_failure(ctx, !JS_IsNull(argv[3])) : key_failure(ctx, "ERR_OSSL_UNSUPPORTED");
     ERR_clear_error();
     JSValue out = JS_NewObjectClass(ctx, private_class);
     if (JS_IsException(out)) EVP_PKEY_free(key);
