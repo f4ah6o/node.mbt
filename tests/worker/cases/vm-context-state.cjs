@@ -45,6 +45,18 @@ assert.equal(Object.hasOwn(box, 'declared'), false);
 assert.equal(Object.hasOwn(global, 'declared'), true);
 assert.equal(Object.getOwnPropertyDescriptor(ctx, 'alias').configurable, false);
 assert.equal(Reflect.preventExtensions(global), false);
+const proxy = new Proxy({}, { preventExtensions() { return false; } });
+for (const [method, message] of [
+  ['seal', 'Cannot seal'],
+  ['freeze', 'Cannot freeze'],
+  ['preventExtensions', 'Cannot prevent extensions'],
+]) {
+  assert.throws(() => Object[method](global), { name: 'TypeError', message });
+  assert.throws(() => Object[method](proxy), {
+    name: 'TypeError', message: "'preventExtensions' on proxy: trap returned falsish",
+  });
+}
+
 box.count = 8;
 assert.equal(global.count, 8);
 global.current = 9;

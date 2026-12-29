@@ -30,7 +30,7 @@ enum {
 };
 
 typedef struct {
-    int mode, encode, initialized, busy, closing, ended, chain;
+    int mode, encode, initialized, busy, closing, ended, chain, reject_trailing;
     z_stream z;
     gz_header header;
     BrotliEncoderState *br_enc;
@@ -209,7 +209,7 @@ static JSValue codec_open(JSContext *ctx, JSValueConst self, int argc, JSValueCo
     (void)self;
     int mode, bits, level, mem, strategy;
     int64_t pledged;
-    if (argc < 7) return JS_ThrowTypeError(ctx, "Incomplete codec options");
+    if (argc < 8 || (argc & 1)) return JS_ThrowTypeError(ctx, "Incomplete codec options");
     if (JS_ToInt32(ctx, &mode, argv[0]) || JS_ToInt32(ctx, &bits, argv[1]) ||
         JS_ToInt32(ctx, &level, argv[2]) || JS_ToInt32(ctx, &mem, argv[3]) ||
         JS_ToInt32(ctx, &strategy, argv[4]) || JS_ToInt64Ext(ctx, &pledged, argv[6]))
@@ -217,6 +217,7 @@ static JSValue codec_open(JSContext *ctx, JSValueConst self, int argc, JSValueCo
     Codec *c = calloc(1, sizeof(*c));
     if (!c) return JS_ThrowOutOfMemory(ctx);
     c->mode = mode;
+    c->reject_trailing = JS_ToBool(ctx, argv[--argc]);
     if (!JS_IsNull(argv[5]) && copy_bytes(ctx, argv[5], &c->dict, &c->dict_size)) goto fail;
     if (!init_codec(c, bits, level, mem, strategy)) goto init_failure;
     for (int i = 7; i + 1 < argc; i += 2) {
@@ -307,7 +308,10 @@ static void zlib_step(Work *job) {
     job->produced = job->capacity - z->avail_out;
     if (rc == Z_STREAM_END) {
         c->ended = 1;
-        c->chain = c->mode == GUNZIP || (c->mode == UNZIP && c->header.done == 1);
+        // Reject trailing bytes even when the next member arrives in a
+        // later write. Leave them unconsumed for the normal pump check.
+        c->chain = !c->reject_trailing &&
+            (c->mode == GUNZIP || (c->mode == UNZIP && c->header.done == 1));
     } else if (rc == Z_OK || rc == Z_BUF_ERROR) {
         job->more = z->avail_out == 0 || (z->avail_in && job->consumed);
     } else {
@@ -669,7 +673,7 @@ int nm_install_zlib(JSContext *ctx, JSValueConst host) {
     JS_SetPropertyStr(ctx, versions, "zstd", JS_NewString(ctx, ZSTD_versionString()));
     if (JS_SetPropertyStr(ctx, host, "zlibVersions", versions) < 0 ||
         JS_SetPropertyStr(ctx, host, "zlibConstants", codec_constants(ctx)) < 0 ||
-        nm_bind(ctx, host, "zlibOpen", codec_open, 7) < 0 ||
+        nm_bind(ctx, host, "zlibOpen", codec_open, 8) < 0 ||
         nm_bind(ctx, host, "zlibStep", codec_step, 4) < 0 ||
         nm_bind(ctx, host, "zlibParams", codec_params, 3) < 0 ||
         nm_bind(ctx, host, "zlibClose", codec_close, 1) < 0)

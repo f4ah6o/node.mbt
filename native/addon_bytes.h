@@ -2,6 +2,9 @@
 // Only the backing store's actual extent is trusted for exposing a pointer.
 extern int nm_qjs_can_detach(JSValueConst value);
 
+// Byte counts and offsets pass through JavaScript Number values.
+static const uint64_t max_byte_index = 9007199254740991ULL;
+
 #define IS_OBJECT_KIND(name, method) \
     NAPI(name)(napi_env env, napi_value value, bool *result) { \
         CHECK(); \
@@ -36,8 +39,8 @@ NAPI(napi_get_arraybuffer_info)(napi_env env, napi_value value, void **data, siz
 
 NAPI(napi_create_arraybuffer)(napi_env env, size_t length, void **data, napi_value *result) {
     CHECK();
-    REQUIRE(result && length <= INT32_MAX);
-    JSValue size = JS_NewUint32(env->ctx, (uint32_t)length);
+    REQUIRE(result && length <= max_byte_index);
+    JSValue size = JS_NewInt64(env->ctx, (int64_t)length);
     napi_status rc = value_out(env, invoke(env, "allocArrayBuffer", 1, &size), result);
     return rc == napi_ok && data ? napi_get_arraybuffer_info(env, *result, data, NULL) : rc;
 }
@@ -109,13 +112,14 @@ enum { VIEW_BUFFER = -2, VIEW_DATA = -1 };
 static napi_status make_view(napi_env env, int type, napi_value array, size_t offset,
                               size_t length, napi_value *result) {
     CHECK();
-    REQUIRE(array && result && offset <= INT32_MAX && length <= INT32_MAX);
+    REQUIRE(array && result && offset <= max_byte_index &&
+            length <= (type == VIEW_DATA ? max_byte_index : INT32_MAX));
     bool valid;
     napi_status rc = napi_is_arraybuffer(env, array, &valid);
     if (rc != napi_ok) return rc;
     REQUIRE(valid);
     JSValue args[] = {JS_NewInt32(env->ctx, type), VALUE(array),
-                      JS_NewUint32(env->ctx, (uint32_t)offset), JS_NewUint32(env->ctx, (uint32_t)length)};
+                      JS_NewInt64(env->ctx, (int64_t)offset), JS_NewInt64(env->ctx, (int64_t)length)};
     return value_out(env, invoke(env, "view", 4, args), result);
 }
 
@@ -143,17 +147,24 @@ static napi_status view_info(napi_env env, napi_value value, int requested, napi
     JSValue info = invoke(env, "viewInfo", 1, &VALUE(value));
     if (JS_IsException(info)) return save_exception(env);
     if (JS_IsNull(info)) return status(env, napi_invalid_arg);
-    int32_t attrs[4];
+    int64_t attrs[4];
     for (uint32_t i = 0; i < 4; ++i) {
         JSValue item = JS_GetPropertyUint32(env->ctx, info, i);
-        int failed = JS_IsException(item) || JS_ToInt32(env->ctx, &attrs[i], item);
+        int failed = JS_IsException(item) || JS_ToInt64(env->ctx, &attrs[i], item);
         JS_FreeValue(env->ctx, item);
         if (failed) {
             JS_FreeValue(env->ctx, info);
             return save_exception(env);
         }
     }
-    int kind = attrs[0];
+    // Keep byte offsets intact even for a short view past the 4 GiB mark.
+    for (int i = 1; i < 4; ++i) {
+        if (attrs[i] < 0 || (uint64_t)attrs[i] > SIZE_MAX) {
+            JS_FreeValue(env->ctx, info);
+            return status(env, napi_invalid_arg);
+        }
+    }
+    int kind = (int)attrs[0];
     if ((requested == VIEW_DATA && kind != VIEW_DATA) || (requested >= 0 && kind < 0)) {
         JS_FreeValue(env->ctx, info);
         return status(env, napi_invalid_arg);
@@ -161,7 +172,7 @@ static napi_status view_info(napi_env env, napi_value value, int requested, napi
     JSValue backing = JS_GetPropertyUint32(env->ctx, info, 4);
     JS_FreeValue(env->ctx, info);
     if (JS_IsException(backing)) return save_exception(env);
-    size_t pos = (uint32_t)attrs[1], bytes = (uint32_t)attrs[2];
+    size_t pos = (size_t)attrs[1], bytes = (size_t)attrs[2];
     if (data) {
         *data = NULL;
         if (bytes || pos) {
@@ -175,7 +186,7 @@ static napi_status view_info(napi_env env, napi_value value, int requested, napi
         }
     }
     if (type) *type = kind;
-    if (length) *length = requested >= 0 ? (uint32_t)attrs[3] : bytes;
+    if (length) *length = requested >= 0 ? (size_t)attrs[3] : bytes;
     if (offset) *offset = pos;
     return optional_out(env, backing, array);
 }

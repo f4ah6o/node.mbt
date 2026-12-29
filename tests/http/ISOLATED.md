@@ -55,3 +55,25 @@ use cleartext HTTP/2 over loopback and require no TLS credentials.
 python3 -B tests/http/run_isolated.py --suite http2 --tree /tmp/http2-tests \
   --node /usr/bin/node --runtime dist/node-mbt --out /tmp/http2-results.json
 ```
+
+## Stream tests that open local servers
+
+Several Node stream tests use an ephemeral port without an explicit bind
+address. Run these programs in the same loopback-only guest. Prepare the
+sources in a fresh directory on the build machine.
+
+```sh
+python3 tests/http/run_isolated.py --suite stream \
+  --prepare .deps/node-v26.15.0.tar.xz --tree /tmp/stream-tests
+```
+
+Include `tests/stream/upstream-isolated.json`, the two runners, the prepared
+tree, and the same binaries in the guest. As the unprivileged guest user, run
+
+```sh
+python3 -B tests/http/run_isolated.py --suite stream --tree /tmp/stream-tests \
+  --node /usr/bin/node --runtime dist/node-mbt --out /tmp/stream-results.json
+```
+
+Keep this result separate from the standard selection and from the HTTP
+and HTTP/2 manifests.

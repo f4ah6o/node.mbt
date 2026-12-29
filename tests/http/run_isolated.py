@@ -1,4 +1,4 @@
-"""Additional original HTTP/1 and HTTP/2 programs that may listen on a wildcard address.
+"""Additional original HTTP/1, HTTP/2 and stream programs that may listen on a wildcard address.
 
 Prepare the files offline, then run them as an unprivileged user in a fresh
 Linux guest with only loopback. Do not expose the guest to other machines.
@@ -19,7 +19,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "upstream"))
 import run as upstream
 
-SELECTIONS = {name: HERE.parent / name / "upstream-isolated.json" for name in ("http", "http2")}
+SELECTIONS = {name: HERE.parent / name / "upstream-isolated.json" for name in ("http", "http2", "stream")}
 NODE_LINUX_X64 = "8d6c23efd53826dd23137d83c44b504c0909357067947bfc3245513ad42027c6"
 COMMON = "d23134719d0facf980644a6d859cf60f3965846ca898b7306652284a2f6b7bf5"
 
@@ -39,7 +39,7 @@ def verify_guest():
     if sys.platform != "linux" or os.geteuid() == 0:
         raise RuntimeError("Use an unprivileged Linux guest")
     if {name for _, name in socket.if_nameindex()} != {"lo"}:
-        raise RuntimeError("HTTP tests require a guest with only loopback")
+        raise RuntimeError("Tests require a guest with only loopback")
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
 
@@ -56,7 +56,7 @@ def compare(opts, on_result):
     if opts.case:
         selected = set(opts.case)
         if not selected <= programs.keys():
-            raise ValueError("Unknown HTTP case")
+            raise ValueError("Unknown isolated case")
         programs = {k: v for k, v in programs.items() if k in selected}
     common = opts.tree / "test" / "common"
     files = {str(p.relative_to(common)): upstream.sha(p) for p in common.rglob("*") if p.is_file()}

@@ -99,9 +99,11 @@ extern "js" fn web_methods(
 
 ///|
 fn web_queue(high : Double) -> Value {
+  // Avoid constructing an ArrayView while user-defined prototype setters
+  // can intercept its start field on the JavaScript target.
   let state : WebQueue = {
-    chunks: @deque.Deque([]),
-    costs: @deque.Deque([]),
+    chunks: @deque.Deque::from_iter(Iter::empty()),
+    costs: @deque.Deque::from_iter(Iter::empty()),
     high,
     weight: 0.0,
   }

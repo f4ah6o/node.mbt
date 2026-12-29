@@ -345,6 +345,20 @@ dist/node-mbt -e "const {Database}=require('node:sqlite'); const db=new Database
 python3 tests/compare.py --node "$NODE26" --out /tmp/node-mbt-sqlite.json sqlite
 ```
 
+`--no-experimental-sqlite` で公開モジュール `node:sqlite` を無効にできます。
+`db.setAuthorizer()` で登録した関数は、同じ接続を閉じて開き直した後も有効です。
+解除するには `db.setAuthorizer(null)` を呼びます。
+接続が閉じていても `Object.keys(db.limits)` で制限名を列挙できます。
+値の取得と変更には開いた接続が必要です。
+
+読み取り専用の仮想テーブルは `db.createModule(name, {columns, rows})` で登録します。
+`columns` の各要素には列名 `name` と型 `type` を指定します。
+`hidden: true` の列は宣言順に `rows` の引数となり、指定のない引数は `null` です。
+`rows` は表示列の値を並べた行を反復できるオブジェクトを返します。
+`directOnly: true` にするとビューなどからの間接利用が制限されます。
+SQL の `LIMIT` などで処理が途中終了したときは反復子の `return()` を呼びます。
+GC による解放中には JavaScript を呼び出しません。
+
 `sessionStorage` は各実行環境のメモリ上にあります。
 `localStorage` を使う場合は `--localstorage-file` に専用の保存先を指定します。
 `--no-webstorage` で両方を無効にできます。
@@ -405,7 +419,7 @@ V8 固有の機能には差があります。VM をアクセス制限の目的�
 
 ## 実行時の制約
 
-- SQLite の防御モードは常時有効です。`Database.loadExtension`、`enableLoadExtension`、`enableDefensive(false)` と仮想テーブルの登録は未対応です。
+- SQLite の防御モードは常時有効です。外部拡張の読み込みを無効にしてビルドしているため、`enableLoadExtension(false)` は使用できますが、`allowExtension: true`、拡張の有効化と読み込み、`enableDefensive(false)` は未対応です。
 - WebAssembly のエンジンは Wasmtime です。WASI、64 ビットアドレス、共有メモリの `memory.atomic.wait` と `memory.atomic.notify` には未対応です。
 - Linux x86-64 が検証対象です。`path.win32` は Windows パスの文字列処理を提供します。
 - TCP と UDP の待受けはループバックとポート 0 に制限しています。`net.Server.listen(path)`、既存のソケット記述子の引き取り、UDP マルチキャストには未対応です。

@@ -67,6 +67,9 @@ fn Cursor::new() -> Cursor {
 }
 
 ///|
+/// A new execution passes zero. Iterators check a positive generation.
+/// A close attempt passes -1 to acquire the lock without invalidating
+/// the iterator until the host has accepted the close.
 fn Cursor::enter(self : Cursor, expected : Int32) -> Int32 {
   if self.closed {
     return -1
@@ -161,10 +164,11 @@ extern "js" fn expose(
   close : (Cursor) -> Unit,
   cache : (Int32) -> Cache,
   touch : (Cache, String) -> String,
+  remove : (Cache, String) -> Unit,
 ) -> Unit =
-  #| (plan, add, conflict, resolve, slot, cursor, enter, leave, close, cache, touch) => {
+  #| (plan, add, conflict, resolve, slot, cursor, enter, leave, close, cache, touch, remove) => {
   #|   globalThis.__nodeMbt.sqliteCore = {plan, add, conflict, resolve, slot, cursor, enter,
-  #|                                      leave, close, cache, touch};
+  #|                                      leave, close, cache, touch, remove};
   #| }
 
 ///|
@@ -181,5 +185,6 @@ pub fn install() -> Unit {
     c => c.closed = true,
     Cache::new,
     Cache::touch,
+    Cache::remove,
   )
 }

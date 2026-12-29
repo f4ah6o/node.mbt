@@ -18,13 +18,15 @@ const source = `
 const output = 'file.log';
 const alternate = 'extra.log';
 const clean = text => text.replace(/\(node:\d+\)/g, '(node:PID)');
+// Keep redirect-file byte-order assertions deterministic: Node schedules
+// separate asynchronous appendFile operations on the libuv threadpool.
 const cases = [
   [[], {}], [['--no-warnings'], {}], [['--no-deprecation'], {}],
   [['--throw-deprecation'], {}],
   [['--no-throw-deprecation'], { NODE_OPTIONS: '--throw-deprecation' }],
-  [['--disable-warning=TEST1'], { NODE_REDIRECT_WARNINGS: output }],
-  [['--redirect-warnings', alternate], { NODE_REDIRECT_WARNINGS: output }],
-  [[], { NODE_OPTIONS: '--redirect-warnings=' + output + ' --disable-warning=Warning' }],
+  [['--disable-warning=TEST1'], { NODE_REDIRECT_WARNINGS: output, UV_THREADPOOL_SIZE: '1' }],
+  [['--redirect-warnings', alternate], { NODE_REDIRECT_WARNINGS: output, UV_THREADPOOL_SIZE: '1' }],
+  [[], { NODE_OPTIONS: '--redirect-warnings=' + output + ' --disable-warning=Warning', UV_THREADPOOL_SIZE: '1' }],
   [['--redirect-warnings=missing/fail'], {}],
 ];
 for (const [args, env] of cases) {

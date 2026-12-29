@@ -46,6 +46,25 @@ function binary() {
   return [[...source], [...result]];
 }
 
+function large() {
+  const api = load();
+  const size = 2 ** 32 + 17;
+  const view = api.largeView(size);
+  assert.equal(view.buffer.byteLength, size);
+  assert.equal(view.byteOffset, size - 4);
+  assert.deepEqual([...view], [0, 0, 0, 0]);
+  const prefix = new Uint8Array(view.buffer, 13, 4);
+  prefix.fill(7);
+  view.set([2, 3, 4, 5]);
+  const result = api.mutate(view);
+  assert(Buffer.isBuffer(result));
+  assert.equal(result.buffer, view.buffer);
+  assert.equal(result.byteOffset, view.byteOffset);
+  assert.deepEqual([...view], [253, 3, 4, 80]);
+  assert.deepEqual([...prefix], [7, 7, 7, 7]);
+  return [result.byteOffset, [...result], [...prefix]];
+}
+
 function strings() {
   const api = load();
   const held = [];
@@ -178,7 +197,7 @@ async function main() {
     parentPort.postMessage(await api.work(api.add(4, 10)));
     return;
   }
-  const tests = { basic, binary, strings, work, thread, lifetime, loading, workers,
+  const tests = { basic, binary, large, strings, work, thread, lifetime, loading, workers,
     errors: () => errors(false), disabled: () => errors(true) };
   console.log(JSON.stringify(await tests[process.argv[2]]()));
 }

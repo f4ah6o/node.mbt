@@ -218,6 +218,57 @@ static JSValue encode_utf8(JSContext *ctx, JSValueConst self, int argc, JSValueC
     return result;
 }
 
+// Buffer and SQLite TEXT use the same replacement rules for invalid UTF-8.
+JSValue nm_utf8_string(JSContext *ctx, const uint8_t *p, size_t length) {
+    if (length == 0) return JS_NewStringLen(ctx, "", 0);
+    if (length > INT32_MAX) return JS_ThrowRangeError(ctx, "Invalid UTF-8 byte range");
+    /* Fast strict RFC 3629 UTF-8 validation avoids a 2x UTF-16 temp buffer and
+     * ICU round-trip on the common valid-UTF-8 path while preserving exact ICU
+     * U+FFFD replacement semantics on invalid sequences. */
+    size_t i = 0;
+    int valid = 1;
+    while (i < length) {
+        while (i + 8 <= length) {
+            uint64_t w;
+            memcpy(&w, p + i, 8);
+            if (w & 0x8080808080808080ULL) break;
+            i += 8;
+        }
+        if (i >= length) break;
+        uint8_t c = p[i];
+        if (c < 0x80) {
+            i++;
+        } else if (c >= 0xC2 && c <= 0xDF) {
+            if (i + 1 >= length || (p[i + 1] & 0xC0) != 0x80) { valid = 0; break; }
+            i += 2;
+        } else if (c >= 0xE0 && c <= 0xEF) {
+            if (i + 2 >= length || (p[i + 1] & 0xC0) != 0x80 || (p[i + 2] & 0xC0) != 0x80) { valid = 0; break; }
+            if ((c == 0xE0 && p[i + 1] < 0xA0) || (c == 0xED && p[i + 1] >= 0xA0)) { valid = 0; break; }
+            i += 3;
+        } else if (c >= 0xF0 && c <= 0xF4) {
+            if (i + 3 >= length || (p[i + 1] & 0xC0) != 0x80 || (p[i + 2] & 0xC0) != 0x80 || (p[i + 3] & 0xC0) != 0x80) { valid = 0; break; }
+            if ((c == 0xF0 && p[i + 1] < 0x90) || (c == 0xF4 && p[i + 1] >= 0x90)) { valid = 0; break; }
+            i += 4;
+        } else {
+            valid = 0;
+            break;
+        }
+    }
+    if (valid) return JS_NewStringLen(ctx, (const char *)p, length);
+    UChar *units = js_malloc(ctx, length * sizeof(*units));
+    if (!units) return JS_EXCEPTION;
+    UErrorCode err = U_ZERO_ERROR;
+    int32_t written, replaced;
+    JSValue result;
+    u_strFromUTF8WithSub(units, (int32_t)length, &written, (const char *)p,
+                         (int32_t)length, 0xfffd, &replaced, &err);
+    if (U_FAILURE(err)) result = JS_ThrowRangeError(ctx, "UTF-8 conversion failed");
+    else if (replaced) result = from_unicode(ctx, units, written);
+    else result = JS_NewStringLen(ctx, (const char *)p, length);
+    js_free(ctx, units);
+    return result;
+}
+
 // StringDecoder keeps incomplete sequences in MoonBit/JS. Once a large
 // chunk is complete, use the same ICU replacement semantics in a single
 // native conversion and avoid one interpreted loop iteration per byte.
@@ -248,55 +299,7 @@ static JSValue utf8_chunk(JSContext *ctx, JSValueConst self, int argc, JSValueCo
             : JS_ThrowRangeError(ctx, "UTF-8 length calculation failed");
         goto done;
     }
-    if (length == 0) {
-        result = JS_NewStringLen(ctx, "", 0);
-        goto done;
-    }
-    /* Fast strict RFC 3629 UTF-8 validation avoids a 2x UTF-16 temp buffer and
-     * ICU round-trip on the common valid-UTF-8 path while preserving exact ICU
-     * U+FFFD replacement semantics on invalid sequences. */
-    const uint8_t *p = data + offset;
-    size_t i = 0;
-    int valid = 1;
-    while (i < length) {
-        while (i + 8 <= length) {
-            uint64_t w;
-            memcpy(&w, p + i, 8);
-            if (w & 0x8080808080808080ULL) break;
-            i += 8;
-        }
-        if (i >= length) break;
-        uint8_t c = p[i];
-        if (c < 0x80) {
-            i++;
-        } else if (c >= 0xC2 && c <= 0xDF) {
-            if (i + 1 >= length || (p[i + 1] & 0xC0) != 0x80) { valid = 0; break; }
-            i += 2;
-        } else if (c >= 0xE0 && c <= 0xEF) {
-            if (i + 2 >= length || (p[i + 1] & 0xC0) != 0x80 || (p[i + 2] & 0xC0) != 0x80) { valid = 0; break; }
-            if ((c == 0xE0 && p[i + 1] < 0xA0) || (c == 0xED && p[i + 1] >= 0xA0)) { valid = 0; break; }
-            i += 3;
-        } else if (c >= 0xF0 && c <= 0xF4) {
-            if (i + 3 >= length || (p[i + 1] & 0xC0) != 0x80 || (p[i + 2] & 0xC0) != 0x80 || (p[i + 3] & 0xC0) != 0x80) { valid = 0; break; }
-            if ((c == 0xF0 && p[i + 1] < 0x90) || (c == 0xF4 && p[i + 1] >= 0x90)) { valid = 0; break; }
-            i += 4;
-        } else {
-            valid = 0;
-            break;
-        }
-    }
-    if (valid) {
-        result = JS_NewStringLen(ctx, (const char *)p, length);
-        goto done;
-    }
-    UChar *units = js_malloc(ctx, length * sizeof(*units));
-    if (!units) goto done;
-    u_strFromUTF8WithSub(units, (int32_t)length, &written, (const char *)p,
-                         (int32_t)length, 0xfffd, &replaced, &err);
-    if (U_FAILURE(err)) result = JS_ThrowRangeError(ctx, "UTF-8 conversion failed");
-    else if (replaced) result = from_unicode(ctx, units, written);
-    else result = JS_NewStringLen(ctx, (const char *)p, length);
-    js_free(ctx, units);
+    result = nm_utf8_string(ctx, data + offset, length);
 done:
     JS_FreeValue(ctx, backing);
     return result;

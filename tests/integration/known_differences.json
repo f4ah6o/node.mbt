@@ -87,7 +87,7 @@
     "landlock": 9,
     "moon-js": 262,
     "node-parent": 3,
-    "official": 1361,
+    "official": 1362,
     "official-addon": 46,
     "program-name": 5,
     "repeated": 9,
@@ -152,14 +152,6 @@
       "expectedStatus": "SKIP",
       "docRef": "tests/upstream/selection.json",
       "reason": "Upstream Win32 device name test skipped on Linux host per pinned selection manifest."
-    },
-    {
-      "group": "official",
-      "suite": "upstream",
-      "name": "test-sqlite-custom-functions.js",
-      "expectedStatus": "CANDIDATE_SKIP",
-      "docRef": "tests/upstream/selection.json",
-      "reason": "Pinned QuickJS rejects ArrayBuffer lengths above INT32_MAX, so the test's 2 GiB allocation throws and its catch calls t.skip('insufficient memory'); Database.prototype.function() itself passes the other 31 subtests, including callbacks, BigInt, varargs, errors and return types."
     },
     {
       "group": "official",

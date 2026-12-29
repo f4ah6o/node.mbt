@@ -159,6 +159,7 @@ test "worker boolean switches ignore inline text and preserve polarity" {
     [
       "--experimental-eventsource", "--no-experimental-eventsource", "--experimental-websocket",
       "--no-experimental-websocket", "--experimental-websocket=no",
+      "--experimental-sqlite", "--no-experimental-sqlite",
     ],
     false,
     value => args.push(value),
@@ -168,6 +169,7 @@ test "worker boolean switches ignore inline text and preserve polarity" {
   assert_eq(args, [
     "--experimental-eventsource", "--no-experimental-eventsource", "--experimental-websocket",
     "--no-experimental-websocket", "--experimental-websocket",
+    "--experimental-sqlite", "--no-experimental-sqlite",
   ])
   assert_eq(bad, [])
 }

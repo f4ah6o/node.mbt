@@ -419,6 +419,8 @@ def fixture_run(executable, fixture, official, stdin, extra_flags=()):
     # effects in addition to the event ordering printed by the test.
     with tempfile.TemporaryDirectory(prefix="node-mbt-stream-") as work:
         flags = ["--expose_gc"] if fixture.name in GC_FIXTURES else []
+        if fixture.name in ("web-stream-transfer-hooks.cjs", "web-stream-post.cjs"):
+            flags = ["--expose-internals", "--no-warnings"]
         if fixture.name in READLINE_INTERNALS:
             flags = ["--expose-internals"]
         if fixture.name == "test-events-once.js":

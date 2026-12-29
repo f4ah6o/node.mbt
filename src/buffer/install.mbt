@@ -26,7 +26,7 @@ extern "js" fn expose(
   single_read : (Bytes, String, Bool) -> Pair,
   trailing : (Bytes, String) -> Pair,
   compare : (Bytes, Bytes) -> Int32,
-  find : (Bytes, Bytes, Int32, Bool, Bool) -> Int32,
+  find : (Bytes, Bytes, Int32, Int32, Bool, Bool, Bool) -> Int32,
   swap : (FixedArray[Byte], Int32) -> Unit,
   read_int : (Bytes, Int32, Int32, Bool, Bool) -> Double,
   write_int : (FixedArray[Byte], Int32, Int32, Bool, Double) -> Int32,
@@ -52,7 +52,7 @@ pub fn install() -> Unit {
     },
     utf8_length,
     data => utf8_read(data, false, true, render=false).1 == 0,
-    web_encoding,
+    web_label,
     (bytes, enc, stream, fatal) => {
       let (text, pending) = web_read(bytes, enc, stream, fatal)
       decoded(text, pending)

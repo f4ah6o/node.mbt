@@ -11,6 +11,51 @@ def adapt_utilities(source: str) -> str:
             raise SystemExit("QuickJS layout changed; review " + old)
         source = source.replace(old, new)
 
+    # Host classes with dynamic data properties can enumerate their keys
+    # without evaluating a value getter. The QuickJS default is still used
+    # for proxies and every class that has not explicitly opted in.
+    replace("    const JSClassExoticMethods *exotic;\n};",
+            "    const JSClassExoticMethods *exotic;\n    uint8_t keys_have_enumerability;\n};")
+    register = "int JS_NewClass(JSRuntime *rt, JSClassID class_id, const JSClassDef *class_def)\n{"
+    replace(register, """void nm_qjs_keys_have_enumerability(JSRuntime *rt, JSClassID id)
+{
+    if (JS_IsRegisteredClass(rt, id))
+        rt->class_array[id].keys_have_enumerability = 1;
+}
+
+""" + register)
+    replace("""                        if (flags & (JS_GPN_SET_ENUM | JS_GPN_ENUM_ONLY)) {
+                            JSPropertyDescriptor desc;""",
+            """                        if (ctx->rt->class_array[p->class_id].keys_have_enumerability) {
+                            is_enumerable = tab_exotic[i].is_enumerable;
+                        } else if (flags & (JS_GPN_SET_ENUM | JS_GPN_ENUM_ONLY)) {
+                            JSPropertyDescriptor desc;""")
+    # Object.keys may prefilter these classes because no user code runs
+    # between keys. Values and entries must recheck after each getter.
+    replace("""    if (JS_GetOwnPropertyNamesInternal(ctx, &atoms, &len, p, flags & ~JS_GPN_ENUM_ONLY))
+        goto exception;""", """    int prefilter = kind == JS_ITERATOR_KIND_KEY &&
+        ctx->rt->class_array[p->class_id].keys_have_enumerability;
+    if (JS_GetOwnPropertyNamesInternal(ctx, &atoms, &len, p,
+                                       prefilter ? flags : flags & ~JS_GPN_ENUM_ONLY))
+        goto exception;
+    if (prefilter)
+        flags &= ~JS_GPN_ENUM_ONLY;""")
+    # A refusal by a host object has no Proxy trap. Reflect keeps returning
+    # false, while the Object methods throw for the requested operation.
+    replace("""        if (!ret)
+            return JS_ThrowTypeError(ctx, "proxy preventExtensions handler returned false");""",
+            """        if (!ret)
+            return JS_ThrowTypeError(ctx, JS_VALUE_GET_OBJ(obj)->class_id == JS_CLASS_PROXY ?
+                "'preventExtensions' on proxy: trap returned falsish" : "Cannot prevent extensions");""")
+    replace("""    if (!res) {
+        return JS_ThrowTypeError(ctx, "proxy preventExtensions handler returned false");
+    }""",
+            """    if (!res) {
+        if (JS_VALUE_GET_OBJ(obj)->class_id == JS_CLASS_PROXY)
+            return JS_ThrowTypeError(ctx, "'preventExtensions' on proxy: trap returned falsish");
+        return JS_ThrowTypeError(ctx, freeze_flag ? "Cannot freeze" : "Cannot seal");
+    }""")
+
     # The comparator is observable even for identical values. For small
     # arrays, compare the incoming element against the existing prefix in
     # the direction used by V8. Keep all value slots owned by the original

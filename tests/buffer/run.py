@@ -14,7 +14,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-CASES = ("binary", "alignment", "numeric", "encoding", "fill", "large-text", "decoder", "legacy", "errors", "blob", "clone")
+CASES = ("binary", "alignment", "search", "deprecation", "lengths", "numeric", "encoding", "encoding-options", "fill", "large-text", "large-store", "decoder", "legacy", "errors", "blob", "blob-ranges", "clone")
 # Small unmodified upstream tests. Keep these separate from the local cases.
 MANIFEST = json.loads(Path(__file__).with_name("upstream.json").read_text())
 OFFICIAL = {name.removeprefix("parallel/"): digest

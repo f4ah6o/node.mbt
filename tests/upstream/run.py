@@ -26,6 +26,11 @@ SHA = "b41e7fba2d7ecb25d3a6155bb6a4308023ac1df783e05ae078d3e24340235f4b"
 # These are upstream files, including the test harness. No rewriting, preload,
 # environment flag for skipping checks, or substitutions in the tested code.
 FIXTURES = {
+    "test-runner/extraneous_set_immediate_async.mjs",
+    "test-runner/extraneous_set_timeout_async.mjs",
+    "test-runner/async-error-in-test-hook.mjs",
+    "test-runner/syntax-error-test.mjs",
+    "test-runner/error-reporter-fail-fast/a.mjs", "test-runner/error-reporter-fail-fast/b.mjs",
     "test-runner/execution-ordered-bypass/fast-fail.mjs",
     "test-runner/execution-ordered-bypass/slow.mjs",
     "test-runner/concurrency/a.mjs", "test-runner/concurrency/b.mjs",
@@ -113,6 +118,21 @@ def prepare(archive, destination, tests):
     wanted = {source_path(key, spec) for key, spec in tests.items()} | {"fixtures/" + key for key in FIXTURES}
     helpers = dict(ASYNC_HOOKS_HELPERS) if any(
         spec.get("directory") == "async-hooks" for spec in tests.values()) else {}
+    if "test-buffer-constructor-node-modules.js" in tests:
+        helpers.update({
+            "fixtures/warning_node_modules/new-buffer-cjs.js":
+                "68aab0b56ba57a299ff97715971c3364593f6975d58681317ac1ac6c1c680b0b",
+            "fixtures/warning_node_modules/new-buffer-esm.mjs":
+                "0e821a73de3d3bc99c43969daefa1673403278e5135f5755f9d922145000876a",
+            "fixtures/warning_node_modules/node_modules/new-buffer-cjs/index.js":
+                "51552f8b3d9a4f47831593b58c3e0efe299999c099261a4db939858f520774d7",
+            "fixtures/warning_node_modules/node_modules/new-buffer-cjs/package.json":
+                "c34aa923d87db51a345c4a34632c7553410f9fa9ba6a5cdda870f5c2d1996d2c",
+            "fixtures/warning_node_modules/node_modules/new-buffer-esm/index.js":
+                "3aba67a89107dc895c71ca37fb24cb6aa1429f35ab92559675770c7120bb567c",
+            "fixtures/warning_node_modules/node_modules/new-buffer-esm/package.json":
+                "7e7e6fdd5d0ecf21d3559bf8e9ba6f1aebfcb3cf44755fbb67e3d3a62b97ef87",
+        })
     if any(name.startswith("test-webworker-") or name == "test-worker-spec-differences.js" for name in tests):
         helpers.update({
             "fixtures/web-worker/classic.mjs": "68874a3b5f01261226279f3876a27679ddff589cb1b2d461d1e735112fcc4fdc",
@@ -139,6 +159,8 @@ def prepare(archive, destination, tests):
         fixtures = json.loads((HERE / "loader-fixtures.json").read_text())
         for path in ("fixtures/file-to-read-with-bom.txt", "fixtures/file-to-read-without-bom.txt"):
             helpers[path] = fixtures[path]
+    if "test-whatwg-encoding-singlebyte.mjs" in tests:
+        helpers.update(json.loads((HERE / "encoding-fixtures.json").read_text()))
     if "test-worker-node-options.js" in tests:
         helpers["fixtures/spawn-worker-with-copied-env.js"] = (
             "d136082c8554385b26ca5f9841e4304d169c6efe8e438b67e8214cf29fc1f090")
@@ -168,6 +190,14 @@ def prepare(archive, destination, tests):
         helpers["fixtures/disable-warning.js"] = "e497ee4773d30a1e37222e2658f032dca0e8fbc21e59f507550eca01c78e1e16"
         helpers["fixtures/disable-warning-worker.js"] = (
             "93e0b4d9045a975be768525c8bec88b94b9ab346ff32b4080a3706d0eac9c982")
+    if "test-sqlite-backup.mjs" in tests:
+        helpers["fixtures/sqlite/backup-last-request.mjs"] = (
+            "1b98f6bdc83d817804163805a11800edb99c5ffd0809d5f7df8f2b27eccd77a4")
+    if "test-sqlite-session.js" in tests:
+        helpers["sqlite/next-db.js"] = (
+            "419a7992077a5ab76361bcfb707903cf712ea9deb08e06b38a615548c0d8ed06")
+        helpers["sqlite/worker.js"] = (
+            "ff5845f7997261400f6fb7fd78978e6f2afe984dcdfd3f13471933d83f9ea5ca")
     wanted.update(helpers)
     hashes = {}
     prefix = f"node-{VERSION}/test/"
@@ -508,6 +538,8 @@ def reviewed_flags(flags, spec):
         fixture = "es-module-loaders/" + filename
         return (flags == [flag, "./test/fixtures/" + fixture] and
                 fixture in spec.get("project_fixtures", ()))
+    if flags == ["--no-async-context-frame"]:
+        return spec.get("sha256") == "56d35e3d3023a0b553e7e377cf0b590c031d2075f0ac373c80e817e380c1e894"
     if flags == ["--expose-internals", "--no-async-context-frame"]:
         return spec.get("sha256") == "43ee68d2c153acf9741f12d704592118d786dae9ddac758e91679b42ac21a605"
     if flags == ["--experimental-import-meta-resolve"]:
@@ -528,6 +560,9 @@ def reviewed_flags(flags, spec):
             "d47dc6b08bf941816c019a915c8be01e57d9db888f9825cc9468560a8dbf1b2e",
             "63892768b834d7a27bb8cf359adf7a6607ace6812d17708d47167a9238d79893",
         }
+    if flags == ["--expose-gc", "--experimental-sqlite"]:
+        return (spec.get("group") == "sqlite" and spec.get("sha256") ==
+                "a8990e7b6dc5e0bcd46f6d4baade53b4e31b31013e6cb63761fd69ea096c2037")
     if flags == ["--title=foo"]:
         return spec.get("sha256") == "7dd455b83d5e81b8727867d4e1698e15549f53bef9b17edc3b9fd2e740246c11"
     # Treat the env-file pair as a unit. Neither arbitrary paths nor
