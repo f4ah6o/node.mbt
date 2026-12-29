@@ -169,16 +169,22 @@ fn release_action(
 ///|
 /// Server keep-alive hints are seconds. A nonpositive remaining useful
 /// lifetime means that this socket should not be returned to the idle list.
-fn idle_timeout(configured : Int32, hint : String, margin : Int32) -> Int32 {
+fn idle_timeout(configured : Double, hint : String, margin : Double) -> Double {
   guard hint.has_prefix("timeout=") else { return configured }
-  let first = match hint.split_once(",") {
-    Some((value, _)) => value
-    None => hint[:]
+  // Only the initial decimal run is the timeout. Options or punctuation
+  // after it are ignored. Keep milliseconds and fractional margins as doubles.
+  let mut end = 8
+  let mut seconds = 0.0
+  while end < hint.length() {
+    let digit = hint[end].to_int() - 48
+    if digit < 0 || digit > 9 {
+      break
+    }
+    seconds = seconds * 10 + digit.to_double()
+    end += 1
   }
-  guard size_number(first[8:], 10UL) is Some(seconds) && seconds <= 2147483UL else {
-    return configured
-  }
-  let remaining = seconds.to_int() * 1000 - margin
+  guard end > 8 else { return configured }
+  let remaining = seconds * 1000 - margin
   if remaining <= 0 {
     -1
   } else {
@@ -241,7 +247,7 @@ extern "js" fn install_policy(
     Double,
     Double,
   ) -> String,
-  idle_timeout : (Int32, String, Int32) -> Int32,
+  idle_timeout : (Double, String, Double) -> Double,
   expired : (Double, Bool, Double, Double) -> Bool,
   valid_target : (String) -> Bool,
   authority : (String, String) -> String,

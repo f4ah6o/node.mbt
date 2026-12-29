@@ -142,6 +142,19 @@ static int header(nghttp2_session *session, const nghttp2_frame *frame,
     return 0;
 }
 
+static int invalid_frame(nghttp2_session *session, const nghttp2_frame *frame,
+                         int reason, void *ptr) {
+    // Match Node's OnInvalidFrame classification by nghttp2 error code.
+    // A malformed connection-level frame can carry a nonzero stream ID;
+    // ordinary per-stream header/messaging errors must not kill the session.
+    Session *s = ptr;
+    if (!nghttp2_is_fatal(reason) && reason != NGHTTP2_ERR_STREAM_CLOSED &&
+        reason != NGHTTP2_ERR_FLOW_CONTROL && reason != NGHTTP2_ERR_PROTO)
+        return 0;
+    return event(s, "sessionError", 0, (uint32_t)reason,
+                 JS_NewString(s->ctx, nghttp2_strerror(reason)));
+}
+
 static int received(nghttp2_session *session, const nghttp2_frame *frame, void *ptr) {
     Session *s = ptr;
     s->frames_in++;
@@ -149,6 +162,10 @@ static int received(nghttp2_session *session, const nghttp2_frame *frame, void *
     int32_t id = frame->hd.stream_id;
     uint8_t flags = frame->hd.flags;
     switch (frame->hd.type) {
+    case NGHTTP2_RST_STREAM:
+        // A received reset and an ordinary END_STREAM may both close
+        // with NO_ERROR, but only the reset cancels outstanding writes.
+        return event(s, "reset", id, frame->rst_stream.error_code, JS_UNDEFINED);
     case NGHTTP2_HEADERS:
     case NGHTTP2_PUSH_PROMISE: {
         reserve(s, s->header_bytes);
@@ -307,6 +324,7 @@ static JSValue open_session(JSContext *ctx, JSValueConst this_val,
     nghttp2_session_callbacks_set_on_begin_headers_callback(callbacks, begin_headers);
     nghttp2_session_callbacks_set_on_header_callback(callbacks, header);
     nghttp2_session_callbacks_set_on_frame_recv_callback(callbacks, received);
+    nghttp2_session_callbacks_set_on_invalid_frame_recv_callback(callbacks, invalid_frame);
     nghttp2_session_callbacks_set_on_frame_send_callback(callbacks, sent);
     nghttp2_session_callbacks_set_on_data_chunk_recv_callback(callbacks, chunk);
     nghttp2_session_callbacks_set_on_stream_close_callback(callbacks, closed);
@@ -430,6 +448,10 @@ static int submit_headers(Session *s, const char *op, int32_t id,
             rc = nghttp2_submit_response(s->session, id, nv, n, u ? &provider : NULL);
         if (rc < 0) {
             free(u);
+            // A request always reserves a positive ID on success. Return
+            // zero for exhaustion so JS can fail just the returned stream.
+            if (rc == NGHTTP2_ERR_STREAM_ID_NOT_AVAILABLE && !strcmp(op, "request"))
+                rc = 0;
         } else if (u) {
             u->id = id ? id : rc;
             u->next = s->uploads;
@@ -493,6 +515,7 @@ static int operate(Session *s, const char *op, int32_t id, JSValueConst value, u
     nghttp2_session *h = s->session;
     if (!strcmp(op, "request") || !strcmp(op, "respond") || !strcmp(op, "trailers") ||
         !strcmp(op, "inform") || !strcmp(op, "push")) return submit_headers(s, op, id, value, flags);
+    if (!strcmp(op, "flush")) return 0;
     if (!strcmp(op, "reset")) return nghttp2_submit_rst_stream(h, NGHTTP2_FLAG_NONE, id, flags);
     if (!strcmp(op, "credit")) {
         return id ? nghttp2_session_consume_stream(h, id, flags) :
@@ -585,7 +608,10 @@ static JSValue step(JSContext *ctx, JSValueConst this_val, int argc, JSValueCons
     if (rc < 0) goto done;
     frames = JS_NewArray(ctx);
     if (JS_IsException(frames)) goto done;
-    for (uint32_t i = 0;; i++) {
+    // Keep non-final response HEADERS queued until the next operation.
+    // A reset may still cancel them before HPACK changes peer-visible state.
+    int defer_response = !strcmp(op, "respond") && !flags;
+    for (uint32_t i = 0; !defer_response; i++) {
         const uint8_t *wire = NULL;
         ssize_t length = nghttp2_session_mem_send(s->session, &wire);
         if (length < 0) { rc = (int)length; goto done; }

@@ -1,4 +1,4 @@
-"""Additional original HTTP programs that may listen on a wildcard address.
+"""Additional original HTTP/1 and HTTP/2 programs that may listen on a wildcard address.
 
 Prepare the files offline, then run them as an unprivileged user in a fresh
 Linux guest with only loopback. Do not expose the guest to other machines.
@@ -19,14 +19,14 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "upstream"))
 import run as upstream
 
-SELECTION = HERE / "upstream-isolated.json"
+SELECTIONS = {name: HERE.parent / name / "upstream-isolated.json" for name in ("http", "http2")}
 NODE_LINUX_X64 = "8d6c23efd53826dd23137d83c44b504c0909357067947bfc3245513ad42027c6"
 COMMON = "d23134719d0facf980644a6d859cf60f3965846ca898b7306652284a2f6b7bf5"
 
 
-def prepare(archive, tree):
+def prepare(archive, tree, suite="http"):
     """Stage only the selected programs and their unmodified Node test helpers."""
-    programs = json.loads(SELECTION.read_text())
+    programs = json.loads(SELECTIONS[suite].read_text())
     with tempfile.TemporaryDirectory() as temp:
         source = Path(temp).resolve()
         upstream.prepare(archive, source, programs)
@@ -51,7 +51,8 @@ def compare(opts, on_result):
     version = subprocess.check_output([opts.node, "--version"], text=True, env={}).strip()
     if version != upstream.VERSION:
         raise ValueError(version)
-    programs = json.loads(SELECTION.read_text())
+    selection = SELECTIONS[opts.suite]
+    programs = json.loads(selection.read_text())
     if opts.case:
         selected = set(opts.case)
         if not selected <= programs.keys():
@@ -63,7 +64,7 @@ def compare(opts, on_result):
         raise ValueError("Changed Node test helpers")
     report = dict(reference=version, commit=upstream.COMMIT, archive=upstream.ARCHIVE,
                   sha256=upstream.SHA, reference_sha256=NODE_LINUX_X64, runtime_sha256=upstream.sha(opts.runtime),
-                  selection_sha256=upstream.sha(SELECTION), common_sha256=COMMON,
+                  suite=opts.suite, selection_sha256=upstream.sha(selection), common_sha256=COMMON,
                   runner_sha256=upstream.sha(Path(upstream.__file__)), timeout=opts.timeout,
                   planned=len(programs), source_sha256={}, tests=[])
     for key, spec in programs.items():
@@ -84,6 +85,7 @@ def compare(opts, on_result):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--suite", choices=tuple(SELECTIONS), default="http")
     parser.add_argument("--tree", required=True, type=Path)
     parser.add_argument("--prepare", metavar="ARCHIVE", type=Path, help="only prepare a new test tree")
     parser.add_argument("--runtime", type=Path)
@@ -92,7 +94,7 @@ def main():
     parser.add_argument("--out", type=Path)
     opts = parser.parse_args()
     if opts.prepare:
-        prepare(opts.prepare, opts.tree)
+        prepare(opts.prepare, opts.tree, opts.suite)
         return 0
     if not opts.node or not opts.runtime or not opts.out:
         parser.error("Supply --node, --runtime and --out inside the guest")

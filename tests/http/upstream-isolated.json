@@ -282,5 +282,133 @@
   "test-http-zerolengthbuffer.js": {
     "group": "http-isolated",
     "sha256": "a0216dc6a0e7278b3ce7d8c8dd2f0ca57ca9f0f66fda776cf8677fdbd524f646"
+  },
+  "test-http-agent-close.js": {
+    "group": "http-isolated",
+    "sha256": "2abefd062c9f269c4e1e164abb8d8db44a911615973b77d669e2ae62b86597c2"
+  },
+  "test-http-agent-error-on-idle.js": {
+    "group": "http-isolated",
+    "sha256": "52d54356789c066313fa248a02c42d2890e3b8d15daff3bfee746977b76d530f"
+  },
+  "test-http-agent-false.js": {
+    "group": "http-isolated",
+    "sha256": "a08b207495c1f0cff7029a9e4d45734c5b8c8bc6cdfd51bbddaa654cf07d9c48"
+  },
+  "test-http-agent-keylog-existing-sockets.js": {
+    "group": "http-isolated",
+    "sha256": "d9fac1414958eb2f052c5deceaf9c30e6982f02c6aa230f79e0b17d90fc941e5"
+  },
+  "test-http-agent-maxsockets.js": {
+    "group": "http-isolated",
+    "sha256": "cd2c97bfd74291bb4588479f6588e4dca5d80fbca8bfb8e6b1882df658943374"
+  },
+  "test-http-agent-maxtotalsockets.js": {
+    "group": "http-isolated",
+    "sha256": "edecf8904bc67dde552d15616d1a992d4d83059a8a6a4cb560446abaf69ed32b"
+  },
+  "test-http-agent-null.js": {
+    "group": "http-isolated",
+    "sha256": "e128449e7a8c9a8eb27ce473a6bb0b555615a8cbd8b1640f793f3d9f30222d40"
+  },
+  "test-http-agent-remove.js": {
+    "group": "http-isolated",
+    "sha256": "1d50c7a34ec4dc77118042f5a807b15e4f16a0420e798fd6c3df3158904e06fe"
+  },
+  "test-http-allow-content-length-304.js": {
+    "group": "http-isolated",
+    "sha256": "549f270f168edd84dc9a3f68b60dbdf342064080fd1d37837e8b135ea36863f1"
+  },
+  "test-http-allow-req-after-204-res.js": {
+    "group": "http-isolated",
+    "sha256": "dfb04522b4dec6e4b0f4e7eac6a2eb65d94b3520176a3e770a8a0a2ecbfcb0d4"
+  },
+  "test-http-bind-twice.js": {
+    "group": "http-isolated",
+    "sha256": "b4010a6d7869495acd87d9a7c94e3728eceecab81be41af19bec27a1d4371c0a"
+  },
+  "test-http-buffer-sanity.js": {
+    "group": "http-isolated",
+    "sha256": "573b09f093aa02f413bcdfe922303940b458cdd60b0f046259c2c686d65b4d11"
+  },
+  "test-http-client-agent-end-close-event.js": {
+    "group": "http-isolated",
+    "sha256": "d89afc02b70c0aec91b67a7a4d7bc7c7652618a0a3f911fc707ba16a276b4140"
+  },
+  "test-http-client-agent.js": {
+    "group": "http-isolated",
+    "sha256": "9c9537a08f0e6e8b54172c9c34a60ef976d1fc7ba3baecc26d073370edc46448"
+  },
+  "test-http-client-check-http-token.js": {
+    "group": "http-isolated",
+    "sha256": "f9bc0b057f691ed343dff685bdc796ff6a29414b1fc0289b6d65c8b9b80f2d21"
+  },
+  "test-http-client-close-with-default-agent.js": {
+    "group": "http-isolated",
+    "sha256": "767e7840dc46daae236a724f9da1f7348094f43ceb061c5e16bfa224761404b6"
+  },
+  "test-http-client-headers-host-array.js": {
+    "group": "http-isolated",
+    "sha256": "0ded9166f97b7bf99327a88d5be9fc1690ac0742217e335bd077b419188536e9"
+  },
+  "test-http-client-keep-alive-hint.js": {
+    "group": "http-isolated",
+    "sha256": "4abe65c4a35bcd773e99da22e69f036902e3ab057ba41ba499acc6aa53ba6e29"
+  },
+  "test-http-client-override-global-agent.js": {
+    "group": "http-isolated",
+    "sha256": "264afc019f3dc7589ba88a79cb7c6f03e90e5fef6842e0a57bafba3fcf6b00d7"
+  },
+  "test-http-client-race-2.js": {
+    "group": "http-isolated",
+    "sha256": "7789f7e376d89c8571a5ea34d2a9593af1966c492a01bf8a6c286c7d13b7340a"
+  },
+  "test-http-client-race.js": {
+    "group": "http-isolated",
+    "sha256": "8380bfe8a7578d4c2ee2be17791a093656c2a70a406d338b3788a6633ad2f723"
+  },
+  "test-http-client-unescaped-path.js": {
+    "group": "http-isolated",
+    "sha256": "10e5b95c10a1d91663d8dc6054842c8ea4345f5f1e533be03f82f20f81f46c73"
+  },
+  "test-http-client-upload-buf.js": {
+    "group": "http-isolated",
+    "sha256": "f103c3c5f0c5a028da52bc7d1a8c750167c8dd0f728497c63c6f3b35b5139ca6"
+  },
+  "test-http-client-upload.js": {
+    "group": "http-isolated",
+    "sha256": "9f04d5613015077452de3d28c5d5b3b2e6e1fc2ec521020a228516b000c2db66"
+  },
+  "test-http-keepalive-client.js": {
+    "group": "http-isolated",
+    "sha256": "6fcb67b0136e2c25a60b643494ef51a0309545fb3edd5ea0dd5d3cab96403fd5"
+  },
+  "test-http-keepalive-free.js": {
+    "group": "http-isolated",
+    "sha256": "fbb22db3d71d46e19c7dc984bcd90808032ab21939f90bd955143a2de1d2c470"
+  },
+  "test-http-keepalive-override.js": {
+    "group": "http-isolated",
+    "sha256": "3e53c30001c05faf011620c275ebefc9c8d3220d238fcc651220f2f25692bed7"
+  },
+  "test-http-keepalive-request.js": {
+    "group": "http-isolated",
+    "sha256": "3fcbad28779df5921102dbe794ab04648337c914faaddb68028409a5ef215797"
+  },
+  "test-http-pause-no-dump.js": {
+    "group": "http-isolated",
+    "sha256": "83c7c7905755bac0784ef2810bb7ad03a5452858b94a1015ff821b4a6c269464"
+  },
+  "test-http-response-socket-error.js": {
+    "group": "http-isolated",
+    "sha256": "b1a82649d8c087c4bf4ace6815db2c0be83ffe7d49115ecdbc9e9f6e37c1a79e"
+  },
+  "test-http-server-close-idle-wait-response.js": {
+    "group": "http-isolated",
+    "sha256": "60e4b47b08dc971cd4bec22ff85568c3d958db6fb7adf50830bb8d52c6e77431"
+  },
+  "test-http-server-connection-list-when-close-deferred.js": {
+    "group": "http-isolated",
+    "sha256": "6b957697cd728bf2efa9c29ee15ffb0e073b7cf1ab7c81ccf25363f8f00d0a2f"
   }
 }

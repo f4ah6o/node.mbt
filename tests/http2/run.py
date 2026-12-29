@@ -20,7 +20,13 @@ PIN = "v26.15.0"
 TIMEOUT = 7
 LOCAL = ("settings", "memory", "compat", "multiplex", "state", "file", "negotiation", "cancel", "headers",
          "diagnostics", "extensions", "pending", "window", "limits", "session", "head", "lifecycle", "response",
-         "information", "shutdown", "context", "performance", "request", "early-upload", "padding", "inbound", "outbound")
+         "information", "shutdown", "context", "performance", "request", "early-upload", "padding", "inbound", "outbound",
+         "compat-duplex", "core-options", "control-arguments")
+LOCAL_TCP = ("compat-fields", "compat-status", "compat-completion", "compat-expect",
+             "compat-push", "compat-abort", "compat-headbody", "core-field-order", "core-field-errors",
+             "core-early-close", "core-inform", "core-reject", "core-strict", "core-timeout",
+             "core-trailing", "core-path", "control-closed", "control-connect", "control-destroy",
+             "control-drain", "control-exhaust", "control-ping", "control-reset", "control-invalid-frame")
 APPS = ("hono", "fastify")
 
 
@@ -79,7 +85,7 @@ def exercise(server, client, name, modules):
         cwd = Path(temp)
         for source in HERE.glob("*.cjs"):
             shutil.copyfile(source, cwd / source.name)
-        if name in LOCAL:
+        if name in LOCAL or name in LOCAL_TCP:
             if name in ("negotiation", "extensions", "pending", "lifecycle", "shutdown"):
                 runpy.run_path(str(HERE.parent / "tls" / "fixtures.py"))["make_credentials"](cwd)
             return {name: run([server, name + ".cjs"], cwd)}
@@ -120,7 +126,10 @@ def classify(reference, candidate, *, client_warning=None):
                       "response": "closed", "information": "closed", "shutdown": "closed", "context": "closed",
                       "performance": "closed", "request": "closed", "early-upload": "closed", "padding": "closed",
                       "inbound": "closed", "outbound": "closed", "client": "CLIENT_DONE",
-                      "server": "CLOSED"}.get(key)
+                      "server": "CLOSED", "compat-duplex": "closed", "core-options": "closed",
+                      "control-arguments": "closed"}.get(key)
+            if key in LOCAL_TCP:
+                marker = "closed"
             if marker and not res["stdout"].endswith(marker + "\n"):
                 return "FAIL"
 
@@ -167,6 +176,8 @@ def main():
         cases.extend((name, name, runtime, runtime) for name in LOCAL)
         if args.modules:
             cases.extend((name + "-memory", name + "-memory", runtime, runtime) for name in APPS)
+    if args.mode in ("all", "tcp"):
+        cases.extend((name, name, runtime, runtime) for name in LOCAL_TCP)
     for transport in ("tcp", "tls"):
         if args.mode in ("all", transport):
             cases.extend([(transport + "-server", transport, runtime, node),

@@ -115,6 +115,13 @@ test "origin updates retain insertion order and reject excess entries atomically
 ///|
 test "header role and response payload constraints" {
   assert_eq(field_error("request", ":authority", "local", false), "")
+  // A recognized request pseudo-header is encoded before the peer checks
+  // the frame. A response-only value then fails on the stream.
+  assert_eq(field_error("request", ":status", "200", false), "")
+  assert_eq(
+    field_error("request", ":unknown", "value", false),
+    "ERR_HTTP2_INVALID_PSEUDOHEADER",
+  )
   assert_eq(
     field_error("trailers", ":status", "200", false),
     "ERR_HTTP2_INVALID_PSEUDOHEADER",
