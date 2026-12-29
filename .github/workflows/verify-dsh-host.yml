@@ -89,6 +89,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 tests/stream/tty_pty.py --node "$NODE26" --runtime "$PWD/dist/node-mbt" | tee build-out/tty-pty.log
+          test "$(grep -c '^PASS ' build-out/tty-pty.log)" -eq 6
 
       - name: Verify terminal ordering and pinned upstream pseudo-tty cases
         run: |
@@ -99,7 +100,11 @@ jobs:
           tar -xJf .deps/node-v26.15.0.tar.xz -C "$TTY_SOURCE_DIR"
           python3 tests/stream/tty_upstream.py --node "$NODE26" --runtime "$PWD/dist/node-mbt" \
             --node-source "$TTY_SOURCE_DIR/node-v26.15.0" --out build-out/tty-upstream.json | tee build-out/tty-upstream.log
-          python3 -c 'import json; d=json.load(open("build-out/tty-upstream.json")); raise SystemExit(0 if len(d["tests"]) == 25 and d["summary"] == {"PASS": 25} else 1)'
+          python3 -c 'import json; d=json.load(open("build-out/tty-upstream.json")); raise SystemExit(0 if len(d["tests"]) == 26 and d["summary"] == {"PASS": 26} else 1)'
+          python3 tests/stream/tty_upstream.py --node "$NODE26" --runtime "$PWD/dist/node-mbt" \
+            --node-source "$TTY_SOURCE_DIR/node-v26.15.0" --additional-only --out build-out/tty-additional.json | tee build-out/tty-additional.log
+          python3 tests/stream/test_tty_colors.py --receipt build-out/tty-additional.json \
+            --node-source "$TTY_SOURCE_DIR/node-v26.15.0" --node "$NODE26" --runtime "$PWD/dist/node-mbt" | tee build-out/tty-colors-gate.log
 
       - name: Minimal environment smoke test and QuickJS exit teardown tests
         run: |

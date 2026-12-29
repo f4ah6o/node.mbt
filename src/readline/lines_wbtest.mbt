@@ -40,3 +40,11 @@ test "terminal cells count emoji presentations and unpainted marks" {
   assert_true(position("0️⃣☺️", 0, 8) == [2, 0])
   assert_true(position("￥¥", 0, 8) == [3, 0])
 }
+
+///|
+test "soft wraps keep logical tab stops and explicit newlines" {
+  assert_true(position("abcdef\txy\t", 5, 8) == [1, 3])
+  assert_true(position("ab\n\nあ", 2, 8) == [0, 3])
+  assert_true(position("あa日", 4, 8) == [2, 1])
+  assert_true(position("\u00ad\u200b", 0, 8) == [1, 0])
+}

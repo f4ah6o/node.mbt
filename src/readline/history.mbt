@@ -56,10 +56,11 @@ fn history_move(
   start : Int32,
   step : Int32,
   prefix : String,
+  current : String,
 ) -> Int32 {
   let mut i = start + step
   while i >= 0 && i < entries.length() {
-    if entries[i].has_prefix(prefix) {
+    if entries[i] != current && entries[i].has_prefix(prefix) {
       break
     }
     i += step
@@ -72,7 +73,7 @@ extern "js" fn bind_history(
   encode : (String) -> String,
   decode : (String) -> String,
   parse : (String, Int32) -> FixedArray[String],
-  navigate : (FixedArray[String], Int32, Int32, String) -> Int32,
+  navigate : (FixedArray[String], Int32, Int32, String, String) -> Int32,
 ) -> Unit =
   #| (historyRecord, historyLine, historyFile, historyMove) => Object.assign(
   #|   globalThis.__nodeMbt.readlineCore,{ historyRecord, historyLine, historyFile, historyMove })
@@ -95,9 +96,10 @@ test "history preserves empty lines, duplicate records and non-ASCII text" {
 ///|
 test "prefix navigation reaches both ends and skips nonmatching records" {
   let rows : FixedArray[String] = ["ab", "ba", "abc"]
-  inspect(history_move(rows, -1, 1, "ab"), content="0")
-  inspect(history_move(rows, 0, 1, "ab"), content="2")
-  inspect(history_move(rows, 2, 1, "ab"), content="3")
-  inspect(history_move(rows, 3, -1, "ba"), content="1")
-  inspect(history_move(rows, 1, -1, "ba"), content="-1")
+  inspect(history_move(rows, -1, 1, "ab", ""), content="0")
+  inspect(history_move(rows, -1, 1, "ab", rows[0]), content="2")
+  inspect(history_move(rows, 0, 1, "ab", ""), content="2")
+  inspect(history_move(rows, 2, 1, "ab", ""), content="3")
+  inspect(history_move(rows, 3, -1, "ba", ""), content="1")
+  inspect(history_move(rows, 1, -1, "ba", ""), content="-1")
 }

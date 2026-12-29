@@ -39,6 +39,9 @@ def main() -> None:
 
     parts = [f"""(function(H){{
 'use strict';
+// Keep adapters bound to the host process, even when a global script
+// or REPL entry declares a lexical variable with the same name.
+let process;
 const R = {{host: H, profile: {json.dumps(args.profile)}, builtins: Object.create(null), readText: H.readText,
   unsupported(api) {{
     const error = new Error(api + ' is not implemented in node.mbt');
@@ -59,6 +62,8 @@ globalThis.__nodeMbt = R;""", Path("lib/engine.js").read_text(), Path("build/run
         label = path.relative_to("lib").with_suffix("").as_posix()
         sources.append([first, first + body.count("\n"), label])
         parts += ["(function(R, H){", body, "})(R, H);"]
+        if label == "process":
+            parts[-1] += " process = R.builtins.process;"
         offset += body.count("\n") + 3
     parts.append("R.bootstrapSources = " + json.dumps(sources, separators=(",", ":")) + ";")
     stub = disabled_stub_js(args.profile, args.disable)

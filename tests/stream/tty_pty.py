@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 
 def run(binary, mode):
     with tempfile.TemporaryDirectory(prefix="stream-pty-") as path:
-        script = "tty-io.cjs"
+        script = "tty-signal.cjs" if mode.startswith("SIG") else "tty-io.cjs"
         shutil.copyfile(HERE / "fixtures" / script, Path(path, script))
         master, slave = os.openpty()
         try:
@@ -45,7 +45,11 @@ def run(binary, mode):
                         line, pending = pending.split(b"\n", 1)
                         row = json.loads(line)
                         records.append(row)
-                        if row[0] == "ready":
+                        if row[0] == "signal":
+                            if termios.tcgetattr(slave)[3] & (termios.ECHO | termios.ICANON):
+                                raise AssertionError("signal target is not in raw mode")
+                            proc.send_signal(signal.Signals[row[1]])
+                        elif row[0] == "ready":
                             if termios.tcgetattr(slave)[3] & (termios.ECHO | termios.ICANON):
                                 raise AssertionError("raw terminal was not activated")
                             termios.tcsetwinsize(slave, (42, 105))
@@ -72,14 +76,19 @@ def main():
     parser.add_argument("--node", type=Path, required=True)
     parser.add_argument("--runtime", type=Path, required=True)
     args = parser.parse_args()
-    for mode in ["transfer", "exit"]:
+    for mode in ["transfer", "exit", "SIGINT", "SIGTERM", "SIGINT-listener", "SIGTERM-listener"]:
         reference = run(args.node.resolve(), mode)
         candidate = run(args.runtime.resolve(), mode)
         expected = ["initial", "extra", "ready", "resized", "received", "normal"]
         if mode == "exit":
             expected = ["initial", "raw"]
+        status = 7 if mode == "exit" else 0
+        if mode.startswith("SIG"):
+            name, _, listener = mode.partition("-")
+            expected = ["signal", "handled"] if listener else ["signal"]
+            status = 22 if listener else -signal.Signals[name]
         if ([v[0] for v in reference[0]] != expected or reference[1] or
-                reference[2] != (7 if mode == "exit" else 0) or not reference[-1]):
+                reference[2] != status or not reference[-1]):
             raise AssertionError(("reference", mode, reference))
         if candidate != reference:
             raise AssertionError((mode, reference, candidate))

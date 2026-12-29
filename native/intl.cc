@@ -22,6 +22,7 @@ void nm_qjs_date_hooks(JSContext *, int (*)(int64_t, int),
 #include <unicode/timezone.h>
 #include <unicode/basictz.h>
 #include <unicode/tztrans.h>
+#include <unicode/uchar.h>
 #include <unicode/ucurr.h>
 #include <unicode/uloc.h>
 #include <unicode/uversion.h>
@@ -499,6 +500,18 @@ JSValue temporal_zone(Call call) {
 JSValue dispatch(Call call) {
     auto ctx = call.ctx;
     const std::string op = call.text(0);
+    if (op == "columnWidth") {
+        const UChar32 c = call.integer(1);
+        const int width = u_getIntPropertyValue(c, UCHAR_EAST_ASIAN_WIDTH);
+        if (width == U_EA_WIDE || width == U_EA_FULLWIDTH ||
+            u_hasBinaryProperty(c, UCHAR_EMOJI_PRESENTATION)) {
+            return JS_NewInt32(ctx, 2);
+        }
+        const int invisible = U_GC_CC_MASK | U_GC_CF_MASK | U_GC_MN_MASK | U_GC_ME_MASK;
+        const bool hidden = (U_GET_GC_MASK(c) & invisible) ||
+                            u_hasBinaryProperty(c, UCHAR_EMOJI_MODIFIER);
+        return JS_NewInt32(ctx, hidden && c != 0xad ? 0 : 1);
+    }
     if (op == "zone") return timezone(call);
     if (op == "setZone") return set_timezone(call);
     if (op == "temporal") return temporal_zone(call);

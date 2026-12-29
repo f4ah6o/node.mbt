@@ -19,6 +19,15 @@ WEB_TRANSFER = "test-webstream-structured-clone-no-leftovers.mjs"
 REPL_CHILD = ("test-repl-inspect-defaults.js", "test-repl-require-after-write.js")
 GC_FIXTURES = {"test-async-hooks-destroy-on-gc.js", "test-async-hooks-prevent-double-destroy.js",
                "resource-gc.cjs", "stream-gc.cjs"}
+READLINE_INTERNALS = (
+    "test-readline-csi.js",
+    "test-readline-interface.js",
+    "test-readline-position.js",
+    "test-readline-promises-csi.mjs",
+    "test-readline-promises-interface.js",
+    "test-readline-promises-tab-complete.js",
+    "test-readline-tab-complete.js",
+)
 OFFICIAL = (
     "test-async-hooks-async-await.js",
     "test-async-hooks-asyncresource-constructor.js",
@@ -120,6 +129,7 @@ OFFICIAL = (
     "test-events-uncaught-exception-stack.js",
     "test-eventtarget-custom-inspect-does-not-throw.js",
     "test-eventtarget-once-twice.js",
+    *READLINE_INTERNALS,
     "test-readline-async-iterators-backpressure.js",
     "test-readline-async-iterators-destroy.js",
     "test-readline-async-iterators.js",
@@ -409,6 +419,8 @@ def fixture_run(executable, fixture, official, stdin, extra_flags=()):
     # effects in addition to the event ordering printed by the test.
     with tempfile.TemporaryDirectory(prefix="node-mbt-stream-") as work:
         flags = ["--expose_gc"] if fixture.name in GC_FIXTURES else []
+        if fixture.name in READLINE_INTERNALS:
+            flags = ["--expose-internals"]
         if fixture.name == "test-events-once.js":
             flags = ["--no-warnings"]
         result = run([executable, *flags, *extra_flags, fixture], work, official=official, stdin=stdin)
