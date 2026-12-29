@@ -11,6 +11,7 @@
 | Amaro 1.3.0 | [SWC バインディング](https://github.com/nodejs/node/tree/v26.15.0/deps/amaro) の Wasm と JS を型除去に使用 | [Amaro](notices/amaro.txt)、[SWC](notices/amaro-swc.txt) |
 | libuv 1.52.1 | [Node.js v26.15.0 ソース](https://github.com/nodejs/node/tree/v26.15.0/deps/uv) 内の独立 C ライブラリ | [libuv](notices/libuv.txt)、[追加表示](notices/libuv-extra.txt) |
 | OpenSSL 3.5.10 | [公式ソース](https://www.openssl.org/source/openssl-3.5.10.tar.gz)、TLS 有効時のみ静的リンク | [OpenSSL](notices/openssl.txt) |
+| merve 1.2.2 | [Node.js v26.15.0 ソース](https://github.com/nodejs/node/tree/v26.15.0/deps/merve) 内の独立した CommonJS 字句解析器 | [MIT](https://github.com/nodejs/node/blob/v26.15.0/deps/merve/LICENSE-MIT)、ビルド時に `dist/merve-LICENSE.txt` に保存 |
 | Node-API | [v26.15.0 の公開ヘッダー](https://github.com/nodejs/node/tree/v26.15.0/src) の型と関数宣言 | [Node.js](notices/node.txt) |
 | SQLite 3.54.1 | [Node.js v26.15.0 ソース](https://github.com/nodejs/node/tree/v26.15.0/deps/sqlite) 内の sqlite3.c と sqlite3.h | [原著者の表示](notices/sqlite.txt) |
 | Chromium zlib 1.4 | [Node.js v26.15.0 ソース](https://github.com/nodejs/node/tree/v26.15.0/deps/zlib) 内の汎用 C 圧縮ライブラリ | [zlib](notices/zlib.txt)、[Chromium の変更](notices/zlib-chromium.txt)、[Node.js](notices/node.txt) |
@@ -19,6 +20,10 @@
 関数、モジュール名前空間、循環参照や共有バイト列の寿命を保つため、QuickJS の C API を直接使用しています。
 `scripts/quickjs*.py` はビルド時に生成するコピーへ変更を加えます。
 主な変更点はモジュールの参照元、トップレベル await、ジョブの非同期コンテキスト、Worker のメモリ上限、明示的なリソース管理、例外スタックです。
+
+[scripts/build_merve.py](../scripts/build_merve.py) で merve のソース、ヘッダー 2 個、ライセンスの SHA-256 を個別に照合します。
+すべてのプロファイルで C++20 を使い、simdutf を必要としない構成でコンパイルします。
+実行ファイルを配布する際は `dist/merve-LICENSE.txt` も添付してください。
 
 Chromium zlib の入力は [scripts/build_zlib.py](../scripts/build_zlib.py) の 8 個の C ファイルとヘッダーに限定しています。
 `build/compat-zlib/manifest.json` に個別の入力ハッシュ、コンパイルフラグ、定義シンボルと静的アーカイブのハッシュを保存します。

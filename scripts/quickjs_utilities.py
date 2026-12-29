@@ -340,7 +340,7 @@ static int nm_keep_weak_target(JSContext *ctx, JSWeakRefData *wrd, JSValueConst 
     # Error constructor frames are captured when the object is created. The
     # guest's prepareStackTrace hook may run only when .stack is first read.
     field = "    JSValue global_obj; /* global object */"
-    replace(field, field + "\n    JSValue nm_error_ctor, nm_stack_renderer, nm_generated_metadata;\n    BOOL nm_reading_metadata, nm_capturing_error;")
+    replace(field, field + "\n    JSValue nm_error_ctor, nm_stack_renderer, nm_generated_metadata;\n    BOOL nm_reading_metadata, nm_capturing_error;\n    int nm_wrapper_width;")
     replace("    ctx->promise_ctor = JS_NULL;", """    ctx->promise_ctor = JS_NULL;
     ctx->nm_error_ctor = JS_UNDEFINED;
     ctx->nm_stack_renderer = JS_UNDEFINED;
@@ -360,7 +360,7 @@ static int nm_keep_weak_target(JSContext *ctx, JSWeakRefData *wrd, JSValueConst 
     field = "    JSAtom func_name; /* JS_ATOM_NULL if no name */"
     replace(field, field + "\n    struct JSFunctionDef *nm_generated_script;\n    JSAtom nm_source_url;")
     field = "    JSAtom func_name;\n    JSBytecodeVarDef *vardefs;"
-    replace(field, "    JSAtom func_name, nm_source_url;\n    uint8_t nm_generated, nm_function_ctor;\n    JSBytecodeVarDef *vardefs;")
+    replace(field, "    JSAtom func_name, nm_source_url;\n    uint8_t nm_generated, nm_function_ctor;\n    int nm_wrapper_width;\n    JSBytecodeVarDef *vardefs;")
     field = """    JS_FreeValue(ctx, s);
     if (JS_IsException(obj))
         goto fail1;
@@ -399,6 +399,7 @@ static int nm_keep_weak_target(JSContext *ctx, JSWeakRefData *wrd, JSValueConst 
 """ + field)
     field = "    b->func_name = fd->func_name;"
     replace(field, field + """
+    b->nm_wrapper_width = ctx->nm_wrapper_width;
     if (fd->nm_generated_script) {
         b->nm_generated = TRUE;
         if (fd == fd->nm_generated_script) {
@@ -544,6 +545,19 @@ static int nm_keep_weak_target(JSContext *ctx, JSWeakRefData *wrd, JSValueConst 
     }
     err = js_parse_program(s);""")
     return source + r"""
+// Compile the wrapper with a first-line prefix. Restore the context before
+// evaluating anything, so nested scripts keep their own source coordinates.
+JSValue nm_qjs_compile_wrapper(JSContext *ctx, const char *source, size_t len,
+                               const char *name, int width)
+{
+    int saved = ctx->nm_wrapper_width;
+    ctx->nm_wrapper_width = width;
+    JSValue script = JS_Eval(ctx, source, len, name,
+                             JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+    ctx->nm_wrapper_width = saved;
+    return JS_IsException(script) ? script : JS_EvalFunction(ctx, script);
+}
+
 JSValue nm_qjs_constructor_name(JSContext *ctx, JSValueConst obj)
 {
     if (JS_GetClassID(obj) != JS_CLASS_OBJECT) return JS_UNDEFINED;
@@ -873,6 +887,10 @@ static JSValue nm_collect_sites(JSContext *ctx, JSValueConst skip, uint32_t limi
         int pc = sf->cur_pc - b->byte_code_buf - 1;
         int line = find_line_num(ctx, b, pc, &column);
         int first_line = find_line_num(ctx, b, -1, &first_column);
+        if (b->nm_wrapper_width) {
+            if (line == 1) column = max_int(1, column - b->nm_wrapper_width);
+            if (first_line == 1) first_column = max_int(1, first_column - b->nm_wrapper_width);
+        }
         JSValue frame = JS_NewObjectProto(ctx, JS_NULL);
         if (JS_IsException(frame)) goto fail;
         const char *name = get_prop_string(ctx, sf->cur_func, JS_ATOM_name);

@@ -48,8 +48,19 @@ const R = {{host: H, profile: {json.dumps(args.profile)}, builtins: Object.creat
 }};
 globalThis.__nodeMbt = R;""", Path("lib/engine.js").read_text(), Path("build/runtime.js").read_text(),
              "delete globalThis.__nodeMbt;"]
+    # Keep real adapter coordinates for stack traces in bundled/bytecode
+    # builds. Only line ranges and paths relative to lib/ enter the image.
+    sources = []
+    offset = sum(part.count("\n") + 1 for part in parts)
     for name in args.files:
-        parts += ["(function(R, H){", Path(name).read_text(), "})(R, H);"]
+        path = Path(name)
+        body = path.read_text()
+        first = offset + 2
+        label = path.relative_to("lib").with_suffix("").as_posix()
+        sources.append([first, first + body.count("\n"), label])
+        parts += ["(function(R, H){", body, "})(R, H);"]
+        offset += body.count("\n") + 3
+    parts.append("R.bootstrapSources = " + json.dumps(sources, separators=(",", ":")) + ";")
     stub = disabled_stub_js(args.profile, args.disable)
     if stub:
         parts.append(stub)

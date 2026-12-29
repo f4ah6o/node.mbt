@@ -53,8 +53,22 @@ fn inspect_string(str : String) -> String {
   } else {
     '\''
   }
+  inspect_delimited(str, quote, true)
+}
+
+///|
+/// Symbol property names escape control characters like a single-quoted
+/// string but do not include the surrounding quotes.
+fn inspect_symbol(str : String) -> String {
+  inspect_delimited(str, '\'', false)
+}
+
+///|
+fn inspect_delimited(str : String, quote : Char, delimit : Bool) -> String {
   let out = StringBuilder()
-  out.write_char(quote)
+  if delimit {
+    out.write_char(quote)
+  }
   for c in str {
     match c {
       '\n' => out.write_string("\\n")
@@ -76,7 +90,9 @@ fn inspect_string(str : String) -> String {
       _ => out.write_char(c)
     }
   }
-  out.write_char(quote)
+  if delimit {
+    out.write_char(quote)
+  }
   out.to_string()
 }
 

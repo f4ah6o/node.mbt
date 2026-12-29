@@ -43,6 +43,8 @@ def main():
         'stack-options': {'__flags__': ['--expose-internals'], '__node_options__': '--stack-trace-limit=6',
                           '__timeout__': 30},
         'trace-exit': {'__timeout__': 30},
+        'module-tracing': {'__timeout__': 30},
+        'package-map': {'__timeout__': 30},
         'web-worker-flags': {'__flags__': ['--experimental-web-worker']},
         'web-worker-entry': {'__flags__': ['--experimental-web-worker']},
         'web-worker-message': {'__flags__': ['--experimental-web-worker']},

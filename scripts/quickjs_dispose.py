@@ -156,6 +156,7 @@ static int nm_using_kind(JSParseState *s, BOOL for_of)
     }
     /* Preserve an ordinary expression such as using instanceof Object,
        or await using(value), including automatic semicolon insertion. */
+    if (kind == 2 && nm_note_tla(s, start.ptr)) return -1;
     JSParsePos *pos = kind ? &keyword : &start;
     if (js_parse_seek_token(s, pos)) return -1;
     s->got_lf = pos->got_lf;

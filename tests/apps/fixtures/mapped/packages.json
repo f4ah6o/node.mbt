@@ -1,0 +1,25 @@
+{
+  "packages": {
+    "app": {
+      "url": ".",
+      "dependencies": {
+        "@tools/js": "js-parser",
+        "@tools/css": "stylesheet",
+        "config-file": "config"
+      }
+    },
+    "js-parser": { "url": "../node_modules/acorn" },
+    "config": { "url": "../node_modules/yaml" },
+    "stylesheet": {
+      "url": "../node_modules/postcss",
+      "dependencies": {
+        "nanoid": "ids",
+        "picocolors": "colors",
+        "source-map-js": "sourcemap"
+      }
+    },
+    "ids": { "url": "../node_modules/nanoid" },
+    "colors": { "url": "../node_modules/picocolors" },
+    "sourcemap": { "url": "../node_modules/source-map-js" }
+  }
+}

@@ -11,7 +11,7 @@ python3 tests/apps/run.py --out /tmp/real-apps.json
 
 - 最初の試験は Node.js 同梱の semver 7.8.6 を直接実行する。配布版に npm がない場合は、同じ版のソースを展開して `--semver /path/to/node-v26.15.0/deps/npm/node_modules/semver` を付ける。パッケージ全体を相対パス順に並べた SHA-256 一覧のハッシュを照合してから起動する。
 - 他の依存はこのディレクトリの `package-lock.json` で固定している。既存の隔離インストールを使う場合は `--modules /path/to/node_modules` を指定できる。実行時に npm は不要。
-- グループは `semver commander yaml tsc express ws hono prettier acorn marked eslint webpack fastify babel socketio axios terser postcss asar undici node-fetch react vue svelte protobuf rollup mocha jiti vfs vfs-real vfs-dir vfs-zip linked kysely graphql hydrate router` から複数指定できる。無指定では全グループを実行する。対照側だけを試す場合は `--reference-only` を付ける。比較未実施の結果は PASS に含めない。
+- グループは `semver commander yaml tsc express ws hono prettier acorn marked eslint webpack fastify babel socketio axios terser postcss asar undici node-fetch react vue svelte protobuf rollup mocha jiti vfs vfs-real vfs-dir vfs-zip linked bindings mapped kysely graphql hydrate router` から複数指定できる。無指定では全グループを実行する。対照側だけを試す場合は `--reference-only` を付ける。比較未実施の結果は PASS に含めない。
 - Electron 互換の別実行ファイルを Node モードで比較する場合は `--runtime /path/to/emoon --as-node` を指定する。両方の子に `ELECTRON_RUN_AS_NODE=1` を渡し、結果の `mode` を `run-as-node` として独立版と区別する。
 - `fixtures` は両ランタイムに共通の利用例と入力。semver、yaml、tsc、Prettier、Acorn、Marked、ESLint の CLI は配布されたエントリーポイントを使う。tsc は生成した JavaScript も各ランタイムで実行し、型エラー時に出力ファイルが生成されなかったことも比較する。Marked は明示した設定で HTML を出力し、ESLint は違反検出と `--fix-dry-run` による修正結果も試す。
 - `express/memory` は HTTP メッセージ、`ws/memory` はフレーム、`hono/fetch` は fetch ハンドラーをメモリ上で試す。`wire` は Duplex 上で HTTP の生バイト列をサーバーに渡す。Hono の `wire` と `tcp` はともに `@hono/node-server` を読み込む。`express/gzip` は圧縮した JSON の POST、`ws/deflate` は圧縮拡張を合意した接続での受信を、それぞれ Duplex 上で試す。
@@ -47,6 +47,9 @@ python3 tests/apps/run.py --out /tmp/real-apps.json
 - Socket.IO は `polling-wire` で Duplex を経由してセッション作成、イベントの送受信、確認応答、終了、不明なセッションへの 400 を比較する。実 TCP では WebSocket と HTTP ロングポーリングを個別に選び、2 接続のルーム参加、バイナリと UTF-8 の配信、確認応答を試す。`upgrade` は標準設定で両接続が polling から WebSocket へ移ることを、`denied` はダミーの権限による接続拒否と通知内容を確認する。`server-*` のクライアントと `client-*` のサーバーは比較対象の Node.js で固定する。
 - `tcp` と `client-tcp` はループバックの動的ポートを使う。別プロセスのクライアントが送受信し、終了まで確認する。HTTP はステータス、本文、Content-Type、ETag を比較する。`ws/tcp` は Node のクライアントを使い、`ws/client-tcp` は Node + ws のサーバーを使って各ランタイムの WebSocket 送受信を比較する。`ws/client-deflate-*` は Node + ws を相手に圧縮メッセージの断片、途中の ping への応答、連続するバイナリ受信、非圧縮への切り替えを試し、圧縮辞書の再利用とリセットの両方を確認する。待受ポートは OS が割り当てるため比較時のみ置換し、原文は JSON に残す。ポートの利用が禁止された環境では未実行になる。
 - レポートに実行コマンド、標準入出力、標準エラー、終了コード、生成物、応答を保存する。テストごとの一時ディレクトリは終了後に削除される。全件の比較成功時のみ終了コードが 0 になる。
+
+- `mapped` はパッケージマップ経由で Acorn、PostCSS、YAML を別名で読み込む。CommonJS と ESM の条件別エントリー、PostCSS からの依存解決、宣言外パッケージへのアクセスエラーを比較する。
+- `bindings` では実際の npm パッケージを ESM から読み込み、公開名、`require()` との同一性、Vue のテンプレート変換とサーバー側レンダリング、gRPC のメタデータとメッセージの往復を比較する。外部サーバーへの接続は不要。
 
 ## npm 本体のオフライン試験
 

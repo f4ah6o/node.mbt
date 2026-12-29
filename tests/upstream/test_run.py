@@ -263,6 +263,20 @@ class ReviewedFlagsTests(unittest.TestCase):
             self.assertFalse(upstream_run.reviewed_flags(["--preserve-symlinks-main"], spec))
             self.assertFalse(upstream_run.reviewed_flags(approved + ["--no-warnings"], spec))
 
+    def test_require_tla_fixture(self):
+        approved = ["--experimental-print-required-tla"]
+        spec = {"sha256": "827f960903160e02dcfb039608c4584fcac8c65cc66058de8a57f0aeb4d89f68"}
+        self.assertTrue(upstream_run.reviewed_flags(approved, spec))
+        self.assertFalse(upstream_run.reviewed_flags(approved, {}))
+        self.assertFalse(upstream_run.reviewed_flags(approved + ["--no-warnings"], spec))
+
+    def test_require_mjs_fixture(self):
+        approved = ["--no-experimental-require-module"]
+        spec = {"sha256": "8d0b212d09e7b449c0006f648a8adca3d01d8798c4b51f273f6e64f9cf635512"}
+        self.assertTrue(upstream_run.reviewed_flags(approved, spec))
+        self.assertFalse(upstream_run.reviewed_flags(approved, {}))
+        self.assertFalse(upstream_run.reviewed_flags(approved + ["--no-warnings"], spec))
+
     def test_title_fixture(self):
         spec = {"sha256": "7dd455b83d5e81b8727867d4e1698e15549f53bef9b17edc3b9fd2e740246c11"}
         self.assertTrue(upstream_run.reviewed_flags(["--title=foo"], spec))

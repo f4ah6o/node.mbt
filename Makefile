@@ -112,7 +112,7 @@ _NM_FLAGS_STAMP := $(shell mkdir -p build && printf 'PROFILE=%s\nNM_DUMP_LEAKS=%
 QJS_OBJ := $(addprefix build/qjs-,quickjs.o cutils.o dtoa.o libregexp.o libunicode.o)
 
 HOST_OBJ := build/host.o build/performance.o build/signals.o build/vm.o build/utilities.o \
-	build/dns.o build/child.o build/async_hooks.o build/dgram.o build/modules.o \
+	build/dns.o build/child.o build/async_hooks.o build/dgram.o build/modules.o build/merve.o \
 	build/platform.o build/fs.o build/js_stream.o build/net.o build/buffer.o \
 	build/worker.o build/embedded.o
 
@@ -181,7 +181,7 @@ JS_LIB_FULL := lib/buffer.js lib/events.js lib/path.js lib/process.js lib/warnin
 	lib/histogram.js $(if $(filter 1,$(NM_FEAT_WASM)),lib/wasm.js,) lib/worker.js \
 	$(if $(filter 1,$(NM_FEAT_ADDON)),lib/addon.js,) lib/websocket.js lib/eventsource.js \
 	lib/test.js lib/test_cli.js lib/performance.js \
-	$(if $(filter 1,$(NM_FEAT_AMARO)),lib/typescript.js,) lib/options.js lib/env_file.js lib/hooks.js lib/async_loader.js lib/loader.js
+	$(if $(filter 1,$(NM_FEAT_AMARO)),lib/typescript.js,) lib/options.js lib/env_file.js lib/hooks.js lib/async_loader.js lib/modules/package_map.js lib/modules/helpers.js lib/loader.js
 
 JS_SRC := $(shell find src/runtime src/addon src/sqlite src/wasm src/console src/repl src/serialization src/diagnostics src/readline src/stream src/path src/buffer src/fs src/utilities src/net src/http src/web src/tls src/worker src/http2 src/async_hooks src/zlib src/temporal -name '*.mbt' -o -name moon.pkg)
 
@@ -212,6 +212,20 @@ build/qjs-%.o: .deps/ready build/flags.stamp | build
 
 build/qjs_compile: native/qjs_compile.c $(QJS_OBJ) build/flags.stamp
 	$(CC) $(CPPFLAGS) $(QJS_CFLAGS) $< $(QJS_OBJ) -lm -lpthread -o $@
+
+# Standalone CJS lexer, with no dependency on the Node.js or V8 runtime.
+MERVE_FILES := $(addprefix build/merve/,merve.cpp merve.h merve_c.h LICENSE-MIT)
+$(MERVE_FILES) &: scripts/build_merve.py .deps/node-v26.15.0.tar.xz | build
+	python3 $< --archive .deps/node-v26.15.0.tar.xz --out build/merve
+
+build/merve.o: build/merve/merve.cpp build/merve/merve.h build/flags.stamp
+	$(CXX) $(CXXFLAGS) -std=c++20 -Os $(DBG_FLAGS) $(GC_CFLAGS) -c $< -o $@
+
+build/modules.o: CPPFLAGS += -Ibuild/merve
+build/modules.o: build/merve/merve_c.h
+
+dist/merve-LICENSE.txt: build/merve/LICENSE-MIT | dist
+	cp $< $@
 
 build/intl.o: native/intl.cc native/host.h .deps/ready build/flags.stamp | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++17 -Wall -Wextra -Os $(DBG_FLAGS) $(GC_CFLAGS) -c $< -o $@
@@ -343,7 +357,7 @@ ifneq ($(filter 1,$(NM_FEAT_ZLIB) $(NM_COMPRESS_ASSETS)),)
 LINK_DEPS += build/compat-zlib/libcompat-z.a
 endif
 
-dist/node-mbt: $(LINK_DEPS) | dist
+dist/node-mbt: $(LINK_DEPS) | dist dist/merve-LICENSE.txt
 ifeq ($(NM_DUMP_LEAKS),1)
 	$(error dist/node-mbt is reserved for normal builds; use 'make diag' or 'make dist/node-mbt-diag NM_DUMP_LEAKS=1')
 endif
@@ -361,7 +375,7 @@ endif
 		--js-libs "$(JS_LIB_FULL)" \
 		--enabled-features "$(ENABLED_FEATS)" --disabled-features "$(DISABLED_FEATS)"
 
-dist/node-mbt-diag: $(LINK_DEPS) | dist
+dist/node-mbt-diag: $(LINK_DEPS) | dist dist/merve-LICENSE.txt
 ifneq ($(NM_DUMP_LEAKS),1)
 	$(error dist/node-mbt-diag requires NM_DUMP_LEAKS=1; use 'make diag')
 endif
@@ -380,7 +394,7 @@ test: all
 .PHONY: browser
 browser: build/node-mbt.browser.js
 
-build/node-mbt.browser.js: build/runtime.js scripts/browser.py lib/browser.js lib/browser_fs.js lib/buffer.js lib/events.js lib/path.js lib/options.js lib/hooks.js lib/loader.js
+build/node-mbt.browser.js: build/runtime.js scripts/browser.py lib/browser.js lib/browser_fs.js lib/buffer.js lib/events.js lib/path.js lib/options.js lib/hooks.js lib/modules/helpers.js lib/loader.js
 	python3 scripts/browser.py
 
 .PHONY: test-core test-js test-apps upstream-deps test-upstream
