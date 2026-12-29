@@ -1,0 +1,19 @@
+{
+  "stdin-setrawmode.js": "7a6b2bb3ff015f7a991c5ace677ff440eb36d5fc1afb3848980d16159ca471bf",
+  "test-async-wrap-getasyncid-tty.js": "5f7031f77a91bb3b0c63e0c50689c0d6489df1af60733161b893eac5207c6e0f",
+  "test-handle-wrap-hasref-tty.js": "dac88ed5e74af2230fac8e37e8841d7787f8e741d4960a5b69794f6b1fc6bc07",
+  "test-readable-tty-keepalive.js": "7f059570f47f8e5a4de52dae3027c945777361f9515d3feaa34773e491da2aa5",
+  "test-stderr-stdout-handle-sigwinch.js": "194241a9f08733d3b5947c6a57ef6e6c762385ca1b02f752ca73a3f84294edff",
+  "test-stdin-write.js": "4e62e5316e9d05815c5db2cf2a78e3409003dab00d9f0f6d97162d9657567452",
+  "test-tty-color-support-warning-2.js": "61759d5e1401dd694ee9106392e1adc109d05ba53cfc4463cfe373343aed74b4",
+  "test-tty-color-support-warning.js": "1b87e4d2f332b5336724f24dca6f9b08a9f532f9f68774fb60c7dd50c335c01d",
+  "test-tty-color-support.js": "3a4bec9a5a987d35c34ee4963e2b878bbd7ea87e6f16e32c0d1d14f5b7187249",
+  "test-tty-isatty.js": "e5adc6ceb3db6b0e1ca7a5204d7b3268223e5e536f57ceaea1b308f8b196f1ad",
+  "test-tty-stdin-call-end.js": "7e2ce790627b5c65e8129a0443e4463f18649731d2fdcbbc5969554b1791d2ce",
+  "test-tty-stdin-end.js": "3904acdb96d3f3d06e94e17847df9e7657d62d0d319078b7947b649105261c59",
+  "test-tty-stdout-end.js": "89e1af0f5bc88624ec878f9d9dc26971aff0b4bfb16f719fbba745b5b53816d1",
+  "test-tty-stdout-resize.js": "53668fb36e40a341abc314ff317b43e4abccccfc9184fdc47687b3a7f5481e8e",
+  "test-tty-stream-constructors.js": "3e2d2467262414287f47eb2b7736e84021d1ed4582d8a98c5ac6aa282b62a445",
+  "test-tty-window-size.js": "a363b0690c5c6eb40ae25c2ba1400d763e87fa9c69d7d98299eb03171108750c",
+  "test-tty-wrap.js": "39695454258bf83a18e0fa90c48f6df5868be756d35f6bc3f318c618141da4d4"
+}
