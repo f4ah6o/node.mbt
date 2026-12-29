@@ -34,25 +34,42 @@ fn find(
   bytes : Bytes,
   needle : Bytes,
   offset : Int32,
+  end : Int32,
   backwards : Bool,
   wide : Bool,
+  text : Bool,
 ) -> Int32 {
-  let len = bytes.length()
+  // An offset is relative to the whole view, even with a smaller end.
+  // The string path excludes an unmatched trailing byte before counting
+  // UTF-16 code units. A byte needle sees that byte for offset arithmetic.
+  let len = if wide && text { bytes.length() & -2 } else { bytes.length() }
+  let end = end.clamp(min=0, max=len)
+  let end = if wide { end & -2 } else { end }
   let offset = if offset < 0 { offset + len } else { offset }
   if needle.is_empty() {
-    return offset.clamp(min=0, max=len)
+    return offset.clamp(min=0, max=end)
   }
-  if (backwards && offset < 0) || (!backwards && offset >= len) {
+  if (backwards && offset < 0) || needle.length() > end {
     return -1
   }
-  let start = offset.clamp(min=0, max=len)
+  let start = offset.clamp(min=0, max=end)
+  if !backwards && start > end - needle.length() {
+    return -1
+  }
   if wide {
     let size = needle.length() & -2
-    if size == 0 || size > len {
+    if size == 0 {
       return -1
     }
-    let last = (len - size) & -2
-    let mut i = if backwards { start.min(last) & -2 } else { start & -2 }
+    let last = end - size
+    // Only a forward text search rounds an odd offset up.
+    let mut i = if backwards {
+      start.min(last) & -2
+    } else if text {
+      start + (start & 1)
+    } else {
+      start & -2
+    }
     while i >= 0 && i <= last {
       if bytes.range_equal(start=i, needle, other_start=0, len=size) {
         return i
@@ -62,10 +79,10 @@ fn find(
     return -1
   }
   if backwards {
-    let stop = start + needle.length().min(len - start)
+    let stop = start + needle.length().min(end - start)
     bytes[:stop].rev_find(needle).unwrap_or(-1)
   } else {
-    match bytes[start:].find(needle) {
+    match bytes[start:end].find(needle) {
       Some(n) => start + n
       None => -1
     }

@@ -1,4 +1,19 @@
 ///|
+/// The label registry includes a replacement encoding. It can be looked
+/// up, even though it cannot be used to construct a decoder.
+fn web_label(label : String) -> String {
+  match label.to_lower() {
+    "csiso2022kr"
+    | "hz-gb-2312"
+    | "iso-2022-cn"
+    | "iso-2022-cn-ext"
+    | "iso-2022-kr"
+    | "replacement" => "replacement"
+    name => web_encoding(name)
+  }
+}
+
+///|
 /// The web encoding labels and their BOM rules differ from Buffer encodings.
 fn web_encoding(name : String) -> String {
   // Canonical names from the WHATWG Encoding Standard labels registry.

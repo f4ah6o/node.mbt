@@ -282,6 +282,14 @@ class ReviewedFlagsTests(unittest.TestCase):
         self.assertFalse(upstream_run.reviewed_flags(flags, {"sha256": "0" * 64}))
         self.assertFalse(upstream_run.reviewed_flags(flags + ["--no-warnings"], spec))
 
+    def test_parked_legacy_write_preserves_the_original_flags(self):
+        flags = ["--no-async-context-frame"]
+        spec = {"sha256": "56d35e3d3023a0b553e7e377cf0b590c031d2075f0ac373c80e817e380c1e894"}
+        self.assertTrue(upstream_run.reviewed_flags(flags, spec))
+        self.assertFalse(upstream_run.reviewed_flags(flags, {"sha256": "0" * 64}))
+        self.assertFalse(upstream_run.reviewed_flags(["--expose-internals"] + flags, spec))
+        self.assertFalse(upstream_run.reviewed_flags(flags + ["--no-warnings"], spec))
+
     def test_text_import_flags_and_source(self):
         flag = "--experimental-import-text"
         for flags, digest in [
@@ -293,6 +301,14 @@ class ReviewedFlagsTests(unittest.TestCase):
             self.assertFalse(upstream_run.reviewed_flags(flags + ["--no-warnings"], spec))
             self.assertFalse(upstream_run.reviewed_flags(flags, {}))
 
+
+    def test_sqlite_session_flags(self):
+        flags = ["--expose-gc", "--experimental-sqlite"]
+        spec = {"group": "sqlite", "sha256": "a8990e7b6dc5e0bcd46f6d4baade53b4e31b31013e6cb63761fd69ea096c2037"}
+        self.assertTrue(upstream_run.reviewed_flags(flags, spec))
+        self.assertFalse(upstream_run.reviewed_flags(flags, {**spec, "sha256": "0" * 64}))
+        self.assertFalse(upstream_run.reviewed_flags(flags, {**spec, "group": "worker"}))
+        self.assertFalse(upstream_run.reviewed_flags(flags + ["--no-warnings"], spec))
 
     def test_preserve_symlinks_fixtures(self):
         approved = ["--preserve-symlinks"]

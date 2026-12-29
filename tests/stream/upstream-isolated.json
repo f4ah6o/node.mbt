@@ -1,0 +1,22 @@
+{
+  "test-stream-destroy.js": {
+    "group": "stream-isolated",
+    "sha256": "f0e14bd67366530aedb0584f99b905f37a0bca1ebda013cff2993a0596c847d9"
+  },
+  "test-stream-finished.js": {
+    "group": "stream-isolated",
+    "sha256": "7eea605ea2dcdd24db877558dca70c30d5eb604785042c3c4231844b9cad2620"
+  },
+  "test-stream-pipeline-http2.js": {
+    "group": "stream-isolated",
+    "sha256": "33a3a2f9534b57f048874d4d53b965e6da459581f4274727b2a6448c33dceb1f"
+  },
+  "test-stream-readable-async-iterators.js": {
+    "group": "stream-isolated",
+    "sha256": "64f151a441b545f54cd04f95659f5bdb1dc5313dfe6a6534e226e1800b1e39b0"
+  },
+  "test-stream-toWeb-allows-server-response.js": {
+    "group": "stream-isolated",
+    "sha256": "d6fa98890fb89aebd25dd7f3eaf58d081e4024fc51b8b75c919e02144fd19f3e"
+  }
+}

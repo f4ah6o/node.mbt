@@ -201,7 +201,7 @@ deps: $(if $(filter 1,$(NM_FEAT_WASM)),$(WASM_LIB),) .deps/ready .deps/node-v26.
 build dist:
 	mkdir -p $@
 
-build/quickjs.c: .deps/ready scripts/quickjs.py scripts/quickjs_vm.py scripts/quickjs_vm_modules.py native/vm_modules.inc scripts/quickjs_dates.py scripts/quickjs_async.py scripts/quickjs_utilities.py scripts/quickjs_dispose.py scripts/quickjs_worker.py scripts/quickjs_wasm.py scripts/quickjs_strings.py scripts/quickjs_json.py | build
+build/quickjs.c: .deps/ready scripts/quickjs.py scripts/quickjs_vm.py scripts/quickjs_vm_modules.py native/vm_modules.inc scripts/quickjs_dates.py scripts/quickjs_async.py scripts/quickjs_buffers.py scripts/quickjs_lengths.py scripts/quickjs_utilities.py scripts/quickjs_dispose.py scripts/quickjs_worker.py scripts/quickjs_wasm.py scripts/quickjs_strings.py scripts/quickjs_json.py | build
 	python3 scripts/quickjs.py $(QJS)/quickjs.c $@
 
 build/qjs-quickjs.o: build/quickjs.c build/flags.stamp
@@ -271,7 +271,7 @@ build/sqlite/sqlite3.o: scripts/build_sqlite.py .deps/node-v26.15.0.tar.xz | bui
 	python3 $< --archive .deps/node-v26.15.0.tar.xz --out build/sqlite --cc "$(CC)"
 
 build/sqlite.o: CPPFLAGS += -Ibuild/sqlite -DSQLITE_ENABLE_SESSION -DSQLITE_ENABLE_PREUPDATE_HOOK
-build/sqlite.o: build/sqlite/sqlite3.o
+build/sqlite.o: build/sqlite/sqlite3.o native/sqlite_vtab.h
 
 $(WASM_LIB): scripts/dependencies.py
 	python3 $< --wasmtime

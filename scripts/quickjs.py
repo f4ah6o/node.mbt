@@ -2,8 +2,10 @@
 from pathlib import Path
 import sys
 from quickjs_async import adapt_async
+from quickjs_buffers import adapt_buffers
 from quickjs_dates import adapt_dates
 from quickjs_json import adapt_json
+from quickjs_lengths import adapt_lengths
 from quickjs_strings import adapt_strings
 from quickjs_utilities import adapt_utilities
 from quickjs_vm import adapt_vm, adapt_vm_jobs
@@ -58,6 +60,81 @@ adapt("""    default:
             return js_parse_error(s, "Unexpected end of input");
         return js_parse_error(s, s->cur_func->module ? "Unexpected token '%.*s'" :
                               "unexpected token in expression: '%.*s'",\n""")
+
+# The statement parser knows the offending token and the current strict
+# mode. Preserve that location and use the decoded identifier, rather than
+# trying to infer a token by scanning source from a catch block.
+adapt("""static __exception int js_parse_expr_paren(JSParseState *s)
+{
+    if (js_parse_expect(s, '('))
+        return -1;
+    if (js_parse_expr(s))
+        return -1;
+    if (js_parse_expect(s, ')'))
+        return -1;
+    return 0;
+}""", """static int mbt_unexpected_token(JSParseState *s)
+{
+    int token = s->token.val;
+    if (token == TOK_EOF)
+        return js_parse_error(s, "Unexpected end of input");
+    if (token == TOK_NUMBER)
+        return js_parse_error(s, "Unexpected number");
+    if (token == TOK_STRING)
+        return js_parse_error(s, "Unexpected string");
+    if (token == TOK_TEMPLATE)
+        return js_parse_error(s, "Unexpected template string");
+    if (token == TOK_ENUM || token == TOK_AWAIT)
+        return js_parse_error(s, "Unexpected reserved word");
+    if (token >= TOK_IMPLEMENTS && token <= TOK_YIELD)
+        return js_parse_error(s, "Unexpected strict mode reserved word");
+    if (token == TOK_IDENT || token == TOK_PRIVATE_NAME) {
+        if (token == TOK_IDENT && s->token.u.ident.is_reserved)
+            return js_parse_error(s, "Keyword must not contain escaped characters");
+        JSAtom atom = s->token.u.ident.atom;
+        if (atom == JS_ATOM_await)
+            return js_parse_error(s, "Unexpected reserved word");
+        const char *name = JS_AtomToCString(s->ctx, atom);
+        if (!name)
+            return -1;
+        BOOL contextual = token == TOK_IDENT && !s->token.u.ident.has_escape &&
+            (atom == JS_ATOM_async || atom == JS_ATOM_of || atom == JS_ATOM_get ||
+             atom == JS_ATOM_set || !strcmp(name, "using") || !strcmp(name, "accessor"));
+        int result = js_parse_error(s, contextual ? "Unexpected token '%s'" :
+                                    "Unexpected identifier '%s'", name);
+        JS_FreeCString(s->ctx, name);
+        return result;
+    }
+    return js_parse_error(s, "Unexpected token '%.*s'",
+                          (int)(s->buf_ptr - s->token.ptr), s->token.ptr);
+}
+
+static __exception int js_parse_expr_paren(JSParseState *s)
+{
+    if (s->token.val != '(')
+        return mbt_unexpected_token(s);
+    if (next_token(s))
+        return -1;
+    if (s->token.val == TOK_EOF)
+        return mbt_unexpected_token(s);
+    if (js_parse_expr(s))
+        return -1;
+    if (s->token.val != ')')
+        return mbt_unexpected_token(s);
+    return next_token(s);
+}""")
+adapt("""            if (js_parse_expect(s, '('))
+                goto fail;
+
+            if (!(bits & SKIP_HAS_SEMI))""",
+      """            if (s->token.val != '(') {
+                mbt_unexpected_token(s);
+                goto fail;
+            }
+            if (next_token(s))
+                goto fail;
+
+            if (!(bits & SKIP_HAS_SEMI))""")
 
 # Report the actual parameter binding, including destructuring and escapes.
 adapt('return js_parse_error(s, "invalid redefinition of parameter name");',
@@ -1138,7 +1215,8 @@ adapt(
 source = "#ifdef NM_DUMP_LEAKS\n#define DUMP_LEAKS 1\n#endif\n" + source
 
 source = adapt_wasm(adapt_worker(adapt_utilities(adapt_async(source))))
+source = adapt_buffers(source)
 adapt_vm_jobs(adapt)
 vm_modules = adapt_vm_modules(adapt)
 source += "\n" + vm_modules
-Path(sys.argv[2]).write_text(adapt_dates(adapt_strings(source)))
+Path(sys.argv[2]).write_text(adapt_lengths(adapt_dates(adapt_strings(source))))

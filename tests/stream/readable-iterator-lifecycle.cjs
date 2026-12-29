@@ -1,0 +1,53 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { Readable, Stream, isDestroyed, destroy } = require('node:stream');
+const turn = () => new Promise(resolve => setImmediate(resolve));
+
+let complete = false;
+process.on('exit', () => assert.ok(complete));
+(async () => {
+  let closed = 0;
+  const legacy = new Stream();
+  legacy.close = () => { closed++; };
+  const it = Readable.prototype[Symbol.asyncIterator].call(legacy);
+  const item = it.next();
+  legacy.emit('data', 12);
+  assert.deepEqual(await item, { value:12, done:false });
+  assert.deepEqual(await it.return('stop'), { value:'stop', done:true });
+  await turn();
+  assert.equal(isDestroyed(legacy), true);
+  destroy(legacy);
+  assert.equal(closed, 1);
+
+  const r = new Readable({ objectMode:true, read() {} });
+  assert.throws(() => r.iterator([]), { code:'ERR_INVALID_ARG_TYPE' });
+  let lookups = 0;
+  const first = r.iterator({ get destroyOnReturn() { lookups++; return false; } });
+  assert.equal(lookups, 0);
+  const base = Object.getPrototypeOf(Object.getPrototypeOf((async function* () {}).prototype));
+  assert.equal(Object.getPrototypeOf(first), base);
+  r.push(8);
+  assert.equal((await first.next()).value, 8);
+  await first.return();
+  assert.equal(lookups, 1);
+  assert.equal(r.listenerCount('readable'), 0);
+  assert.equal(r.destroyed, false);
+  r.iterator = () => assert.fail('borrowed iterator used public override');
+  const next = r[Symbol.asyncIterator]();
+  r.push(9);
+  assert.equal((await next.next()).value, 9);
+  await next.return();
+  assert.ok(r.destroyed);
+  await turn();
+
+  const stopped = new Readable({ read() {} });
+  stopped.destroy();
+  const events = [];
+  stopped.on('pause', () => events.push('pause')).on('resume', () => events.push('resume'));
+  assert.equal(stopped.resume().pause(), stopped);
+  await turn();
+  assert.deepEqual(events, []);
+  assert.equal(stopped.readableFlowing, null);
+  console.log('readable iterator lifecycle ok');
+  complete = true;
+})().catch(error => { console.error(error); process.exitCode = 1; });

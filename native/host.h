@@ -13,6 +13,7 @@ int nm_bind(JSContext *ctx, JSValueConst host, const char *name, JSCFunction *fu
 int nm_install_fs(JSContext *ctx, JSValueConst host);
 void nm_shutdown_fs(JSContext *ctx);
 int nm_install_buffer(JSContext *ctx, JSValueConst host);
+JSValue nm_utf8_string(JSContext *ctx, const uint8_t *data, size_t length);
 int nm_install_js_stream(JSContext *ctx, JSValueConst host);
 int nm_install_net(JSContext *ctx, JSValueConst host);
 void nm_shutdown_net(JSContext *ctx);
@@ -35,6 +36,7 @@ int nm_install_platform(JSContext *ctx, JSValueConst host);
 int nm_install_performance(JSContext *ctx, JSValueConst host);
 void nm_shutdown_performance(JSContext *ctx);
 void nm_force_gc(JSContext *ctx);
+JSValue nm_qjs_async_frame(JSContext *ctx, JSValueConst frame, int replace);
 int nm_install_async_hooks(JSContext *ctx, JSValueConst host);
 int nm_install_dgram(JSContext *ctx, JSValueConst host);
 int nm_install_http2(JSContext *ctx, JSValueConst host);

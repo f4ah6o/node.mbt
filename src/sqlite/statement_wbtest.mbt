@@ -38,6 +38,19 @@ test "displaced iteration never steps its successor" {
 }
 
 ///|
+test "a failed close preserves the current cursor" {
+  let c = Cursor::new()
+  let ticket = c.enter(0)
+  assert_eq(c.enter(-1), -2)
+  c.leave()
+  assert_eq(c.enter(-1), ticket)
+  assert_eq(c.enter(ticket), -2)
+  c.leave()
+  assert_eq(c.enter(ticket), ticket)
+  c.leave()
+}
+
+///|
 test "a hit protects the used statement from eviction" {
   let c = Cache::new(2)
   assert_eq(c.touch("A"), "")
@@ -47,4 +60,21 @@ test "a hit protects the used statement from eviction" {
   assert_eq(c.touch("C"), "")
   assert_eq(c.touch("B"), "A")
   assert_eq(c.touch("D"), "C")
+}
+
+///|
+test "removing stale statements preserves the remaining cache order" {
+  let c = Cache::new(3)
+  assert_eq(c.touch("A"), "")
+  assert_eq(c.touch("B"), "")
+  assert_eq(c.touch("C"), "")
+  c.remove("B")
+  assert_eq(c.touch("D"), "")
+  assert_eq(c.touch("E"), "A")
+  c.remove("E")
+  c.remove("C")
+  c.remove("D")
+  assert_eq(c.touch("F"), "")
+  assert_eq(c.first, "F")
+  assert_eq(c.last, "F")
 }

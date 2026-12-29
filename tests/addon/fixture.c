@@ -76,6 +76,30 @@ static napi_value mutate(napi_env env, napi_callback_info info) {
     return buffer;
 }
 
+// Allocate sparse storage and expose only its last four bytes to JS.
+static napi_value largeView(napi_env env, napi_callback_info info) {
+    ARGS(1);
+    int64_t requested;
+    CHECK(napi_get_value_int64(env, argv[0], &requested));
+    if (requested < 4 || (uint64_t)requested > SIZE_MAX) {
+        napi_throw_range_error(env, "ERR_BYTES", "Invalid length");
+        return NULL;
+    }
+    size_t size = (size_t)requested;
+    void *base, *ptr;
+    napi_value array, data, view;
+    CHECK(napi_create_arraybuffer(env, size, &base, &array));
+    CHECK(napi_create_dataview(env, size - 1, array, 1, &data));
+    size_t length, offset;
+    CHECK(napi_get_dataview_info(env, data, &length, &ptr, NULL, &offset));
+    if (length != size - 1 || offset != 1 || ptr != (uint8_t *)base + 1) {
+        napi_throw_error(env, "ERR_VIEW", "Incorrect DataView extent");
+        return NULL;
+    }
+    CHECK(napi_create_typedarray(env, napi_uint8_array, 4, array, size - 4, &view));
+    return view;
+}
+
 static void record(char event) {
     FILE *log = fopen("finalizers.log", "ab");
     assert(log);
@@ -284,7 +308,8 @@ NAPI_MODULE_INIT() {
     CHECK(napi_set_named_property(env, exports, "version", number));
     CHECK(napi_set_named_property(env, exports, "release", release));
     const napi_property_descriptor props[] = {
-        METHOD(add), METHOD(invoke), METHOD(mutate), METHOD(externalString), METHOD(observe), METHOD(work), METHOD(stream),
+        METHOD(add), METHOD(invoke), METHOD(mutate), METHOD(largeView),
+        METHOD(externalString), METHOD(observe), METHOD(work), METHOD(stream),
     };
     CHECK(napi_define_properties(env, exports, sizeof(props)/sizeof(*props), props));
     return exports;

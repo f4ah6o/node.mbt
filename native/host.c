@@ -130,7 +130,7 @@ typedef struct Completion {
 
 typedef struct Rejected {
     struct Rejected *next;
-    JSValue promise, reason;
+    JSValue promise, reason, frame;
     int handled;
     uint64_t id;
 } Rejected;
@@ -227,6 +227,7 @@ JSValue nm_call(JSContext *ctx, const char *name, int argc, JSValueConst *argv) 
 static void free_rejection(JSContext *ctx, Rejected *item) {
     JS_FreeValue(ctx, item->promise);
     JS_FreeValue(ctx, item->reason);
+    JS_FreeValue(ctx, item->frame);
     free(item);
 }
 
@@ -264,6 +265,9 @@ static void track_rejection(JSContext *ctx, JSValueConst promise, JSValueConst r
     item->handled = handled;
     item->id = handled ? 0 : ++e->rejection_count;
     item->reason = handled ? JS_UNDEFINED : JS_DupValue(ctx, reason);
+    // Notification runs after the current jobs. Retain the rejecting
+    // frame until then, including when a different task made the promise.
+    item->frame = handled ? JS_UNDEFINED : nm_qjs_async_frame(ctx, JS_UNDEFINED, 0);
     item->next = NULL;
     if (e->last_rejection) e->last_rejection->next = item;
     else e->rejections = item;
@@ -356,10 +360,10 @@ int32_t nm_rejection(Engine *e) {
     if (!item) return 0;
     e->rejections = item->next;
     if (!e->rejections) e->last_rejection = NULL;
-    JSValue args[] = { item->reason, item->promise, JS_NewFloat64(e->ctx, (double)item->id) };
+    JSValue args[] = { item->reason, item->promise, JS_NewFloat64(e->ctx, (double)item->id), item->frame };
     JSValue handled = item->handled
         ? call_runtime(e, "rejectionHandled", 1, &item->promise)
-        : call_runtime(e, "rejection", 3, args);
+        : call_runtime(e, "dispatchRejection", 4, args);
     if (JS_IsException(handled)) exception(e);
     JS_FreeValue(e->ctx, handled);
     free_rejection(e->ctx, item);

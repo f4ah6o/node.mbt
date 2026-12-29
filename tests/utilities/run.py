@@ -19,7 +19,7 @@ CASES = ("util", "args", "assert", "query", "url", "search", "fileurl", "legacy"
          "root-cleanup", "iterators", "tags", "tag-events", "log-events", "global-hooks", "queue-order",
          "array-order", "plan-order", "stack-owners", "report-factory", "report-compose", "source-maps",
          "readonly", "mock-modules", "inspect-width", "error-colors", "inspect-properties", "generated", "engine-errors", "url-context",
-         "callables", "internal", "runner-todo", "runner-patterns", "runner-snapshots")
+         "callables", "internal", "runner-todo", "runner-patterns", "runner-snapshots", "runner-syntax")
 EXPECTED_EXIT = {"invalid-focus.cjs": 1}
 CLI_FLAGS = {
     "runner-patterns.cjs": ("--expose-internals",),
@@ -377,7 +377,8 @@ def main():
         "global-checks.cjs", "forced-completion.cjs", "invalid-focus.cjs", "queue-order-cli.cjs"))
     if args.ipc:
         tests.extend(("differential", HERE / name) for name in (
-            "run-ipc.cjs", "runner-live.cjs", "runner-files.cjs", "runner-selection.cjs"))
+            "run-ipc.cjs", "runner-live.cjs", "runner-files.cjs", "runner-selection.cjs",
+            "runner-abort.cjs", "runner-env.cjs", "runner-interrupt.cjs", "runner-activity.cjs"))
     if args.official:
         directory = args.official.resolve() / "test" / "parallel"
         tests.extend(("official", directory / (name if name.endswith(".mjs") else name + ".js"))
