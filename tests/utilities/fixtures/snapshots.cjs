@@ -11,3 +11,10 @@ describe('snapshot suite', () => {
     t.assert.fileSnapshot({ language: '日本語' }, join(__dirname, 'value.snap'));
   });
 });
+
+const marker = process.argv[2] === 'multiline' ? '\n' : '\t';
+test('more \r"' + marker + '`$' + '{name}\\keys', t => {
+  t.assert.snapshot({ lines: 'first\nsecond', path: 'a\\b' });
+  t.assert.fileSnapshot('nested', join(__dirname, 'nested', 'more', 'raw.snap'),
+                        { serializers: [value => value + '!\n'] });
+});

@@ -5988,6 +5988,10 @@
     "group": "utilities",
     "sha256": "f164519741af729df22b6e4082562ce3d62f3e7a48a84e6a5af723ce20499049"
   },
+  "test-runner-concurrency.js": {
+    "group": "utilities",
+    "sha256": "8eabbaa76b97bc83ede416b162462f781f0d04422da62b22fef0e99871a53a56"
+  },
   "test-runner-custom-assertions.js": {
     "group": "utilities",
     "sha256": "a2727c3d467d1e2e52f33d21db84bb390161713170868fd1464db42c91559290"
@@ -5996,6 +6000,18 @@
     "group": "utilities",
     "sha256": "93fcff51f3265b4e8101509e025fdab44b7240cdc5e60beeb84209b8c06af741"
   },
+  "test-runner-enable-source-maps-issue.js": {
+    "group": "utilities",
+    "sha256": "567cf69649160b3304290a88bae2e653d817d1cb7739e7d948a375d030c504d3"
+  },
+  "test-runner-entry-file.mjs": {
+    "group": "utilities",
+    "sha256": "bcefaf5b82596934acf0404808053b479f0edf1513a2013ae9ba180522eddb61"
+  },
+  "test-runner-execution-ordered-bypass.mjs": {
+    "group": "utilities",
+    "sha256": "7b7f04d729a2d34c2f95787a814f9565340a7567a4275fb20e99937585b27842"
+  },
   "test-runner-expect-error-but-pass.js": {
     "group": "utilities",
     "sha256": "bd0d83e2e014d20da5dc1cfe5c452732d442bf28fb0db1506575e5ad6161bf8d"
@@ -6003,6 +6019,10 @@
   "test-runner-expect-error.js": {
     "group": "utilities",
     "sha256": "529c64ac0b2fb5470a51c1521653c320e79b478655f1bda691834fa74b4e627e"
+  },
+  "test-runner-filetest-location.js": {
+    "group": "utilities",
+    "sha256": "6b4a402fcc625eec4096748de68f0b60bf87b16b63d6482c4ed3c26b087ccd31"
   },
   "test-runner-filter-warning.js": {
     "group": "utilities",
@@ -6029,6 +6049,10 @@
     "group": "utilities",
     "sha256": "b4a39bec0fd3e28c5e393e6f2c38b033a0113b7db4f88fb0ab8b3de4f55e1d5b"
   },
+  "test-runner-import-no-scheme.js": {
+    "group": "utilities",
+    "sha256": "bcb15144fa1a3d34b4e83f5e54cd44cac7e4d63f1ba8d16eba9b8922c5854874"
+  },
   "test-runner-log.mjs": {
     "group": "utilities",
     "sha256": "2ed4cfdb1ee4cb2931a1aef8f647e65e81e3beb0c982fb749663eb8a84d2b9e6"
@@ -6036,6 +6060,10 @@
   "test-runner-misc.js": {
     "group": "utilities",
     "sha256": "31afe69ee039e5c94461d7fc17e7a65f3f51455717a03a332b81ba858f5b701b"
+  },
+  "test-runner-mock-dual-package.js": {
+    "group": "utilities",
+    "sha256": "2817d74ef4753b9512d1ca41f46d0b52915bbe0b823f0c702190408022b8d299"
   },
   "test-runner-mock-timers-date.js": {
     "group": "utilities",
@@ -6060,6 +6088,14 @@
   "test-runner-module-mocking.js": {
     "group": "utilities",
     "sha256": "8d679c4a39b21a9984e3d0bf76389d97817e8736de1c1406d6c5c8626d11703c"
+  },
+  "test-runner-no-async-hooks.js": {
+    "group": "utilities",
+    "sha256": "065a50a56920ad7a019cbd130fa5d6eceb776d7c01ae7b3081955dd8869eed8d"
+  },
+  "test-runner-no-isolation-different-cwd.mjs": {
+    "group": "utilities",
+    "sha256": "e937d4fa3108e24bfdb25f0eecf2066ae5d92ab906256bb6d91d9051c3e4a85a"
   },
   "test-runner-no-isolation-filtering.js": {
     "group": "utilities",
@@ -6097,6 +6133,14 @@
     "group": "utilities",
     "sha256": "80d0b7c50b22db9e6b96ab331ec220737656ea63955081cdc30daa41c399b140"
   },
+  "test-runner-root-duration.js": {
+    "group": "utilities",
+    "sha256": "b9bf84f66d6b2c1292704d4babb87b0379d183adb6c57c23f40bd149f841e164"
+  },
+  "test-runner-run-files-undefined.mjs": {
+    "group": "utilities",
+    "sha256": "c548e53dd59262b227ab0c11d8b902ea655edb93c28d0d805cf0d89c1337cbb5"
+  },
   "test-runner-run-global-hooks.mjs": {
     "group": "utilities",
     "sha256": "302a4ad58611984396d40a7ba27c36cc4f1c6c8d2519e5e21e01fd15ec93b1e9"
@@ -6104,6 +6148,28 @@
   "test-runner-seeded-generator.js": {
     "group": "utilities",
     "sha256": "70da389fea4dcfdd9ea8a8cd10c278c9d84188aa58f86cf040f7ef76d6dc3039"
+  },
+  "test-runner-snapshot-file-tests.js": {
+    "group": "utilities",
+    "sha256": "d38690047117593fa3ac7fa14a2d6f0a668c920f29de36b7325cca870964d0b1",
+    "project_fixtures": [
+      "test-runner/snapshots"
+    ]
+  },
+  "test-runner-snapshot-tests.js": {
+    "group": "utilities",
+    "sha256": "4b5cac54c1de25216d892dedc0f9d2f84ad1d8e916fc272e091b0ab36bc93b30",
+    "project_fixtures": [
+      "test-runner/snapshots"
+    ]
+  },
+  "test-runner-source-maps-invalid-json.js": {
+    "group": "utilities",
+    "sha256": "2f3ebb3d4e82fcb68e27032c4ac37f802a8df09995e0ef125295e413ee6f1825"
+  },
+  "test-runner-string-to-regexp.js": {
+    "group": "utilities",
+    "sha256": "5c1ffc740a90b57a9de013d7069b5725bfd52df7ff277bbdbb62b4a7d18f51cb"
   },
   "test-runner-subtest-after-hook.js": {
     "group": "utilities",
@@ -6156,6 +6222,14 @@
   "test-runner-todo-skip-tests.js": {
     "group": "utilities",
     "sha256": "49466963fbe1ba231f9fd8675917c47f6661600224e4ad8794745a1cd01fcf62"
+  },
+  "test-runner-todo-suite-hook-failure.js": {
+    "group": "utilities",
+    "sha256": "4386350097da9cf271f30b59dc0fd1663f3e2fed11077d2b04995b7eb8cbaf92"
+  },
+  "test-runner-typechecking.js": {
+    "group": "utilities",
+    "sha256": "74b8a5de4e5d5a002ac6624a99e98d079c2dd8ce3e16bc8427c36afc46b68af8"
   },
   "test-runner-wait-for.js": {
     "group": "utilities",
