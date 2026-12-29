@@ -429,6 +429,9 @@ BINDING(host_write) {
     return JS_NewInt64(ctx, (int64_t)pos);
 }
 
+JSValue nm_qjs_compile_wrapper(JSContext *ctx, const char *source, size_t len,
+                               const char *name, int width);
+
 // Keep script file names distinct for stack frames and relative import().
 BINDING(host_eval) {
     size_t len;
@@ -437,7 +440,14 @@ BINDING(host_eval) {
     const char *filename = JS_ToCString(ctx, argv[1]);
     int flags = JS_EVAL_TYPE_GLOBAL;
     if (argc > 2 && JS_ToBool(ctx, argv[2])) flags |= JS_EVAL_FLAG_COMPILE_ONLY;
-    JSValue result = filename ? JS_Eval(ctx, source, len, filename, flags) : JS_EXCEPTION;
+    JSValue result = JS_EXCEPTION;
+    if (filename && argc > 3) {
+        int32_t width;
+        if (JS_ToInt32(ctx, &width, argv[3]) == 0)
+            result = nm_qjs_compile_wrapper(ctx, source, len, filename, width);
+    } else if (filename) {
+        result = JS_Eval(ctx, source, len, filename, flags);
+    }
     if (flags & JS_EVAL_FLAG_COMPILE_ONLY && !JS_IsException(result)) {
         JS_FreeValue(ctx, result);
         result = JS_UNDEFINED;

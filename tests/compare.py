@@ -1553,6 +1553,26 @@ for fixture in ("live.mjs", "find.cjs", "edge.cjs", "shapes.cjs", "legacy.cjs", 
         "main." + extension: (ROOT / "tests/loader" / ("module-" + fixture)).read_text(encoding="utf-8"),
         "__flags__": ["--no-warnings"] if name in ("legacy", "extensions", "register") else [],
     }
+for case in ("diagnostics", "iterators", "namespace", "shadow", "tla",
+             "commonjs-bindings", "commonjs-error", "esm-scope",
+             "commonjs-cache", "esm-cycles"):
+    CASES["resolution"]["module-" + case] = {
+        "main.cjs": (ROOT / "tests/loader" / ("module-" + case + ".cjs")).read_text(encoding="utf-8"),
+        "__flags__": ["--no-experimental-require-module", "--no-warnings"] if case == "diagnostics" else [],
+    }
+for case in ("tla-locations", "trace", "trace-options", "inline", "inline-scope",
+             "package-map", "package-map-errors", "package-map-options"):
+    CASES["resolution"]["module-" + case] = {
+        "main.cjs": (ROOT / "tests/loader" / ("module-" + case + ".cjs")).read_text(encoding="utf-8"),
+        "__flags__": ["--experimental-print-required-tla"] if case == "tla-locations" else [],
+        "__timeout__": 30,
+    }
+for mode in ("plain", "source-maps"):
+    CASES["resolution"]["module-export-diagnostics-" + mode] = {
+        "main.cjs": (ROOT / "tests/loader/module-export-diagnostics.cjs").read_text(encoding="utf-8"),
+        "__flags__": ["--no-warnings", *(["--enable-source-maps"] if mode == "source-maps" else [])],
+        "__timeout__": 30,
+    }
 for mode in ("cjs", "mjs", "workers", "hooks"):
     CASES["resolution"]["module-links-" + mode] = {
         "main.cjs": (ROOT / "tests/loader/module-links.cjs").read_text(encoding="utf-8"),

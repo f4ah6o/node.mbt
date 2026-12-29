@@ -363,3 +363,35 @@ test "worker mounts retain a spaced source and reject a missing value" {
     assert_eq(errors, ["--vfs-load requires an argument"])
   }
 }
+
+///|
+test "worker module trace validates the final mode before starting" {
+  for inherited in [false, true] {
+    let applied = []
+    let errors = []
+    let visible = worker_flags(
+      [
+        "--trace-require-module=bad", "--experimental-print-required-tla",
+        "--trace_require_module", "no-node-modules",
+      ],
+      inherited,
+      flag => applied.push(flag),
+      error => errors.push(error),
+      _ => (),
+    )
+    assert_eq(visible, 4)
+    assert_eq(applied, [
+      "--experimental-print-required-tla", "--trace-require-module=no-node-modules",
+    ])
+    assert_eq(errors, [])
+    let count = worker_flags(
+      ["--trace-require-module=all", "--trace-require-module=bad"],
+      inherited,
+      flag => applied.push(flag),
+      error => errors.push(error),
+      _ => (),
+    )
+    assert_eq(count, 2)
+    assert_eq(errors, ["invalid value for --trace-require-module"])
+  }
+}

@@ -866,6 +866,11 @@
     "group": "child-process",
     "sha256": "565e8b9fad8f04778f27e5796e9436ed7946ebc116883f6cdb778f0d62b3a51e"
   },
+  "test-cjs-esm-warn.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "7f0c5d6baa1fe143ab3228492856c8ea6f1d4a1ca7051fc0e6634c5ab4d147ca"
+  },
   "test-cluster-advanced-serialization.js": {
     "group": "child-process",
     "sha256": "3673d94a582b256766920414b007bffaf55223d53ecd0767b3a00b259a8d677f"
@@ -1605,6 +1610,46 @@
     "group": "process",
     "sha256": "f19056eed38398f1542c27a3fbdf7fb338ecbda7b45cd6e98d4d2891dd161dbf"
   },
+  "test-esm-cjs-builtins.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "ab80d6fd901bec6d8e94c26e58dcbd50f218e12c059c41733b46699e58cac0ca"
+  },
+  "test-esm-cjs-exports.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "3b7e2e18a6fd586db8fe492b2a52fd5a1c7879c59d7a81f4307e2eece47dbf1e"
+  },
+  "test-esm-cjs-load-error-note.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "840ad3b4cb652e1d0830602b86e998de441425d889fca9c1fc3561594295fcf3"
+  },
+  "test-esm-cjs-main.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "e2f0367d5349a8b698c980973f217e781b77e61364908ec169d8b52c721f4bb8"
+  },
+  "test-esm-cjs-named-error-entrypoint.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "542cf2eb3aa5c77a949fb547893c3eb9319f1f223dadd83558bfc5049180a23e"
+  },
+  "test-esm-cjs-named-error.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "6b08a42d1490fc6b1dee5c23f3022ae4288cef6d6f58a2d69ec00f88d2c33a54"
+  },
+  "test-esm-dynamic-import-commonjs.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "6aee0e5ce5e3c8009244c1e708f4b808e7a0f306c3a6d9067b8399871d9aa832"
+  },
+  "test-esm-dynamic-import-commonjs.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "66fff4e9572667ec433797ae857f990b90dfcc60fddc1845e61c6b034babe3e3"
+  },
   "test-esm-dynamic-import-mutating-fs.js": {
     "group": "fs",
     "directory": "es-module",
@@ -1625,6 +1670,56 @@
     "sha256": "ac53519f54a712d81c14a061124823918fd6d164af54fc7079473a5d8db9f401",
     "directory": "es-module"
   },
+  "test-esm-module-not-found-commonjs-hint.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "7222a2fbad891944694510786b90e7d7a929e295bebf3d974481da945dee3615"
+  },
+  "test-esm-namespace.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "af7e5c0a3e312fb33e3d52bda2d7774c63ea65307f9cbc17e0b6e9ce9d315e01"
+  },
+  "test-esm-package-map-basic.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "d3bc32eb8ac051caa41b1999dae3fd2753b6e3d324859bcce6341d56659bfdf3"
+  },
+  "test-esm-package-map-boundaries.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "4c0528dc4354ddb2c3392db15895d64cf0315d5125b8d44dfed49af3e139089e"
+  },
+  "test-esm-package-map-errors.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "643450e38de146720e29805d9374b43dcbce15aa9e42c673e8b1099be38b28f1"
+  },
+  "test-esm-package-map-exports.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "f3901a33b1d137d6e696d2a1435c7e4c3c27eba37fa4554b3383085071ce96da"
+  },
+  "test-esm-package-map-flag.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "bd7855a0eb05400e8b818e07ffeccc31732c7b8e7fffbbe144084a9fdfd09527"
+  },
+  "test-esm-package-map-paths.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "453c3fd6ba0c38a916351b4f0d6400408fe7a8286501c50f4eb31897d99a3db8"
+  },
+  "test-esm-package-map-symlink.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "7bfc6af5c4d6d60b3f3448e1e72293736a54b350a15946bd9c9057c1615e7ce3"
+  },
+  "test-esm-package-map-version-fork.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "068f81d0b7c581a2cd913be194f84a1569948285ca409cd5cbf8657208e0ee2a"
+  },
   "test-esm-preserve-symlinks-main.js": {
     "group": "module",
     "sha256": "dd04384b6b633a637b1c5165419a1c2713847afe5c13ef9912ae3c810df5df31",
@@ -1634,6 +1729,11 @@
     "group": "module",
     "sha256": "556eb16d1cfdeb3828b05e363444a1b2448ac7e615f7524fbf50cec133cc0ef3",
     "directory": "es-module"
+  },
+  "test-esm-recursive-cjs-dependencies.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "af994a44febdeb16652db1f1f125f2b0fc2938b665406b931b8b9526a744704e"
   },
   "test-esm-symlink-main.js": {
     "group": "module",
@@ -1649,6 +1749,11 @@
     "group": "module",
     "sha256": "3dd2846008ebe366226b982cbb68c1ce59e34d71e70b2238911d8df27fda82d2",
     "directory": "es-module"
+  },
+  "test-esm-undefined-cjs-global-like-variables.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "deaf0d9e5103a86b6de050d25ae23bc538dee2ee04f1e0162682b5b6ca62bd4a"
   },
   "test-event-capture-rejections.js": {
     "group": "worker",
@@ -1825,6 +1930,11 @@
   "test-eventtarget.js": {
     "group": "worker",
     "sha256": "4bab679250faff59d04b58c9456496bb8e802fb5b8c2fc4037ba3dd69544e43f"
+  },
+  "test-extensionless-esm-type-commonjs.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "e07fcfd3d4565c10237330db4b9ca7c7784cfed64535cd01cadb3126b903f279"
   },
   "test-fastutf8stream-destroy.js": {
     "group": "fs",
@@ -3721,6 +3831,11 @@
     "group": "http",
     "sha256": "25c65a0fe89b9337c7eccea015ac71c73e38f540de4cd69e02612fbabac48558"
   },
+  "test-import-require-tla-twice.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "8a3cf04e413f9b0a43cca8903d8d9bbc58c65fea4d84c5f3aa5eedb8c81e5454"
+  },
   "test-internal-fs-syncwritestream.js": {
     "group": "fs",
     "sha256": "264cbb6dca59f59d114ee88d68d391b8da0d3da5c1bb840697bb18690fb273e3"
@@ -4131,6 +4246,10 @@
     "group": "module",
     "sha256": "4ddfd8e4f3bb644cf0f4a0bfd66790e98bcd32b2bcbdb5ad172944fd27570fc5"
   },
+  "test-module-loading-error.js": {
+    "group": "module",
+    "sha256": "b33ce154426727ca85e4b5b4617cbb1db7f9c7f75d34b8485889916a6252ade8"
+  },
   "test-module-main-extension-lookup.js": {
     "group": "module",
     "sha256": "9da40fb731b862e4da0c26c1b4d737d27c7d4fed0c5056cf185d89f29a7b84f5"
@@ -4190,6 +4309,10 @@
   "test-module-symlinked-peer-modules.js": {
     "group": "module",
     "sha256": "d47dc6b08bf941816c019a915c8be01e57d9db888f9825cc9468560a8dbf1b2e"
+  },
+  "test-module-unreadable-package-json.js": {
+    "group": "module",
+    "sha256": "40f3cca2bf2d629b84b85f2153c41b839eeec9fbba2a41991a70b77d2b626083"
   },
   "test-module-wrap.js": {
     "group": "module",
@@ -4423,6 +4546,10 @@
   "test-nodeeventtarget.js": {
     "group": "worker",
     "sha256": "d359ac08ca3b86f6d9c7156f1cebf3c5acc6e810cc9e23b8ba24a034eac8d0dd"
+  },
+  "test-package-map-cli.js": {
+    "group": "module",
+    "sha256": "9d3aaa09a876307ce7667a8821d07832c0d0f476d2b78d46e774b8ca5f36c364"
   },
   "test-path-basename.js": {
     "group": "path",
@@ -5090,9 +5217,307 @@
     "group": "stream",
     "sha256": "efa3e0394d155f230c5b3dc8301eae7b53f7fe4667e1238cd4ff4323de52535a"
   },
+  "test-require-as-esm-interop.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "68f29568093abbcb51d0c319b13507faace07c842b899191a7af49a86d839b7c"
+  },
+  "test-require-cache.js": {
+    "group": "module",
+    "sha256": "5bc38d57a2347fbaf5de186a0861f8943bd09076ab00b5bc5d90802210c68bad"
+  },
+  "test-require-delete-array-iterator.js": {
+    "group": "module",
+    "sha256": "5f05f09683916dee4a6576cbab8b86c2f350a69e108ac93b005a533f20a97248"
+  },
+  "test-require-dot.js": {
+    "group": "module",
+    "sha256": "fe7de35ebb9c7a200918eed7710b8d8b4fa58caccb98ff7d9a83bc6f615e8d56"
+  },
+  "test-require-empty-main.js": {
+    "group": "module",
+    "sha256": "7522024a16faf0ad05e661b53328382e35fcf2712c1e556e4153a7cfe0a81280"
+  },
+  "test-require-enoent-dir.js": {
+    "group": "module",
+    "sha256": "8c5a7d4aa25f551b0f6546122795902d50b39470c1796ec7fb92d30504b348cc"
+  },
+  "test-require-esm-from-imported-cjs.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "fccdaee7dad9c84b33ded1bc8088a14410f05975395fc20e29c50f92b6bbca58"
+  },
+  "test-require-exceptions.js": {
+    "group": "module",
+    "sha256": "26911245392a34c2474ff09909e4b0bb71cd6c361ba50523ecacd9b2245ac555"
+  },
+  "test-require-extension-over-directory.js": {
+    "group": "module",
+    "sha256": "639513969af7c81da3360be0511a99bda6867de8b48bd290348ea2745233bf98"
+  },
+  "test-require-extensions-main.js": {
+    "group": "module",
+    "sha256": "85044f7888bb2ea050c4841f115128b44ecba3a213220f61dc64856d4a59543c"
+  },
+  "test-require-extensions-same-filename-as-dir-trailing-slash.js": {
+    "group": "module",
+    "sha256": "7cf3225af44acd32d2392e21c071d10d2ac10e0a352bddc0f5bbe067f4aa4a50"
+  },
+  "test-require-extensions-same-filename-as-dir.js": {
+    "group": "module",
+    "sha256": "fb3e18738cdd2ae55e603f0defbde4369952fa030990ddbe64034298dbd9d6fb"
+  },
+  "test-require-invalid-main-no-exports.js": {
+    "group": "module",
+    "sha256": "8547b2f0f633c2bbb3ec98b9795df114cc7d8d12c39600612ff17668e88bc454"
+  },
+  "test-require-invalid-package.js": {
+    "group": "module",
+    "sha256": "b7041f767bd26ba8313d5eb80b242ec1dd91fb25438c1955480c6e387bb9e28a"
+  },
+  "test-require-json.js": {
+    "group": "module",
+    "sha256": "8aac6ac0b7e6d4d3281f25dd2a0419b2025834b27b6ef58af561486c99c2d6c1"
+  },
+  "test-require-mjs.js": {
+    "group": "module",
+    "sha256": "8d0b212d09e7b449c0006f648a8adca3d01d8798c4b51f273f6e64f9cf635512"
+  },
+  "test-require-module-cached-tla.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "d28740d07350b44dcbdea6e5e090556f5b3802066237531fcbf7e382a19efe45"
+  },
+  "test-require-module-conditional-exports-module.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "43b84c68eefc023b064d7fb6b83c485fddaf83b6fb963d4884e9190e891c6ef4"
+  },
+  "test-require-module-conditional-exports.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "4c8c2a3d7da1f6b10712cbd755410cf54ca6d5158cb917a53141393e566eefc3"
+  },
+  "test-require-module-cycle-cjs-esm-esm.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "3d97bc74dccd00a0e4451a605b22b28419b5373a3b9f4340fbbec9db2b7a441c"
+  },
+  "test-require-module-cycle-esm-cjs-esm-esm.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "bcebb02fc230b477e18fd7128d8854aca44d792ab33d3bad7a8d6340c4ae00ec"
+  },
+  "test-require-module-cycle-esm-cjs-esm.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "411a5e706362e56309033d484e4a973d9be565a03f3af93d7e3f235267f04818"
+  },
+  "test-require-module-cycle-esm-esm-cjs-esm-esm.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "76dbd4e5bce548ce5f4582facdecece13223cc82f38a868f5765e51a49a36f78"
+  },
+  "test-require-module-cycle-esm-esm-cjs-esm.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "1710dc5116e55a20ec1264243ac45cdd824265bf2ec32e46839edc7eba2d381d"
+  },
+  "test-require-module-default-extension.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "94c1f78a93395c015f5ca8148a9bdb44c173bb889f39645314f4a23a4dd3bf63"
+  },
+  "test-require-module-defined-esmodule.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "4136b192feef7a0dc38fad55cd4299a20a336052f0d54680cc9daf7ae81eef42"
+  },
+  "test-require-module-detect-entry-point.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "c0801162a784bda82682fa5c82ee916e1f7e67c9f6845861aa4cc8145e03ac5f"
+  },
+  "test-require-module-dont-detect-cjs.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "5071761c7a4ef9e14a81c8d6c2c26abf2e3af7521a9c3d047935d43d835cadc8"
+  },
+  "test-require-module-dynamic-import-1.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "375c26896ddfa7dc64e115ae3c3fe66129af9ad7d3eb3c2e5b9ffd2c4a99709d"
+  },
+  "test-require-module-dynamic-import-2.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "c506e97f285409b9e57577ec0ac2a68278b0b7711c1b20518001d30113078cce"
+  },
+  "test-require-module-dynamic-import-3.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "3dc8d680730a19ca237d9fc993e98279a8adfc389db785011ecc83bfd994e015"
+  },
+  "test-require-module-dynamic-import-4.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "a9de4f5b500d516c79a7a853c88c93a753067f4083b191790e8b30cf8cfc15df"
+  },
+  "test-require-module-error-catching.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "69bdcdb948a73a0b75bdc004c030958b3c135b54218c3ecf6d4b5d5ae0aa30c5"
+  },
+  "test-require-module-errors.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "d268d4ceca49b52395b39379b2d01ccecf7793917eb6c414d07ec94391e92247"
+  },
+  "test-require-module-feature-detect.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "fda3df98df2bd5772797962ca247e0035b613697e6e0b0318b6e617c8e6afacc"
+  },
+  "test-require-module-implicit.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "6779ab8611efeb080464eb490da36e775d734542d27d7a8db4df37965c0a7fb4"
+  },
+  "test-require-module-instantiated.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "da548ddceec2d2280037bcba28ed7a68ad8a36a6c7fb9daab9d4a66dc387780c"
+  },
+  "test-require-module-preload.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "7ed680cc1ea2266b16865bfc760d3bcb5fbd017dd8d8ef23c153c5fadd1c4236"
+  },
+  "test-require-module-retry-import-errored-2.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "e4e1e8cfee2828f7939bc0d708c8c678e90a3039caaba4be71362f8b070ebadd"
+  },
+  "test-require-module-retry-import-errored.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "3abea79439aeea5725f434a3b40c9dce9354a3daa487f357e2de095665f2eb6a"
+  },
+  "test-require-module-retry-import-evaluating.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "3950a580f3fe07dc8c54a6f0d0ee144c12d694e66a5e565e98eecf88951c0e69"
+  },
+  "test-require-module-synchronous-rejection-handling.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "fd6f63b04d4159c2d40c2a03fbe97d50cb648b045b6b21667ffe71dd336ffbcb"
+  },
+  "test-require-module-tla-error-metadata.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "827f960903160e02dcfb039608c4584fcac8c65cc66058de8a57f0aeb4d89f68"
+  },
+  "test-require-module-tla-error-snapshot.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "49d3a66e00f3943f806824bfeb8f42fdde52f59e4e1d987d329a4a6e19913125"
+  },
+  "test-require-module-tla-execution.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "59506704843eb3c3690c837370f3551d2f363e631b7563b96aecb0a9545d0416"
+  },
+  "test-require-module-tla-instantiation-error.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "06021fdf52bce875a05a37a8a87ed33323e67a2d1f25f74c44751d560a4de861"
+  },
+  "test-require-module-tla-nested.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "9ef15955c746d9ac62344d18a1d14452e726e528bdba03c1144b279a1441364e"
+  },
+  "test-require-module-tla-print-execution.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "6e65c36331b92e074566f213184bdcd7957e84a5e96c361522d7560b915a88a4"
+  },
+  "test-require-module-tla-rejected.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "24c5904ecda1a490403b157f71367e9cda109540d354d57cccc60a57f48e935b"
+  },
+  "test-require-module-tla-resolved.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "5050acbd91ac0813d2bc51574d4cc20fcb6a8ba50da612cca2425a23e90cc4f7"
+  },
+  "test-require-module-tla-retry-import-2.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "548967e880ae176b71e97406d18b85d15ad24649becf873c9e50b08f7ca4abc8"
+  },
+  "test-require-module-tla-retry-import.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "76074e18d1b8c8297fef7e0125e4babf161597d8c9d93d40016e61f2c3a34446"
+  },
+  "test-require-module-tla-retry-require.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "c7f44af4a1db7838dd975b66e968e6bf0970574ea5ed659c41ff9472bbe37b73"
+  },
+  "test-require-module-tla-unresolved.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "938ea5fd442c8ecff44c3cc8d364d9cd198e45b11896bfa503e5baea60c29d52"
+  },
+  "test-require-module-transpiled.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "66b55249c03acdc32e562b06f0406e2e26e6bbe8f4632b834d26ce5186a77f96"
+  },
+  "test-require-module-twice.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "1eabd6dfef02c5620249960e8be6c9f2f7275c452701fa969901f464e30c06e6"
+  },
+  "test-require-module-warning.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "f8f6111a851a57070e473181ff277087d4f4aa02da0455d2159f9c1b507c2080"
+  },
+  "test-require-module-with-detection.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "fc35e104d66ee4693070363029a3a4ac76fb1ed050b9541f7a70bdef708fcc11"
+  },
+  "test-require-module.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "ae59ab034882c4f1a39d78431c4ef18e131e37e32eb97e2249b3a5c2a2a701cd"
+  },
+  "test-require-node-modules-warning.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "6065a5cd94471f9b958f64dab85d39e5ffa25c201bb663d1be815e341e3d2ab4"
+  },
   "test-require-node-prefix.js": {
     "group": "module",
     "sha256": "627acf5cbcb87425a5bdd64e7114718d3b2465d99f506ee259ee140527edd6dc"
+  },
+  "test-require-nul.js": {
+    "group": "module",
+    "sha256": "d33bbfc75286da3273df218903819d3ebe430a6805bf1426c72bf47fab3b9fec"
+  },
+  "test-require-package-map.js": {
+    "group": "module",
+    "sha256": "4727c13f7e2ce45b4a341912799358707ea02e2552d375e03b6a766a6d85186d"
+  },
+  "test-require-process.js": {
+    "group": "module",
+    "sha256": "df9eaa230de03c2f3f56f6182b9e26dc1c14c1208566409e763c26e024247dde"
   },
   "test-require-resolve-invalid-paths.js": {
     "group": "module",
@@ -5109,6 +5534,10 @@
   "test-require-symlink.js": {
     "group": "module",
     "sha256": "63892768b834d7a27bb8cf359adf7a6607ace6812d17708d47167a9238d79893"
+  },
+  "test-require-unicode.js": {
+    "group": "module",
+    "sha256": "6edbfa6e5a85b3dd97d5f143dfc2daae70b279054c84000e63f49c3c03fe0cd7"
   },
   "test-runner-aftereach-runtime-skip.js": {
     "group": "utilities",

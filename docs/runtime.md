@@ -83,7 +83,48 @@ python3 tests/compare.py --node "$NODE26" --out /tmp/node-mbt-loader.json option
 `--experimental-test-module-mocks` で `node:test` のモジュール差し替えを有効にできます。
 `NODE_OPTIONS` から指定できる引数は `process.allowedNodeEnvironmentFlags` にあります。
 
+### CommonJS と ESM の相互運用
+
+同期的な ESM を `require()` すると、通常はモジュール名前空間を返します。
+既定のエクスポートがあり、`__esModule` を自分で公開していない場合は、`__esModule: true` を追加した名前空間になります。
+名前付きエクスポートの変更は `import()` 側と共有されます。`"module.exports"` を公開した ESM ではその値を直接返します。
+トップレベル `await` のあるグラフには `import()` を使ってください。
+`--experimental-print-required-tla` を指定すると、`require()` の失敗時に `ERR_REQUIRE_ASYNC_MODULE` の
+`topLevelAwaitLocations` から URL、行番号、列番号とソース行を取得できます。
+評価前に解析するため、未実行の分岐内の `await`、`for await`、`await using` も含みます。
+`--trace-require-module=all` で最初の該当する読み込みを警告し、`no-node-modules` では
+呼び出し側が `node_modules` 配下のものを除きます。
+スタックの `node:internal/node.mbt/` は組み込みアダプターを指し、行番号はこのリポジトリの
+`lib/` 以下に対応します。未捕捉例外の末尾にある互換対象のバージョン表示は
+`--no-extra-info-on-fatal-exception` で無効にできます。
+
+CommonJS を ESM からインポートすると、`default` と `"module.exports"` は実行後の `module.exports` を参照します。
+ほかの名前は実行前にソースと再エクスポートを解析して決め、評価時の値を保持します。
+動的に付けたプロパティは既定のエクスポート経由で読み取れます。
+リンク中に作成された CommonJS モジュールは `require.cache` に `loaded: false` で現れます。
+先に別の依存先から `require()` された場合も同じレコードで一度だけ実行します。
+
 ### フックとパッケージ解決
+
+`--experimental-package-map=map.json` で、ファイルの位置に応じてパッケージ名ごとの
+依存先を指定できます。最初のパッケージ解決時にマップを読み込みます。
+`url` はマップの実体を基準にした相対 URL または `file:` URL です。
+例えば次の設定では、`app/` 内のコードが `require('draw')` や `import 'draw'` を使うと
+`lib/draw/` の `package.json` に従って解決します。
+
+```json
+{
+  "packages": {
+    "app": { "url": "./app", "dependencies": { "draw": "renderer" } },
+    "renderer": { "url": "./lib/draw" }
+  }
+}
+```
+
+パッケージの範囲が重なるときは読み込み元に最も近いものを選びます。
+宣言にないパッケージ名で `node_modules` を検索し直すことはありません。
+組み込みモジュールや相対パスの読み込みは通常どおりです。
+この機能はファイルシステムのアクセスを制限する機構ではありません。
 
 `node:module` の `register()` と `--loader` は非同期フックを専用 Worker で実行します。
 Node.js v26.15.0 と同様に `register()` は非推奨です。新しく同期フックを定義する場合は `registerHooks()` を使えます。

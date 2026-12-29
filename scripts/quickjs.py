@@ -48,7 +48,16 @@ adapt("""    default:
       """    case '@':
         return js_parse_error(s, "Invalid or unexpected token");
     default:
-        return js_parse_error(s, "unexpected token in expression: '%.*s'",\n""")
+        if (s->cur_func->module && s->token.val == TOK_EOF)
+            return js_parse_error(s, "Unexpected end of input");
+        return js_parse_error(s, s->cur_func->module ? "Unexpected token '%.*s'" :
+                              "unexpected token in expression: '%.*s'",\n""")
+
+# Report the actual parameter binding, including destructuring and escapes.
+adapt('return js_parse_error(s, "invalid redefinition of parameter name");',
+      """char redeclared[ATOM_GET_STR_BUF_SIZE];
+            return js_parse_error(s, "Identifier '%s' has already been declared",
+                                  JS_AtomGetStr(ctx, redeclared, sizeof(redeclared), name));""")
 
 # A private name is an operand too. Treating division following it as a
 # regexp in the parenthesis lookahead leaves an unrelated pending SyntaxError.
@@ -95,11 +104,31 @@ static JSValue JS_ThrowReferenceErrorNotDefined(JSContext *ctx, JSAtom name)
         !strcmp(identifier, "__dirname")) {
         JSAtom file = JS_GetScriptOrModuleName(ctx, 0);
         BOOL esm = file != JS_ATOM_NULL && js_find_loaded_module(ctx, file);
+        if (esm) {
+            JSValue hint = JS_UNDEFINED;
+            if (ctx->rt->nm_package_hint) {
+                JSValue url = JS_AtomToString(ctx, file);
+                if (!JS_IsException(url)) hint = ctx->rt->nm_package_hint(ctx, &url);
+                JS_FreeValue(ctx, url);
+                if (JS_IsException(hint)) JS_FreeValue(ctx, JS_GetException(ctx));
+            }
+            JS_FreeAtom(ctx, file);
+            JS_ThrowReferenceError(ctx, "%s is not defined in ES module scope%s", identifier,
+                                   !strcmp(identifier, "require") ? ", you can use import instead" : "");
+            if (JS_IsString(hint) && JS_IsObject(ctx->rt->current_exception)) {
+                // Keep the original JS stack. The full manifest path need
+                // not fit in the engine's fixed-size printf buffer.
+                JSValue error = JS_GetException(ctx);
+                JSValue text = JS_GetProperty(ctx, error, JS_ATOM_message);
+                JSValue message = JS_ConcatString(ctx, text, hint);
+                if (!JS_IsException(message))
+                    JS_SetProperty(ctx, error, JS_ATOM_message, message);
+                return JS_Throw(ctx, error);
+            }
+            JS_FreeValue(ctx, hint);
+            return JS_EXCEPTION;
+        }
         JS_FreeAtom(ctx, file);
-        if (esm)
-            return JS_ThrowReferenceError(ctx, "%s is not defined in ES module scope%s",
-                                          identifier,
-                                          !strcmp(identifier, "require") ? ", you can use import instead" : "");
     }
     return JS_ThrowReferenceError(ctx, "%s is not defined", identifier);
 }''')
@@ -203,12 +232,30 @@ void nm_qjs_async_import(JSRuntime *rt, int (*hook)(JSContext *, JSValueConst *)
     rt->nm_async_import = hook;
 }
 
-int nm_qjs_has_module(JSContext *ctx, JSValueConst name)
+// Ambiguous source can enter through a synthetic CommonJS import, then
+// request ESM evaluation for its own URL. Never compile a second record
+// while the first is evaluating, and preserve its original failed job.
+int nm_qjs_cjs_reentry(JSContext *ctx, JSValueConst name)
+{
+    JSAtom atom = JS_ValueToAtom(ctx, name);
+    if (atom == JS_ATOM_NULL) return -1;
+    JSModuleDef *m = js_find_loaded_module(ctx, atom);
+    JS_FreeAtom(ctx, atom);
+    if (!m || !m->nm_commonjs) return 0;
+    if (m->eval_has_exception) {
+        JS_Throw(ctx, JS_DupValue(ctx, m->eval_exception));
+        return -1;
+    }
+    return m->status == JS_MODULE_STATUS_EVALUATING;
+}
+
+int nm_qjs_has_module(JSContext *ctx, JSValueConst name, int evaluating)
 {
     JSAtom atom = JS_ValueToAtom(ctx, name);
     if (atom == JS_ATOM_NULL)
         return -1;
-    int found = js_find_loaded_module(ctx, atom) != NULL;
+    JSModuleDef *m = js_find_loaded_module(ctx, atom);
+    int found = m && (!evaluating || (!m->init_func && m->status == JS_MODULE_STATUS_EVALUATING));
     JS_FreeAtom(ctx, atom);
     return found;
 }
@@ -274,6 +321,172 @@ JSValueConst nm_qjs_import_attributes(JSContext *ctx) {
     return ctx->rt->nm_import_attributes;
 }
 static JSModuleDef *js_host_resolve_imported_module(JSContext *ctx,""")
+
+adapt("""        return js_parse_error(s, "expecting '%c'", ';');""", """
+        if (s->is_module && s->token.val == TOK_IDENT) {
+            char buf[ATOM_GET_STR_BUF_SIZE];
+            return js_parse_error(s, "Unexpected identifier '%s'",
+                                  JS_AtomGetStr(s->ctx, buf, sizeof(buf), s->token.u.ident.atom));
+        }
+        return js_parse_error(s, "expecting '%c'", ';');""")
+
+# Use the request spelling in link diagnostics, including indirect exports.
+# The resolved URL belongs to the module map, not the import declaration.
+start = source.index("static void js_resolve_export_throw_error(")
+end = source.index("typedef enum {", start)
+diagnostics = source[start:end]
+adapt(diagnostics, diagnostics.replace("JSModuleDef *m,", "JSAtom request,")
+                              .replace("m->module_name", "request"))
+adapt("js_resolve_export_throw_error(ctx, res, m, atom);",
+      "js_resolve_export_throw_error(ctx, res, m->module_name, atom);")
+adapt("js_resolve_export_throw_error(ctx, res, m, en->export_name);",
+      "js_resolve_export_throw_error(ctx, res, m->module_name, en->export_name);")
+# Keep the statement location for the CJS named-import hint. The parser,
+# rather than a search through the source, determines the offending line.
+adapt("    BOOL module_loader_has_attr;",
+      "    JSValue (*nm_cjs_error)(JSContext *, JSValueConst *);\n    JSValue (*nm_package_hint)(JSContext *, JSValueConst *);\n    BOOL module_loader_has_attr;")
+for kind, entry in [("import", "JSImportEntry"), ("export", "JSExportEntry")]:
+    start = f"typedef struct {entry} {{"
+    adapt(start, start + "\n    int nm_line;")
+    start = "static __exception int js_parse_" + kind + "(JSParseState *s)\n{"
+    adapt(start, start + """
+    int nm_column;
+    int nm_line = 1 + get_line_col_cached(&s->get_line_col_cache, &nm_column, s->token.ptr);""")
+adapt("                me->export_type = JS_EXPORT_TYPE_INDIRECT;\n                me->u.req_module_idx = idx;",
+      """                me->export_type = JS_EXPORT_TYPE_INDIRECT;
+                me->u.req_module_idx = idx;
+                me->nm_line = nm_line;""")
+adapt("""    for(i = first_import; i < m->import_entries_count; i++)
+        m->import_entries[i].req_module_idx = idx;""", """
+    for(i = first_import; i < m->import_entries_count; i++) {
+        m->import_entries[i].req_module_idx = idx;
+        m->import_entries[i].nm_line = nm_line;
+    }""")
+adapt("static void js_resolve_export_throw_error(JSContext *ctx,", """
+void nm_qjs_module_diagnostics(JSRuntime *rt, JSValue (*missing)(JSContext *, JSValueConst *),
+                               JSValue (*hint)(JSContext *, JSValueConst *)) {
+    rt->nm_cjs_error = missing;
+    rt->nm_package_hint = hint;
+}
+void nm_qjs_commonjs(JSModuleDef *m, int suggest) {
+    m->nm_commonjs = TRUE;
+    m->nm_cjs_hint = suggest;
+}
+static void js_resolve_export_throw_error(JSContext *ctx,""")
+adapt("static JSValue js_build_module_ns(JSContext *ctx, JSModuleDef *m)", """
+// V8 resolves ordinary imports in local binding name order. On a missing
+// import, select the earliest missing binding without reordering QuickJS's
+// indexed closure table or changing the cost of successful links.
+static JSImportEntry *nm_first_missing_import(JSContext *ctx, JSModuleDef *m,
+                                               JSFunctionBytecode *b, int start) {
+    JSImportEntry *first = &m->import_entries[start];
+    ExportedNameEntry best = { .export_name = b->closure_var[first->var_idx].var_name };
+    if (best.export_name == JS_ATOM_NULL) return first;
+    for (int j = start + 1; j < m->import_entries_count; ++j) {
+        JSImportEntry *next = &m->import_entries[j];
+        if (next->is_star) continue;
+        ExportedNameEntry local = { .export_name = b->closure_var[next->var_idx].var_name };
+        if (local.export_name == JS_ATOM_NULL || exported_names_cmp(&local, &best, ctx) >= 0) continue;
+        JSModuleDef *resolved, *dep = m->req_module_entries[next->req_module_idx].module;
+        JSExportEntry *entry;
+        JSResolveResultEnum result = js_resolve_export(ctx, &resolved, &entry, dep, next->import_name);
+        if (result == JS_RESOLVE_RES_EXCEPTION) return NULL;
+        if (result == JS_RESOLVE_RES_NOT_FOUND) {
+            first = next;
+            best = local;
+        }
+    }
+    return first;
+}
+static void nm_throw_import_error(JSContext *ctx, JSResolveResultEnum result,
+                                  JSModuleDef *m, int index, JSAtom name, int line) {
+    JSReqModuleEntry *req = &m->req_module_entries[index];
+    // Only the linking job's direct imports receive CommonJS suggestions.
+    // The root gets DFS index zero before descending into dependencies.
+    if (result == JS_RESOLVE_RES_NOT_FOUND && m->dfs_index == 0 &&
+        req->module->nm_cjs_hint && ctx->rt->nm_cjs_error) {
+        JSValue args[] = { JS_AtomToString(ctx, req->module_name), JS_AtomToString(ctx, name),
+                           JS_AtomToString(ctx, m->module_name), m->private_value, JS_NewInt32(ctx, line) };
+        JSValue ret = ctx->rt->nm_cjs_error(ctx, args);
+        for (int i = 0; i < 3; i++) JS_FreeValue(ctx, args[i]);
+        if (JS_IsException(ret)) return;
+        JS_FreeValue(ctx, ret);
+    }
+    js_resolve_export_throw_error(ctx, result, req->module_name, name);
+}
+static JSValue js_build_module_ns(JSContext *ctx, JSModuleDef *m)""")
+adapt("js_resolve_export_throw_error(ctx, ret, m1, mi->import_name);",
+      """if (ret == JS_RESOLVE_RES_NOT_FOUND) {
+                        mi = nm_first_missing_import(ctx, m, p->u.func.function_bytecode, i);
+                        if (!mi) goto fail;
+                    }
+                    nm_throw_import_error(ctx, ret, m, mi->req_module_idx, mi->import_name, mi->nm_line);""")
+adapt("js_resolve_export_throw_error(ctx, ret, m, me->export_name);",
+      "nm_throw_import_error(ctx, ret, m, me->u.req_module_idx, me->local_name, me->nm_line);")
+adapt("        /* initialize the global variables */", """
+        if (!m->has_tla)
+            JS_SetModulePrivateValue(ctx, m, JS_UNDEFINED);
+        /* initialize the global variables */""")
+
+# Node's require(esm) facade is a second real module namespace. Share the
+# live cells, adding only the synthetic __esModule cell before sorting.
+adapt("static JSValue js_build_module_ns(JSContext *ctx, JSModuleDef *m)\n{",
+      """static JSValue js_build_module_ns(JSContext *ctx, JSModuleDef *m, BOOL facade)
+{
+    JSAtom marker = JS_ATOM_NULL;
+    JSVarRef *flag = NULL;""")
+adapt("    /* sort the exported names */", """
+    if (facade) {
+        marker = JS_NewAtom(ctx, "__esModule");
+        if (marker == JS_ATOM_NULL ||
+            js_resize_array(ctx, (void **)&s->exported_names, sizeof(s->exported_names[0]),
+                            &s->exported_names_size, s->exported_names_count + 1))
+            goto fail;
+        flag = js_create_var_ref(ctx, FALSE);
+        if (!flag)
+            goto fail;
+        set_value(ctx, &flag->value, JS_TRUE);
+        ExportedNameEntry *en = &s->exported_names[s->exported_names_count++];
+        en->export_name = marker;
+        en->export_type = EXPORTED_NAME_NORMAL;
+        en->u.var_ref = flag;
+    }
+
+    /* sort the exported names */""")
+start = source.index("static JSValue js_build_module_ns(")
+end = source.index("JSValue JS_GetModuleNamespace(", start)
+namespace = source[start:end]
+cleanup = "    js_free(ctx, s->exported_names);"
+if namespace.count(cleanup) != 2:
+    raise SystemExit("QuickJS changed namespace ownership")
+adapt(namespace, namespace.replace(cleanup, """    if (flag)
+        free_var_ref(ctx->rt, flag);
+    JS_FreeAtom(ctx, marker);
+    js_free(ctx, s->exported_names);"""))
+adapt("val = js_build_module_ns(ctx, m);", "val = js_build_module_ns(ctx, m, FALSE);")
+source += """
+// Names are already atoms in the host's export table. Keep the full name,
+// including embedded NULs, through both declaration and initialization.
+int nm_qjs_synthetic_binding(JSContext *ctx, JSModuleDef *m, JSAtom name,
+                             JSValueConst table, int declare) {
+    if (declare)
+        return add_export_entry2(ctx, NULL, m, JS_ATOM_NULL, name,
+                                 JS_EXPORT_TYPE_LOCAL) ? 0 : -1;
+    JSExportEntry *entry = find_export_entry(ctx, m, name);
+    if (!entry || !entry->u.local.var_ref) {
+        JS_ThrowInternalError(ctx, "Undeclared synthetic binding");
+        return -1;
+    }
+    JSValue value = JS_GetProperty(ctx, table, name);
+    if (JS_IsException(value)) return -1;
+    set_value(ctx, entry->u.local.var_ref->pvalue, value);
+    return 0;
+}
+
+JSValue nm_qjs_require_facade(JSContext *ctx, JSModuleDef *m) {
+    return js_build_module_ns(ctx, m, TRUE);
+}
+"""
 
 # The engine's module map is keyed solely by name. The host must also
 # validate a new import's type when it hits a previously loaded module.
@@ -342,7 +555,11 @@ adapt('    obj = JS_EvalObject(ctx, ctx->global_obj, s, JS_EVAL_TYPE_INDIRECT, -
 # any body. QuickJS exposes no public query for parsed top-level await.
 adapt("    BOOL has_tla : 8; /* true if func_obj contains await */", """
     uint64_t nm_visit;
+    size_t *nm_tla_offsets;
+    int nm_tla_count, nm_tla_size;
     BOOL nm_retired : 8;
+    BOOL nm_commonjs : 8;
+    BOOL nm_cjs_hint : 8;
 #ifdef NM_DUMP_LEAKS
     uint32_t nm_mod_id;
 #endif
@@ -379,6 +596,46 @@ int nm_qjs_retire_layer(JSContext *ctx, const char *prefix)
 
 static int add_req_module_entry(JSContext *ctx, JSModuleDef *m,""")
 
+# --experimental-print-required-tla reports even unreachable awaits before
+# any bytecode runs. Store parser offsets only on the module's own function.
+adapt("""    JS_FreeAtomRT(rt, m->module_name);
+
+    for(i = 0; i < m->req_module_entries_count; i++)""", """    JS_FreeAtomRT(rt, m->module_name);
+    js_free_rt(rt, m->nm_tla_offsets);
+
+    for(i = 0; i < m->req_module_entries_count; i++)""")
+adapt("""static __exception int js_parse_unary(JSParseState *s, int parse_flags)
+{""", """
+static int nm_note_tla(JSParseState *s, const uint8_t *token)
+{
+    JSModuleDef *m = s->cur_func->module;
+    if (!m) return 0;
+    size_t offset = token - s->buf_start;
+    if (m->nm_tla_count && m->nm_tla_offsets[m->nm_tla_count - 1] >= offset)
+        return 0;
+    if (js_resize_array(s->ctx, (void **)&m->nm_tla_offsets, sizeof(size_t),
+                        &m->nm_tla_size, m->nm_tla_count + 1))
+        return -1;
+    m->nm_tla_offsets[m->nm_tla_count++] = offset;
+    return 0;
+}
+
+static __exception int js_parse_unary(JSParseState *s, int parse_flags)
+{""")
+adapt("""            int pos_cont, pos_body, block_scope_level;
+            BlockEnv break_entry;""", """            int pos_cont, pos_body, block_scope_level;
+            const uint8_t *nm_for_token = s->token.ptr;
+            BlockEnv break_entry;""")
+adapt("""                is_async = TRUE;
+                if (next_token(s))
+                    goto fail;
+                s->cur_func->has_await = TRUE;""", """                if (nm_note_tla(s, nm_for_token))
+                    goto fail;
+                is_async = TRUE;
+                if (next_token(s))
+                    goto fail;
+                s->cur_func->has_await = TRUE;""")
+
 # For outstanding top-level awaits, report the instruction that actually
 # suspended. A source search cannot distinguish earlier awaits, comments,
 # nested functions, or skipped branches. The module has its own bytecode.
@@ -389,6 +646,8 @@ adapt("    int byte_code_len;\n    JSAtom func_name;", """
 adapt("""    case TOK_AWAIT:
         if (!(s->cur_func->func_kind & JS_FUNC_ASYNC))""", """    case TOK_AWAIT:
         op_token_ptr = s->token.ptr;
+        if (nm_note_tla(s, op_token_ptr))
+            return -1;
         if (!(s->cur_func->func_kind & JS_FUNC_ASYNC))""")
 adapt("""        s->cur_func->has_await = TRUE;
         emit_op(s, OP_await);
@@ -401,21 +660,100 @@ adapt("        CASE(OP_await):", """        CASE(OP_await):
 source += """
 static _Thread_local uint64_t nm_module_walk;
 
-static int nm_visit_async(JSModuleDef *m, uint64_t tag) {
-    if (!m || m->nm_visit == tag) return 0;
+// A CJS dependency can call require() while a parent is still being
+// resolved or evaluated. Never re-enter QuickJS linking in those states.
+static int nm_visit_require(JSModuleDef *m, uint64_t tag) {
+    if (!m || m->status == JS_MODULE_STATUS_LINKING ||
+        m->status == JS_MODULE_STATUS_EVALUATING) return 2;
+    if (m->nm_visit == tag) return 0;
     m->nm_visit = tag;
-    if (m->has_tla) return 1;
-    for (int i = 0; i < m->req_module_entries_count; ++i)
-        if (nm_visit_async(m->req_module_entries[i].module, tag)) return 1;
-    return 0;
+    int async = m->has_tla;
+    for (int i = 0; i < m->req_module_entries_count; ++i) {
+        int state = nm_visit_require(m->req_module_entries[i].module, tag);
+        if (state == 2) return 2;
+        if (state == 1) async = 1;
+    }
+    return async;
 }
-int nm_qjs_async_graph(JSModuleDef *m) {
-    return nm_visit_async(m, ++nm_module_walk);
+int nm_qjs_prepare_require(JSContext *ctx, JSModuleDef *m) {
+    int state = nm_visit_require(m, ++nm_module_walk);
+    // Link errors take precedence over ERR_REQUIRE_ASYNC_MODULE. No user
+    // code should run just because the caller attempted require().
+    if (state == 1 && (js_create_module_function(ctx, m) < 0 ||
+                       js_link_module(ctx, m) < 0)) return -1;
+    return state;
 }
 
 void nm_qjs_keep_source(JSContext *ctx, JSModuleDef *m, JSValueConst source_text) {
-    if (m->has_tla)
-        JS_SetModulePrivateValue(ctx, m, JS_DupValue(ctx, source_text));
+    BOOL keep = m->has_tla;
+    for (int i = 0; i < m->req_module_entries_count && !keep; i++) {
+        JSModuleDef *dep = m->req_module_entries[i].module;
+        if (dep && dep->nm_commonjs) keep = TRUE;
+    }
+    if (keep) JS_SetModulePrivateValue(ctx, m, JS_DupValue(ctx, source_text));
+}
+
+// Convert the original UTF-8 token offsets lazily. JavaScript columns are
+// measured in UTF-16 code units, including both halves of non-BMP values.
+static int nm_collect_tla(JSContext *ctx, JSModuleDef *m, uint64_t tag,
+                          JSValueConst list, uint32_t *index) {
+    if (!m || m->nm_visit == tag) return 0;
+    m->nm_visit = tag;
+    if (m->has_tla && m->nm_tla_count && JS_IsString(m->private_value)) {
+        size_t n, pos = 0;
+        const char *text = JS_ToCStringLen(ctx, &n, m->private_value);
+        if (!text) return -1;
+        const uint8_t *s = (const uint8_t *)text;
+        uint32_t line = 1, col = 1;
+        for (int i = 0; i < m->nm_tla_count; i++) {
+            size_t offset = m->nm_tla_offsets[i];
+            if (offset >= n) break;
+            while (pos < offset) {
+                unsigned c = s[pos++];
+                if (c == 13 || c == 10 ||
+                    (c == 0xe2 && pos + 1 < n && s[pos] == 0x80 &&
+                     (s[pos+1] == 0xa8 || s[pos+1] == 0xa9))) {
+                    if (c == 13 && pos < n && s[pos] == 10) pos++;
+                    if (c == 0xe2) pos += 2;
+                    line++;
+                    col = 1;
+                } else if ((c & 0xc0) != 0x80) {
+                    col += c >= 0xf0 ? 2 : 1;
+                }
+            }
+            JSValue item = JS_NewArray(ctx);
+            if (JS_IsException(item) ||
+                JS_DefinePropertyValueUint32(ctx, item, 0, JS_AtomToString(ctx, m->module_name), JS_PROP_C_W_E) < 0 ||
+                JS_DefinePropertyValueUint32(ctx, item, 1, JS_DupValue(ctx, m->private_value), JS_PROP_C_W_E) < 0 ||
+                JS_DefinePropertyValueUint32(ctx, item, 2, JS_NewUint32(ctx, line), JS_PROP_C_W_E) < 0 ||
+                JS_DefinePropertyValueUint32(ctx, item, 3, JS_NewUint32(ctx, col), JS_PROP_C_W_E) < 0) {
+                JS_FreeValue(ctx, item);
+                JS_FreeCString(ctx, text);
+                return -1;
+            }
+            if (JS_DefinePropertyValueUint32(ctx, list, (*index)++, item, JS_PROP_C_W_E) < 0) {
+                JS_FreeCString(ctx, text);
+                return -1;
+            }
+        }
+        JS_FreeCString(ctx, text);
+    }
+    // The ESM loader visits the most recently enqueued dependency first.
+    for (int i = m->req_module_entries_count; i-- > 0;)
+        if (nm_collect_tla(ctx, m->req_module_entries[i].module, tag, list, index) < 0)
+            return -1;
+    return 0;
+}
+
+JSValue nm_qjs_required_tla(JSContext *ctx, JSModuleDef *m) {
+    JSValue list = JS_NewArray(ctx);
+    uint32_t count = 0;
+    if (JS_IsException(list)) return list;
+    if (nm_collect_tla(ctx, m, ++nm_module_walk, list, &count) < 0) {
+        JS_FreeValue(ctx, list);
+        return JS_EXCEPTION;
+    }
+    return list;
 }
 
 static int nm_pending_modules(JSContext *ctx, JSModuleDef *m, uint64_t tag,

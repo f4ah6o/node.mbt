@@ -11,6 +11,7 @@ priv struct Resolver {
   packages : Map[String, Map[String, Json]]
   conditions : Map[String, Bool]
   mut override_pkg : (String) -> String
+  mut map_dependency : ((String, String, String) -> String)?
 }
 
 ///|
@@ -699,11 +700,10 @@ extern "js" fn warn_esm_entry(
   #| }
 
 ///|
-fn Resolver::try_node_modules(
+fn Resolver::try_package(
   self : Resolver,
-  modules : String,
+  root : String,
   id : String,
-  name : String,
   sub : String,
   parent : String,
   esm : Bool,
@@ -712,7 +712,6 @@ fn Resolver::try_node_modules(
   cjs_error? : Bool = false,
   condition_esm? : Bool? = None,
 ) -> String? {
-  let root = below(modules, name)
   if self.manifest(root) is Some(pkg) &&
     pkg.get("exports") is Some(exports_) &&
     usable_exports(exports_) {
@@ -727,27 +726,25 @@ fn Resolver::try_node_modules(
         meta,
         cjs_error=cjs_error,
         condition_esm=condition_esm,
-        dependency=true,
+        dependency=self.map_dependency is None,
       ),
     )
   }
-  let path = below(modules, id)
   if esm {
     // A package directory that exists owns the lookup even when its main
     // entry or subpath is missing; Node does not continue to an outer
     // node_modules copy for ESM.
-    if (self.kind)(root) != 2 {
+    if self.map_dependency is None && (self.kind)(root) != 2 {
       return None
     }
     // Derive any URL suffix from the package-relative subpath, never from the
     // absolute filesystem prefix (which may itself contain '?' or '#').
     let (sub_path, suffix) = target_parts(sub)
-    let lookup_id = if sub_path == "." {
-      name
+    let lookup_path = if sub_path == "." {
+      root
     } else {
-      name + sub_path[1:].to_owned()
+      below(root, sub_path[2:].to_owned())
     }
-    let lookup_path = below(modules, lookup_id)
     if sub == "." {
       let missing = match self.as_directory(lookup_path, esm=true) {
         Found(file) => {
@@ -784,7 +781,14 @@ fn Resolver::try_node_modules(
       resolved
     })
   }
-  if self.file(path) is Some(file) {
+  let path = if sub == "." {
+    root
+  } else if self.map_dependency is Some(_) {
+    absolute(root, sub)
+  } else {
+    below(root, sub[2:].to_owned())
+  }
+  if (self.map_dependency is None || !trailing_path(sub)) && self.file(path) is Some(file) {
     return Some((self.real)(file))
   }
   if (self.cjs_kind)(path) != 0 {
@@ -851,6 +855,39 @@ fn Resolver::resolve(
     // CJS retains the original request in a failure, whereas the ESM
     // error above identifies the normalized path.
     return if meta { path } else { Resolver::missing(id, parent, false) }
+  }
+  // Package maps replace bare-package search, including package self
+  // resolution. Relative paths and the local "imports" table stay local.
+  // An external target of "imports" re-enters this branch with its original
+  // condition set, even when the caller was CommonJS.
+  if !id.has_prefix("#") && self.map_dependency is Some(locate) {
+    let (name, sub) = package_parts(id)
+    let root = locate(id, name, parent)
+    if root.is_empty() {
+      if esm && !cjs_error {
+        return loader_error(
+          "ERR_MODULE_NOT_FOUND",
+          "Cannot find package '" + id + "' imported from " + parent,
+        )
+      }
+      return Resolver::missing(id, parent, esm, cjs_error=cjs_error)
+    }
+    match self.try_package(
+      root,
+      id,
+      sub,
+      parent,
+      esm,
+      depth,
+      meta,
+      cjs_error=cjs_error,
+      condition_esm=Some(conditions_esm),
+    ) {
+      Some(file) => return file
+      // An unsuccessful mapped CJS directory lookup exposes the falsy
+      // _findPath result instead of resuming normal node_modules search.
+      None => return ""
+    }
   }
   let scope_result = self.scope(base)
   if id.has_prefix("#") {
@@ -938,10 +975,9 @@ fn Resolver::resolve(
   }
   if search_paths is Some(dirs) {
     for modules in dirs {
-      if self.try_node_modules(
-        modules,
+      if self.try_package(
+        below(modules, name),
         id,
-        name,
         sub,
         parent,
         esm,
@@ -958,10 +994,9 @@ fn Resolver::resolve(
     let root = (self.resolution_root)(base)
     while true {
       let modules = below(dir, "node_modules")
-      if self.try_node_modules(
-        modules,
+      if self.try_package(
+        below(modules, name),
         id,
-        name,
         sub,
         parent,
         esm,
@@ -1002,7 +1037,7 @@ extern "js" fn publish_resolver(
   #|   const R = globalThis.__nodeMbt;
   #|   const H = R.host;
   #|   const kind = file => R.moduleKind ? R.moduleKind(file) : H.kind(file);
-  #|   setup(kind, file => R.readText(file),
+  #|   setup(kind, file => R.readPackageText(file),
   #|         file => R.moduleRealpath ? R.moduleRealpath(file) : H.realpath(file),
   #|         file => R.moduleStat ? R.moduleStat(file) : kind(file),
   #|         () => R.extensionNames?.() ?? [".js", ".json", ".node"],
@@ -1030,8 +1065,10 @@ extern "js" fn bind_resolver(
   native_pkg : (String) -> String,
   set_override : ((String) -> String) -> Unit,
   clear_packages : (String) -> Unit,
+  set_dependency_map : ((String, String, String) -> String) -> Unit,
+  hint : (String, String, Bool) -> String,
 ) -> Unit =
-  #| (resolve, format, condition, scoped, withPaths, nativePkg, setOverride, clearPackages) => {
+  #| (resolve, format, condition, scoped, withPaths, nativePkg, setOverride, clearPackages, setDependencyMap, hint) => {
   #|   const R = globalThis.__nodeMbt;
   #|   const keep = main => main ? R.preserveSymlinksMain : R.preserveSymlinks;
   #|   R.resolve = (id, parent, esm, meta = false, main = false) =>
@@ -1045,6 +1082,8 @@ extern "js" fn bind_resolver(
   #|   R.nativeReadPackage = nativePkg;
   #|   R.setPackageOverride = setOverride;
   #|   R.clearPackageCache = clearPackages;
+  #|   R.setDependencyMap = setDependencyMap;
+  #|   R.commonJSHint = (id, parent) => hint(id, parent, keep(false));
   #| }
 
 ///|
@@ -1053,6 +1092,7 @@ fn install_resolver() -> Unit {
     let conditions = { "node": true, "node-addons": true, "module-sync": true }
     let r : Resolver = {
       kind, cjs_kind, extensions, resolution_root, read, real, packages: {}, conditions,
+      map_dependency: None,
       override_pkg: _ => "",
     }
     bind_resolver(
@@ -1102,6 +1142,13 @@ fn install_resolver() -> Unit {
             r.packages.remove(key)
           }
         }
+      },
+      locate => r.map_dependency = Some(locate),
+      (id, parent, preserve) => {
+        // Diagnostic lookup uses a temporary module with no filename,
+        // so a map attached to the actual importer is not consulted.
+        let normal = { ..r, map_dependency: None }
+        normal.with_symlinks(preserve).resolve(id, parent, false, 0, false)
       },
     )
   })
@@ -1217,6 +1264,7 @@ test "mapped targets keep suffixes for ESM identity and strip them for CJS" {
     resolution_root: _ => "/",
     packages: {},
     conditions: { "node": true },
+    map_dependency: None,
     override_pkg: _ => "",
   }
   let mapping = @json.parse(
@@ -1279,6 +1327,7 @@ test "imports external targets use ESM resolution and aliases do not recurse" {
     resolution_root: _ => "/",
     packages: {},
     conditions: { "node": true },
+    map_dependency: None,
     override_pkg: _ => "",
   }
   let imports = @json.parse(
@@ -1312,10 +1361,55 @@ test "link preservation applies to a single resolved name, including extension l
     real: _ => "/actual/app.js",
     packages: {},
     conditions: {},
+    map_dependency: None,
     override_pkg: _ => "",
   }
   let entry = resolver.with_symlinks(true)
   assert_eq(entry.resolve("./app", "/alias/start", false, 0, false), "/alias/app.js")
   assert_eq(entry.resolve("./app.js", "/alias/start", true, 0, false), "/alias/app.js")
   assert_eq(resolver.resolve("./app", "/alias/start", false, 0, false), "/actual/app.js")
+}
+
+///|
+test "package maps redirect roots without relaxing exports or searching for missing dependencies" {
+  let files : Map[String, String] = {
+    "/app/package.json": "{\"imports\":{\"#entry\":\"@s/alias\"}}",
+    "/app/node_modules/unlisted/index.js": "",
+    "/pkg/package.json": "{\"exports\":{\".\":{\"import\":\"./mod.mjs\",\"require\":\"./mod.cjs\"},\"./item\":\"./item.js\"}}",
+    "/pkg/mod.mjs": "",
+    "/pkg/mod.cjs": "",
+    "/pkg/item.js": "",
+  }
+  let kind = (path : String) => {
+    if files.contains(path) {
+      1
+    } else if path == "/pkg" || path == "/app/node_modules/unlisted" {
+      2
+    } else {
+      0
+    }
+  }
+  let resolver : Resolver = {
+    kind,
+    cjs_kind: kind,
+    real: path => path,
+    read: path => files.get(path).unwrap_or(""),
+    packages: {},
+    conditions: { "node": true },
+    resolution_root: _ => "/",
+    extensions: () => [".js", ".json", ".node"],
+    override_pkg: _ => "",
+    map_dependency: Some((_, name, _) => if name == "@s/alias" { "/pkg" } else { "" }),
+  }
+  let lookup = (id, esm) => resolver_test_error_code(() =>
+    resolver.resolve(id, "/app/main.js", esm, 0, false))
+  assert_eq(lookup("@s/alias", true), "/pkg/mod.mjs")
+  assert_eq(lookup("@s/alias/item", false), "/pkg/item.js")
+  assert_eq(lookup("#entry", false), "/pkg/mod.cjs")
+  assert_eq(lookup("#entry", true), "/pkg/mod.mjs")
+  assert_eq(lookup("@s/alias/private", true), "!ERR_PACKAGE_PATH_NOT_EXPORTED")
+  assert_eq(lookup("unlisted", true), "!ERR_MODULE_NOT_FOUND")
+  assert_eq(lookup("unlisted", false), "!MODULE_NOT_FOUND")
+  resolver.map_dependency = None
+  assert_eq(lookup("unlisted", false), "/app/node_modules/unlisted/index.js")
 }

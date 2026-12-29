@@ -12,6 +12,7 @@ fn worker_flags(
   let mut i = 0
   let mut format = ""
   let mut rejection = None
+  let mut trace_require = None
   let mut expose_internals = false
   while i < flags.length() {
     let flag = flags[i]
@@ -59,6 +60,10 @@ fn worker_flags(
       | "--no-experimental-strip-private-modules"
       | "--require-module"
       | "--no-require-module"
+      | "--extra-info-on-fatal-exception"
+      | "--no-extra-info-on-fatal-exception"
+      | "--experimental-print-required-tla"
+      | "--no-experimental-print-required-tla"
       | "--experimental-require-module"
       | "--no-experimental-require-module"
       | "--experimental-stream-iter"
@@ -98,6 +103,10 @@ fn worker_flags(
           apply(key + "=" + flags[i])
           i += 1
         }
+      "--no-trace-require-module" | "--no-experimental-package-map" =>
+        invalid(
+          key + " is an invalid negation because it is not a boolean option",
+        )
       "--env-file"
       | "--env-file-if-exists"
       | "--vfs-load"
@@ -109,6 +118,8 @@ fn worker_flags(
       | "--conditions"
       | "--disable-warning"
       | "--redirect-warnings"
+      | "--trace-require-module"
+      | "--experimental-package-map"
       | "--unhandled-rejections"
       | "--dns-result-order"
       | "--network-family-autoselection-attempt-timeout"
@@ -137,6 +148,8 @@ fn worker_flags(
           format = value
         } else if key == "--unhandled-rejections" {
           rejection = Some(value)
+        } else if key == "--trace-require-module" {
+          trace_require = Some(value)
         } else if inline is None {
           apply(key)
           apply(value)
@@ -178,6 +191,12 @@ fn worker_flags(
       invalid(
         "--input-type must be \"module\",\"commonjs\", \"module-typescript\" or \"commonjs-typescript\"",
       )
+  }
+  if trace_require is Some(mode) {
+    match mode {
+      "all" | "no-node-modules" => apply("--trace-require-module=" + mode)
+      _ => invalid("invalid value for --trace-require-module")
+    }
   }
   if rejection is Some(mode) {
     apply("--unhandled-rejections=" + mode)

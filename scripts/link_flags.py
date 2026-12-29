@@ -41,8 +41,8 @@ def build_flags(args: argparse.Namespace) -> list[str]:
         flags.append("build/compat-zlib/libcompat-z.a")
     # ICU is used by intl, buffer, dns, and addon
     flags.extend(["-licui18n", "-licuuc", "-licudata"])
-    if args.intl:
-        flags.append("-lstdc++")
+    # The standalone CommonJS lexer uses C++ in every profile.
+    flags.append("-lstdc++")
     if args.zlib:
         flags.extend(["-lbrotlienc", "-lbrotlidec", "-lbrotlicommon", "-lzstd"])
     flags.extend(["-lm", "-lpthread"])

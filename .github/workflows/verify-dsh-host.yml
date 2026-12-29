@@ -113,6 +113,8 @@ jobs:
           set -euo pipefail
           SHA="$(sha256sum dist/node-mbt | awk '{print $1}')"
           test "$SHA" = "${{ steps.meta.outputs.sha256 }}"
+          MERVE_NOTICE_SHA="$(python3 -c 'from scripts.build_merve import FILES; print(FILES["LICENSE-MIT"])')"
+          echo "$MERVE_NOTICE_SHA  dist/merve-LICENSE.txt" | sha256sum --check --strict
           echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
           for p in \
             build/node-mbt.map \
@@ -155,6 +157,7 @@ jobs:
           path: |
             dist/node-mbt
             dist/node-mbt.manifest.json
+            dist/merve-LICENSE.txt
             build/node-mbt.browser.js
             build-out/
           retention-days: 3
@@ -596,6 +599,12 @@ jobs:
         with:
           path: ${{ runner.temp }}/collected-artifacts
 
+      - name: Verify pinned merve notice accompanies downloaded binary
+        run: |
+          set -euo pipefail
+          MERVE_NOTICE_SHA="$(python3 -c 'from scripts.build_merve import FILES; print(FILES["LICENSE-MIT"])')"
+          echo "$MERVE_NOTICE_SHA  $RUNNER_TEMP/collected-artifacts/node-mbt-normal-candidate/dist/merve-LICENSE.txt" | sha256sum --check --strict
+
       - name: Generate integration-evidence.json (schemaVersion=1) and verify binary identity
         id: gate
         run: |
@@ -730,7 +739,10 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: node-mbt-binary
-          path: ${{ runner.temp }}/collected-artifacts/node-mbt-normal-candidate/dist/node-mbt
+          path: |
+            ${{ runner.temp }}/collected-artifacts/node-mbt-normal-candidate/dist/node-mbt
+            ${{ runner.temp }}/collected-artifacts/node-mbt-normal-candidate/dist/merve-LICENSE.txt
+          if-no-files-found: error
           retention-days: 14
 
       - name: Enforce final adoption gate

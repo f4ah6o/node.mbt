@@ -8,7 +8,7 @@ Ubuntu 24.04 で使った MoonBit は `moon 0.1.20261207`、`moonc v1.0.0-rc2+ca
 
 | 用途 | Ubuntu のパッケージまたはコマンド |
 | --- | --- |
-| 取得とビルド | `build-essential`、`binutils`、`python3` 3.12、`perl`、`curl`、`ca-certificates` |
+| 取得とビルド | `build-essential`（C++20 対応コンパイラーを含む）、`binutils`、`python3` 3.12、`perl`、`curl`、`ca-certificates` |
 | TLS、HTTP/2、圧縮、国際化 | `libnghttp2-dev`、`libbrotli-dev`、`libzstd-dev`、`libicu-dev` |
 | 回帰試験 | `openssl`、`strace`、Google Chrome または Chromium、npm 同梱の Node.js v26.15.0 |
 
@@ -21,6 +21,7 @@ Ubuntu 24.04 で使った MoonBit は `moon 0.1.20261207`、`moonc v1.0.0-rc2+ca
 - `wasmtime-v51.0.2-x86_64-linux-c-api.tar.xz` から Wasmtime のヘッダーと静的ライブラリを取り出します。
   アーカイブと `libwasmtime.a` の SHA-256 をそれぞれ照合します。
 - `node-v26.15.0.tar.xz` から Chromium zlib、SQLite、libuv 1.52.1 の C ソースとヘッダーを選んでビルドします。
+  CommonJS 字句解析用の merve もこのアーカイブから取り出し、C++20 でビルドします。
   Node-API の公開ヘッダーと Amaro の SWC バインディングも同じアーカイブから取得します。
   比較試験では npm と公式のテストファイルを一時ディレクトリに取り出します。
 

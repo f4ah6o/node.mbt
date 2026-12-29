@@ -4,6 +4,7 @@ test "format consumes arguments in order and preserves unmatched specifiers" {
   let render = (i, spec) => spec + args[i]
   assert_eq(format_args("%d %% %s %q", 3, render), "done % stwo %q extra")
   assert_eq(format_args("%% %s %%", 0, render), "%% %s %%")
+  assert_eq(inspect_symbol("Symbol(a'b\n)"), "Symbol(a\\'b\\n)")
   assert_eq(inspect_string("a'b\n"), "\"a'b\\n\"")
 }
 

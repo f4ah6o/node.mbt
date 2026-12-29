@@ -117,11 +117,11 @@ def prepare(archive, destination, tests):
             "fixtures/web-worker/typescript/entry.ts": "a937f5a9d19f4eb370fca107e9015c3c8ec01f564140edbc08dab94d4fd07ee7",
             "fixtures/web-worker/typescript/module.ts": "d053385cb21cf2b51d2b25bd3d5595dca509c6198d2c442451d606bb9787602d",
         })
-    if any(name.startswith(("test-async-loader-hooks-", "test-module-")) or name in {
-            "test-webworker-conditions.js", "test-common-wpt-webworker-error.js",
-            "test-require-symlink.js", "test-esm-symlink-main.js", "test-esm-symlink-type.js",
-            "test-require-resolve.js",
-            "test-require-resolve-opts-paths-relative.js"} for name in tests):
+    if any(spec.get("directory") in ("module-hooks", "es-module") or
+           name.startswith(("test-module-", "test-require-")) or name in {
+               "test-webworker-conditions.js", "test-common-wpt-webworker-error.js",
+               "test-package-map-cli.js",
+           } for name, spec in tests.items()):
         helpers.update(json.loads((HERE / "loader-fixtures.json").read_text()))
     if "test-worker-node-options.js" in tests:
         helpers["fixtures/spawn-worker-with-copied-env.js"] = (
@@ -434,6 +434,10 @@ def compare_measured_samples(name, references, candidates, console_time=False):
 
 
 def reviewed_flags(flags, spec):
+    if flags == ["--experimental-print-required-tla"]:
+        return spec.get("sha256") == "827f960903160e02dcfb039608c4584fcac8c65cc66058de8a57f0aeb4d89f68"
+    if flags == ["--no-experimental-require-module"]:
+        return spec.get("sha256") == "8d0b212d09e7b449c0006f648a8adca3d01d8798c4b51f273f6e64f9cf635512"
     if flags == ["--preserve-symlinks"]:
         return spec.get("sha256") in {
             "d47dc6b08bf941816c019a915c8be01e57d9db888f9825cc9468560a8dbf1b2e",

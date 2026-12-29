@@ -2,6 +2,7 @@
 extern "js" fn bind(
   format : (String, Int32, (Int32, String) -> String) -> String,
   quote : (String) -> String,
+  symbol : (String) -> String,
   style : (String, FixedArray[String], FixedArray[String]) -> String,
   hex_color : (String) -> String,
   compare : (
@@ -21,14 +22,15 @@ extern "js" fn bind(
     (String, Int32, String, String, String, Int32, Bool) -> Unit,
   ) -> Unit,
 ) -> Unit =
-  #| (format, quote, style, hexColor, compare, scanArgs) => {
-  #|   globalThis.__nodeMbt.utilsCore = { format, quote, style, hexColor, compare, scanArgs };
+  #| (format, quote, symbol, style, hexColor, compare, scanArgs) => {
+  #|   globalThis.__nodeMbt.utilsCore = { format, quote, symbol, style, hexColor, compare, scanArgs };
   #| }
 
 ///|
 pub fn install() -> Unit {
   bind(
-    format_args, inspect_string, style_text, hex_color, deep_equal, scan_args,
+    format_args, inspect_string, inspect_symbol, style_text, hex_color, deep_equal,
+    scan_args,
   )
   install_codec()
   bind_inspect(inspect_rows, inspect_budget)

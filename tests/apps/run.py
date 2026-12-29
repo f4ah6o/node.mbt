@@ -26,9 +26,17 @@ SEMVER_TREE = "c81e85cf5638aa9c4eafc7b5f2afddfd26b65d44970b0ca5a237fb313410dbab"
 GROUPS = ("semver", "commander", "yaml", "tsc", "express", "ws", "hono", "prettier",
           "acorn", "marked", "eslint", "webpack", "fastify", "babel", "socketio", "axios",
           "terser", "postcss", "asar", "undici", "node-fetch", "react", "vue", "svelte", "protobuf",
-          "rollup", "mocha", "jiti", "vfs", "vfs-real", "vfs-dir", "vfs-zip", "linked", "kysely", "graphql", "hydrate", "router")
+          "rollup", "mocha", "jiti", "vfs", "vfs-real", "vfs-dir", "vfs-zip", "linked", "bindings", "mapped", "kysely", "graphql", "hydrate", "router")
 BUILD_GROUPS = ("tsc", "webpack", "babel", "terser", "postcss", "asar", "vue", "svelte", "protobuf",
                 "rollup", "kysely", "hydrate")
+BINDINGS = {
+    "react": ("react", "react-dom", "react-dom/server"),
+    "vue": ("@vue/compiler-sfc", "@vue/server-renderer"),
+    "grpc": ("@grpc/grpc-js", "@grpc/proto-loader"),
+    "tools": ("acorn", "postcss", "yaml", "commander"),
+    "compile": ("eslint", "@babel/core"),
+    "servers": ("fastify", "express"),
+}
 ENV = {"PATH": "", "LANG": "C.UTF-8", "TZ": "UTC", "NODE_DISABLE_COMPILE_CACHE": "1"}
 LISTEN = re.compile(rb"^LISTEN ([0-9]+)\n")
 TS_FLAGS = ("--pretty", "false", "--target", "ES2020", "--module", "nodenext",
@@ -353,6 +361,24 @@ def cases(semver, modules):
         ("tsc", ("--preserve-symlinks",), ("node_modules/.bin/tsc", "--version"), "", 0),
     ]:
         yield Case("linked", name, (*flags, *command), status, stdin=stdin)
+
+    # Exercise both namespace reflection and static imports of the same
+    # installed packages. These applications use no network or services.
+    for name, packages in BINDINGS.items():
+        entry = "bindings/names.mjs"
+        yield Case("bindings", name + "-names", (entry, *packages), files=(entry,))
+    for name in ("vue", "grpc"):
+        entry = f"bindings/{name}.mjs"
+        yield Case("bindings", name + "-named-imports", (entry,), files=(entry,))
+
+    # The map describes the symlinked package tree in this trial's cwd.
+    # Keep the logical paths so transitive requests stay in the same map.
+    for kind in ("mjs", "cjs"):
+        entry = f"mapped/app.{kind}"
+        mapping = "mapped/packages.json"
+        yield Case("mapped", kind, ("--no-warnings", "--preserve-symlinks",
+                                     "--experimental-package-map", mapping, entry),
+                   files=(entry, mapping))
 
     jiti = str(modules / "jiti/lib/jiti-cli.mjs")
     register = ("--no-deprecation", "--import", "jiti/register")
@@ -1074,6 +1100,9 @@ def main():
         parser.error("semver content mismatch, specify --semver with the original Node v26.15.0 tree")
     manifest = json.loads((HERE / "package.json").read_text())
     dependencies = {
+        "mapped": ("acorn", "postcss", "yaml"),
+        "bindings": ("vue", *(package for names in BINDINGS.values() for package in names
+                              if package != "react-dom/server")),
         "semver": (), "tsc": ("typescript",), "hono": ("hono", "@hono/node-server"),
         "webpack": ("webpack", "webpack-cli"), "babel": ("@babel/cli", "@babel/core", "@babel/preset-env"),
         "socketio": ("socket.io", "socket.io-client"),
