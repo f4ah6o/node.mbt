@@ -9,19 +9,28 @@ import { createRequire } from 'node:module';
 const [backend, mode, ...args] = process.argv.slice(2);
 const options = { emitExperimentalWarning: false };
 function createVolume() {
-  if (backend === 'memory') return vfs.create(options);
+  if (backend === 'memory' || backend === 'archive') return vfs.create(options);
   if (backend !== 'real') throw new Error('Unexpected backend');
   fs.mkdirSync('worktree');
   return vfs.create(new vfs.RealFSProvider('worktree'), options);
 }
-const volume = createVolume();
+let volume = createVolume();
+const members = [];
+const zip = backend === 'archive' ? createRequire(import.meta.url)('node:zlib') : null;
+function writeFile(file, bytes) {
+  if (backend !== 'archive') return volume.writeFileSync(file, bytes);
+  members.push(zip.ZipEntry.createSync(file.slice(1), Buffer.from(bytes), {
+    method: 'store',
+    modified: new Date('2024-06-01T12:00:00Z')
+  }));
+}
 function copy(source, dest) {
-  volume.mkdirSync(dest, { recursive: true });
+  if (backend !== 'archive') volume.mkdirSync(dest, { recursive: true });
   for (const item of fs.readdirSync(source, { withFileTypes: true })) {
     const filename = path.join(source, item.name),
       target = path.join(dest, item.name);
     if (item.isDirectory()) copy(filename, target);
-    else if (item.isFile()) volume.writeFileSync(target, fs.readFileSync(filename));
+    else if (item.isFile()) writeFile(target, fs.readFileSync(filename));
     else throw new Error('Unexpected non-regular package entry');
   }
 }
@@ -31,7 +40,7 @@ for (const name of packages) {
   copy(path.join('node_modules', name), '/node_modules/' + name);
 }
 if (mode === 'mixed') {
-  volume.writeFileSync(
+  writeFile(
     '/task.mjs',
     `
     import {parse} from 'acorn';
@@ -49,6 +58,19 @@ if (mode === 'mixed') {
     ]));
   `
   );
+}
+if (backend === 'archive') {
+  // Both mounts are virtual. The inner provider reads individual members
+  // by position through the outer provider's descriptor.
+  const storage = volume;
+  storage.writeFileSync('/application.zip', Buffer.concat([...zip.createZipArchiveSync(members)]));
+  const archive = zip.ZipFile.openSync(storage.mount() + '/application.zip');
+  volume = vfs.create(new vfs.ZipProvider(archive), options);
+  process.once('exit', () => {
+    volume.unmount();
+    archive.closeSync();
+    storage.unmount();
+  });
 }
 const root = volume.mount();
 const entry = path.join(

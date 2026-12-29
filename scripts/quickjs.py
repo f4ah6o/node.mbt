@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 from quickjs_async import adapt_async
 from quickjs_dates import adapt_dates
+from quickjs_json import adapt_json
 from quickjs_strings import adapt_strings
 from quickjs_utilities import adapt_utilities
 from quickjs_worker import adapt_worker
@@ -17,6 +18,8 @@ def adapt(before, after):
         raise SystemExit("QuickJS source changed; recheck the adaptation for " + before[:60])
     source = source.replace(before, after)
 
+
+adapt_json(adapt)
 
 # Match V8/Node.js single-line native function toString format so intrinsic
 # constructor checks (e.g. DSH json-schema.ts hasIntrinsicConstructor) match.
@@ -249,12 +252,18 @@ int nm_qjs_cjs_reentry(JSContext *ctx, JSValueConst name)
     return m->status == JS_MODULE_STATUS_EVALUATING;
 }
 
-int nm_qjs_has_module(JSContext *ctx, JSValueConst name, int evaluating)
+int nm_qjs_has_module(JSContext *ctx, JSValueConst name, int evaluating, JSValueConst type)
 {
     JSAtom atom = JS_ValueToAtom(ctx, name);
     if (atom == JS_ATOM_NULL)
         return -1;
-    JSModuleDef *m = js_find_loaded_module(ctx, atom);
+    JSAtom kind = JS_ATOM_NULL;
+    if (!JS_IsUndefined(type) && (kind = JS_ValueToAtom(ctx, type)) == JS_ATOM_NULL) {
+        JS_FreeAtom(ctx, atom);
+        return -1;
+    }
+    JSModuleDef *m = nm_find_typed_module(ctx, atom, kind);
+    JS_FreeAtom(ctx, kind);
     int found = m && (!evaluating || (!m->init_func && m->status == JS_MODULE_STATUS_EVALUATING));
     JS_FreeAtom(ctx, atom);
     return found;
@@ -291,14 +300,81 @@ int nm_qjs_sync_exports(JSContext *ctx, JSValueConst name, JSValueConst obj,
 }
 
 static JSValue js_dynamic_import_job(JSContext *ctx,""")
-# Never evaluate the graph recursively in this callback. The loader
-# schedules evaluation and handles both outcomes of its promise.
-adapt("    JS_EnqueueJob(ctx, js_dynamic_import_job, 5, args);", """
+# Node's synchronous hooks run during import(), including a recursive
+# resolve of static dependencies. Only evaluation belongs in a job: calling
+# js_evaluate_module() again from its own stack is invalid. Transfer a
+# retained module value (or the thrown exception) to the pending job.
+adapt("""static void JS_LoadModuleInternal(JSContext *ctx, const char *basename,
+                                  const char *filename,
+                                  JSValueConst *resolving_funcs,
+                                  JSValueConst attributes)
+{
+    JSValue evaluate_promise;
+    JSModuleDef *m;
+    JSValue ret, err, func_obj, evaluate_resolving_funcs[2];
+    JSValueConst func_data[3];
+
+    m = js_host_resolve_imported_module(ctx, basename, filename, attributes);
+    if (!m)
+        goto fail;
+
+    if (js_resolve_module(ctx, m) < 0) {
+        js_free_modules(ctx, JS_FREE_MODULE_NOT_RESOLVED);
+        goto fail;
+    }
+""", """
+static JSModuleDef *nm_resolve_module(JSContext *ctx, const char *basename,
+                                      const char *filename, JSValueConst attributes)
+{
+    JSModuleDef *m = js_host_resolve_imported_module(ctx, basename, filename, attributes);
+    if (m && js_resolve_module(ctx, m) < 0) {
+        js_free_modules(ctx, JS_FREE_MODULE_NOT_RESOLVED);
+        return NULL;
+    }
+    return m;
+}
+
+static void nm_evaluate_module(JSContext *ctx, JSModuleDef *m, JSValueConst *resolving_funcs)
+{
+    JSValue evaluate_promise;
+    JSValue ret, err, func_obj, evaluate_resolving_funcs[2];
+    JSValueConst func_data[3];
+    if (!m)
+        goto fail;
+""")
+adapt("""    JS_LoadModuleInternal(ctx, basename, filename,
+                          (JSValueConst *)resolving_funcs, JS_UNDEFINED);""",
+      """    JSModuleDef *m = nm_resolve_module(ctx, basename, filename, JS_UNDEFINED);
+    nm_evaluate_module(ctx, m, (JSValueConst *)resolving_funcs);""")
+adapt("static JSValue js_dynamic_import_job(JSContext *ctx,", """
+static JSValue nm_dynamic_evaluate(JSContext *ctx, int argc, JSValueConst *argv)
+{
+    if (JS_VALUE_GET_TAG(argv[2]) != JS_TAG_MODULE)
+        return JS_Call(ctx, argv[1], JS_UNDEFINED, 1, argv + 2);
+    nm_evaluate_module(ctx, JS_VALUE_GET_PTR(argv[2]), argv);
+    return JS_UNDEFINED;
+}
+
+static JSValue nm_dynamic_prepare(JSContext *ctx,""")
+adapt("""    JS_LoadModuleInternal(ctx, basename, filename,
+                          resolving_funcs, attributes);
+    JS_FreeCString(ctx, filename);""", """
+    JSModuleDef *m = nm_resolve_module(ctx, basename, filename, attributes);
+    JSValueConst args[3] = { resolving_funcs[0], resolving_funcs[1],
+                             m ? JS_NewModuleValue(ctx, m) : JS_GetException(ctx) };
+    int queued = JS_EnqueueJob(ctx, nm_dynamic_evaluate, 3, args);
+    JS_FreeValue(ctx, args[2]);
+    JS_FreeCString(ctx, filename);
+    if (queued < 0)
+        goto exception;""")
+adapt("""    /* cannot run JS_LoadModuleInternal synchronously because it would
+       cause an unexpected recursion in js_evaluate_module() */
+    JS_EnqueueJob(ctx, js_dynamic_import_job, 5, args);""", """
     int handled = ctx->rt->nm_async_import ? ctx->rt->nm_async_import(ctx, args) : 0;
     if (handled < 0)
         goto nm_reject_import;
     if (!handled)
-        JS_EnqueueJob(ctx, js_dynamic_import_job, 5, args);
+        nm_dynamic_prepare(ctx, 5, args);
     extern JSValue nm_trace_dynamic_import(JSContext *, JSValueConst, JSValueConst, JSValueConst);
     ret = nm_trace_dynamic_import(ctx, promise, specifier_str, basename_val);
     JS_FreeValue(ctx, promise);
@@ -488,16 +564,47 @@ JSValue nm_qjs_require_facade(JSContext *ctx, JSModuleDef *m) {
 }
 """
 
-# The engine's module map is keyed solely by name. The host must also
-# validate a new import's type when it hits a previously loaded module.
+# A typed request can use the very same URL as a JavaScript request, even
+# inside one static import list. Keep the original URL for import.meta,
+# relative resolution, diagnostics and VFS invalidation. A retained atom
+# carries only the effective type, after any resolve hook override.
+adapt("    JS_FreeAtomRT(rt, m->module_name);",
+      "    JS_FreeAtomRT(rt, m->nm_import_type);\n    JS_FreeAtomRT(rt, m->module_name);")
+adapt("static JSModuleDef *js_find_loaded_module(JSContext *ctx, JSAtom name)\n{",
+      "static JSModuleDef *nm_find_typed_module(JSContext *ctx, JSAtom name, JSAtom type)\n{")
+adapt("static JSModuleDef *js_host_resolve_imported_module(JSContext *ctx,", """
+static JSModuleDef *js_find_loaded_module(JSContext *ctx, JSAtom name)
+{
+    return nm_find_typed_module(ctx, name, JS_ATOM_NULL);
+}
+static JSModuleDef *js_host_resolve_imported_module(JSContext *ctx,""")
 adapt("""    m = js_find_loaded_module(ctx, module_name);
     if (m) {
-        js_free(ctx, cname);""", """    m = js_find_loaded_module(ctx, module_name);
+        js_free(ctx, cname);""", """    JSAtom type = JS_ATOM_NULL;
+    extern int nm_import_type(JSContext *, const char *, JSValueConst, JSAtom *);
+    if (nm_import_type(ctx, cname, attributes, &type) < 0) {
+        JS_FreeAtom(ctx, module_name);
+        js_free(ctx, cname);
+        return NULL;
+    }
+    m = nm_find_typed_module(ctx, module_name, type);
     if (m) {
+        JS_FreeAtom(ctx, type);
         extern int nm_cached_import(JSContext *, const char *, JSValueConst);
         if (nm_cached_import(ctx, cname, attributes) < 0)
             m = NULL;
         js_free(ctx, cname);""")
+adapt("    if (!rt->u.module_loader_func) {",
+      "    if (!rt->u.module_loader_func) {\n        JS_FreeAtom(ctx, type);")
+adapt("""        m = rt->u.module_loader_func(ctx, cname, rt->module_loader_opaque);
+    }
+    js_free(ctx, cname);""","""        m = rt->u.module_loader_func(ctx, cname, rt->module_loader_opaque);
+    }
+    if (m)
+        m->nm_import_type = type;
+    else
+        JS_FreeAtom(ctx, type);
+    js_free(ctx, cname);""")
 
 # A sync module evaluation consumes its own rejected promise and forwards
 # the error to the importer's promise. Without the handled notification a
@@ -557,6 +664,7 @@ adapt("    BOOL has_tla : 8; /* true if func_obj contains await */", """
     uint64_t nm_visit;
     size_t *nm_tla_offsets;
     int nm_tla_count, nm_tla_size;
+    JSAtom nm_import_type;
     BOOL nm_retired : 8;
     BOOL nm_commonjs : 8;
     BOOL nm_cjs_hint : 8;
@@ -569,7 +677,7 @@ adapt("    BOOL has_tla : 8; /* true if func_obj contains await */", """
 # Keep existing graphs intact until context teardown, but do not offer
 # detached VFS definitions to the next import under the same path.
 adapt("        if (m->module_name == name)\n            return m;",
-      "        if (!m->nm_retired && m->module_name == name)\n            return m;")
+      "        if (!m->nm_retired && m->module_name == name && m->nm_import_type == type)\n            return m;")
 adapt("static int add_req_module_entry(JSContext *ctx, JSModuleDef *m,", """
 int nm_qjs_retired(JSModuleDef *m)
 {

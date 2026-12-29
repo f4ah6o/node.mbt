@@ -80,6 +80,11 @@ jobs:
           readelf -d dist/node-mbt | tee build-out/node-mbt.readelf.txt
           ldd dist/node-mbt | tee build-out/node-mbt.ldd.txt
 
+      - name: Verify pending and rejected browser entries in an isolated realm
+        run: |
+          set -euo pipefail
+          "$NODE26" --test tests/browser/async_entry.cjs | tee build-out/browser-async-entry.log
+
       - name: Minimal environment smoke test and QuickJS exit teardown tests
         run: |
           set -euo pipefail

@@ -26,7 +26,7 @@ SEMVER_TREE = "c81e85cf5638aa9c4eafc7b5f2afddfd26b65d44970b0ca5a237fb313410dbab"
 GROUPS = ("semver", "commander", "yaml", "tsc", "express", "ws", "hono", "prettier",
           "acorn", "marked", "eslint", "webpack", "fastify", "babel", "socketio", "axios",
           "terser", "postcss", "asar", "undici", "node-fetch", "react", "vue", "svelte", "protobuf",
-          "rollup", "mocha", "jiti", "vfs", "vfs-real", "vfs-dir", "vfs-zip", "linked", "bindings", "mapped", "kysely", "graphql", "hydrate", "router")
+          "rollup", "mocha", "jiti", "vfs", "vfs-real", "vfs-dir", "vfs-zip", "vfs-archive", "linked", "bindings", "mapped", "sources", "kysely", "graphql", "hydrate", "router")
 BUILD_GROUPS = ("tsc", "webpack", "babel", "terser", "postcss", "asar", "vue", "svelte", "protobuf",
                 "rollup", "kysely", "hydrate")
 BINDINGS = {
@@ -342,6 +342,9 @@ def cases(semver, modules):
             yield Case(group, name, ("--experimental-vfs", entry, backend, *arguments),
                        status, stdin=stdin, files=(entry,))
 
+        yield Case("vfs-archive", name, ("--experimental-vfs", "--no-warnings", entry,
+                   "archive", *arguments), status, stdin=stdin, files=(entry,))
+
         if arguments[0] != "mixed":
             for group, source in (("vfs-dir", "app tree"), ("vfs-zip", "app bundle")):
                 yield Case(group, name, ("--experimental-vfs", "--no-warnings",
@@ -379,6 +382,17 @@ def cases(semver, modules):
         yield Case("mapped", kind, ("--no-warnings", "--preserve-symlinks",
                                      "--experimental-package-map", mapping, entry),
                    files=(entry, mapping))
+
+    # Run the published parsers on UTF-8 data read through the loader.
+    yield Case("sources", "content", ("--no-warnings", "--experimental-import-text", "sources/content.mjs"),
+               files=("sources/content.mjs",))
+    entry = "sources/entry.mjs?config=base%3A%20template%2Findex.mjs%0Acode%3A%20%27%22月と星%22%27#part"
+    yield Case("sources", "entry", ("--no-warnings", "--entry-url",
+                                    "--experimental-import-meta-resolve", entry, "extra"),
+               files=("sources/entry.mjs", "sources/template/render.mjs"))
+    yield Case("sources", "virtual", ("--no-warnings", "--experimental-loader", "./sources/loader.mjs",
+                                       "sources/virtual.mjs"),
+               files=("sources/loader.mjs", "sources/virtual.mjs"))
 
     jiti = str(modules / "jiti/lib/jiti-cli.mjs")
     register = ("--no-deprecation", "--import", "jiti/register")
@@ -716,7 +730,7 @@ def checked_reference(case, r):
     if case.group == "linked" and case.name == "tsc":
         if not re.fullmatch(r"Version [0-9]+\.[0-9]+\.[0-9]+\n", r["stdout"]):
             return "missing TypeScript version"
-    if case.group in ("vfs", "vfs-real", "vfs-dir", "vfs-zip", "linked"):
+    if case.group in ("vfs", "vfs-real", "vfs-dir", "vfs-zip", "vfs-archive", "linked"):
         if case.name == "yaml" and json.loads(r["stdout"]) != {"rows": [200, "二", False]}:
             return "the CLI did not parse the input document"
         if case.name == "yaml-usage" and "unknown" not in r["stderr"]:
@@ -1101,6 +1115,7 @@ def main():
     manifest = json.loads((HERE / "package.json").read_text())
     dependencies = {
         "mapped": ("acorn", "postcss", "yaml"),
+        "sources": ("acorn", "marked", "postcss", "yaml"),
         "bindings": ("vue", *(package for names in BINDINGS.values() for package in names
                               if package != "react-dom/server")),
         "semver": (), "tsc": ("typescript",), "hono": ("hono", "@hono/node-server"),
@@ -1113,6 +1128,7 @@ def main():
         "rollup": ("@rollup/wasm-node",),
         "vfs": ("acorn", "commander", "yaml"),
         "vfs-real": ("acorn", "commander", "yaml"),
+        "vfs-archive": ("acorn", "commander", "yaml"),
         "vfs-dir": ("acorn", "yaml"),
         "vfs-zip": ("acorn", "yaml"),
         "linked": ("acorn", "typescript", "yaml"),

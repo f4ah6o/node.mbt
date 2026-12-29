@@ -104,7 +104,24 @@ CommonJS を ESM からインポートすると、`default` と `"module.exports
 リンク中に作成された CommonJS モジュールは `require.cache` に `loaded: false` で現れます。
 先に別の依存先から `require()` された場合も同じレコードで一度だけ実行します。
 
+### テキストと JSON のインポート
+
+`--experimental-import-text` を指定すると、ファイルと `data:` URL を UTF-8 のテキストとして読み込めます。
+例えば `import body from './page.html' with { type: 'text' }` で内容が文字列になります。
+同じ JSON ファイルに対して `type: 'json'` を指定すれば解析結果を、`type: 'text'` を指定すれば元のテキストを取得できます。
+キャッシュは解決後の URL と型の組み合わせで共有し、同じファイルを異なる型で読み込んでも混同しません。
+動的な `import()` では、同期フックの解決と読み込みが呼び出し中に行われ、モジュール本体はその後に評価されます。
+
+`data:` URL はモジュール、`fetch`、Web Worker で同じバイト列にデコードします。
+クエリはデータに含め、フラグメントを除きます。パーセントエスケープをバイトに戻してから、
+必要に応じて Base64 をデコードします。
+
 ### フックとパッケージ解決
+
+`module.register()` の読み込みフックで独自の URL スキームを扱えます。
+フックの返す `ArrayBuffer` とビューの基になるバッファは、転送可能な場合に呼び出し元へ転送されます。
+転送元でも使うバッファは `markAsUntransferable()` で指定します。
+共有バッファは `SharedArrayBuffer` のまま渡す場合とビューを渡す場合で転送の可否が変わります。
 
 `--experimental-package-map=map.json` で、ファイルの位置に応じてパッケージ名ごとの
 依存先を指定できます。最初のパッケージ解決時にマップを読み込みます。

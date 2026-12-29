@@ -17,6 +17,7 @@ ENV = {"LANG": "C.UTF-8", "TZ": "UTC", "PATH": "", "NODE_DISABLE_COMPILE_CACHE":
 
 
 FLAGS = {
+    "data-processing.mjs": ["--expose-internals"],
     "gc-observer.mjs": ["--expose-gc", "--no-warnings"],
     "test-performance-gc.js": ["--expose-gc", "--no-warnings"],
     "eventsource.mjs": ["--experimental-eventsource", "--no-warnings"],

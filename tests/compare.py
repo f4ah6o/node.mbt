@@ -1043,9 +1043,11 @@ async function main() {
   // B08: spawnSync multibyte UTF-8 boundary (Japanese + emoji)
   {
     const ok = spawnSync(process.execPath, ['-e', "process.stdout.write('あ'.repeat(10))"], { maxBuffer: 30, encoding: 'utf8' })
-    const ov = spawnSync(process.execPath, ['-e', "process.stdout.write('あ'.repeat(10))"], { maxBuffer: 29, encoding: 'utf8' })
+    // Keep overflowing children alive until spawnSync enforces the limit,
+    // as in B04/B05. Otherwise the signal races a natural exit.
+    const ov = spawnSync(process.execPath, ['-e', "process.stdout.write('あ'.repeat(10));setInterval(()=>{},1000)"], { maxBuffer: 29, encoding: 'utf8' })
     const emOk = spawnSync(process.execPath, ['-e', "process.stdout.write('😀'.repeat(5))"], { maxBuffer: 20, encoding: 'utf8' })
-    const emOv = spawnSync(process.execPath, ['-e', "process.stdout.write('😀'.repeat(5))"], { maxBuffer: 19, encoding: 'utf8' })
+    const emOv = spawnSync(process.execPath, ['-e', "process.stdout.write('😀'.repeat(5));setInterval(()=>{},1000)"], { maxBuffer: 19, encoding: 'utf8' })
     out.push(`B08-ok err=${fmtErr(ok.error)} chars=${ok.stdout.length}`)
     out.push(`B08-ov err=${fmtErr(ov.error)} sig=${ov.signal}`)
     out.push(`B08-emoji-ok err=${fmtErr(emOk.error)} eq=${emOk.stdout === '😀'.repeat(5)}`)
@@ -1072,7 +1074,7 @@ async function main() {
   }
   // B11: custom killSignal with maxBuffer overflow
   {
-    const ss = spawnSync(process.execPath, ['-e', "process.stdout.write('x'.repeat(65536))"], { maxBuffer: 16, killSignal: 'SIGKILL' })
+    const ss = spawnSync(process.execPath, ['-e', "process.stdout.write('x'.repeat(65536));setInterval(()=>{},1000)"], { maxBuffer: 16, killSignal: 'SIGKILL' })
     out.push(`B11 err=${fmtErr(ss.error)} sig=${ss.signal}`)
   }
   // B12: spawn ignores maxBuffer
@@ -1561,12 +1563,55 @@ for case in ("diagnostics", "iterators", "namespace", "shadow", "tla",
         "__flags__": ["--no-experimental-require-module", "--no-warnings"] if case == "diagnostics" else [],
     }
 for case in ("tla-locations", "trace", "trace-options", "inline", "inline-scope",
-             "package-map", "package-map-errors", "package-map-options"):
+             "package-map", "package-map-errors", "package-map-options", "json-errors", "hook-results",
+             "entry-url", "entry-error"):
     CASES["resolution"]["module-" + case] = {
         "main.cjs": (ROOT / "tests/loader" / ("module-" + case + ".cjs")).read_text(encoding="utf-8"),
         "__flags__": ["--experimental-print-required-tla"] if case == "tla-locations" else [],
         "__timeout__": 30,
     }
+for case in ("types", "bytes", "order", "options"):
+    for enabled in ((False, True) if case in ("types", "bytes") else (case == "order",)):
+        suffix = "-text" if enabled else ""
+        CASES["resolution"]["module-import-" + case + suffix] = {
+            "main.cjs": (ROOT / "tests/loader" / ("module-import-" + case + ".cjs")).read_text(encoding="utf-8"),
+            "__flags__": ["--no-warnings", *(["--experimental-import-text"] if enabled else [])],
+            "__timeout__": 30,
+        }
+for case, fixture, flags in (
+    ("meta", "meta-resolve", ["--expose-internals"]),
+    ("meta-resolve", "meta-resolve", ["--expose-internals", "--experimental-import-meta-resolve"]),
+    ("nested-hooks", "nested-hooks", ["--no-warnings"]),
+):
+    CASES["resolution"]["module-" + case] = {
+        "main.mjs": (ROOT / "tests/loader" / ("module-" + fixture + ".mjs")).read_text(encoding="utf-8"),
+        "__flags__": flags,
+    }
+for mode in ("sync", "async"):
+    CASES["resolution"]["module-source-" + mode] = {
+        "main.mjs": (ROOT / "tests/loader/module-source-context.mjs").read_text(encoding="utf-8"),
+        "__flags__": ["--no-warnings"],
+        "__args__": [mode],
+    }
+for mode in ("direct", "chain"):
+    CASES["resolution"]["module-forward-" + mode] = {
+        "main.mjs": (ROOT / "tests/loader/module-forward-arguments.mjs").read_text(encoding="utf-8"),
+        "__flags__": ["--no-warnings"],
+        "__args__": [mode],
+    }
+CASES["resolution"]["module-format-hints"] = {
+    "main.mjs": (ROOT / "tests/loader/module-format-hints.mjs").read_text(encoding="utf-8"),
+    "__flags__": ["--no-warnings"],
+    "__timeout__": 30,
+}
+CASES["resolution"]["module-url-formats"] = {
+    "main.cjs": (ROOT / "tests/loader/module-url-formats.cjs").read_text(encoding="utf-8"),
+    "__flags__": ["--expose-internals"],
+}
+CASES["resolution"]["module-internal-exports"] = {
+    "main.cjs": (ROOT / "tests/loader/module-internal-exports.cjs").read_text(encoding="utf-8"),
+    "__flags__": ["--expose-internals"],
+}
 for mode in ("plain", "source-maps"):
     CASES["resolution"]["module-export-diagnostics-" + mode] = {
         "main.cjs": (ROOT / "tests/loader/module-export-diagnostics.cjs").read_text(encoding="utf-8"),
@@ -1586,9 +1631,10 @@ CASES["resolution"]["module-run-main"] = {
 }
 CASES["typescript"] = runpy.run_path(str(ROOT / "tests/loader/typescript.py"))["CASES"]
 CASES["hooks"] = runpy.run_path(str(ROOT / "tests/loader/hooks.py"))["CASES"]
-for name in ("thread", "order", "validation", "commonjs", "warnings", "flags", "outcome"):
+for name in ("thread", "order", "validation", "commonjs", "warnings", "flags", "outcome",
+             "binary", "assertions", "ownership"):
     flags = ["--no-warnings", "--conditions=custom"] if name in ("thread", "validation") else []
-    if name == "order":
+    if name in ("order", "binary", "ownership"):
         flags = ["--no-warnings"]
     CASES["hooks"]["async-" + name] = {
         "main.cjs": (ROOT / "tests/loader" / ("async-" + name + ".cjs")).read_text(encoding="utf-8"),

@@ -21,6 +21,13 @@ JSValue nm_trace_dynamic_import(JSContext *ctx, JSValueConst promise,
   (void)basename;
   return JS_DupValue(ctx, promise);
 }
+int nm_import_type(JSContext *ctx, const char *name, JSValueConst attributes, JSAtom *out) {
+  (void)ctx;
+  (void)name;
+  (void)attributes;
+  *out = JS_ATOM_NULL;
+  return 0;
+}
 int nm_cached_import(JSContext *ctx, const char *name, JSValueConst attributes) {
   (void)ctx;
   (void)name;

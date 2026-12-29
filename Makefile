@@ -166,7 +166,7 @@ endif
 
 # Ensure ordering matches original bootstrap expectations where crypto/zlib/intl/tls precede http/web/loader
 JS_LIB_FULL := lib/buffer.js lib/events.js lib/path.js lib/process.js lib/warnings.js lib/timers.js lib/trace_events.js \
-	lib/async_hooks.js lib/domain.js lib/utilities.js lib/stream.js \
+	lib/async_hooks.js lib/domain.js lib/utilities.js lib/data_url.js lib/stream.js \
 	$(if $(filter 1,$(NM_FEAT_TLS)),lib/crypto.js lib/crypto_stream.js lib/webcrypto.js,) lib/readline.js \
 	$(if $(filter 1,$(NM_FEAT_ZLIB)),lib/zlib.js lib/zlib_iter.js,) lib/fs.js lib/vfs_real.js lib/vfs.js \
 	$(if $(filter 1,$(NM_FEAT_ZLIB)),lib/zip.js,) lib/stream_iter.js \
@@ -201,7 +201,7 @@ deps: $(if $(filter 1,$(NM_FEAT_WASM)),$(WASM_LIB),) .deps/ready .deps/node-v26.
 build dist:
 	mkdir -p $@
 
-build/quickjs.c: .deps/ready scripts/quickjs.py scripts/quickjs_dates.py scripts/quickjs_async.py scripts/quickjs_utilities.py scripts/quickjs_dispose.py scripts/quickjs_worker.py scripts/quickjs_wasm.py scripts/quickjs_strings.py | build
+build/quickjs.c: .deps/ready scripts/quickjs.py scripts/quickjs_dates.py scripts/quickjs_async.py scripts/quickjs_utilities.py scripts/quickjs_dispose.py scripts/quickjs_worker.py scripts/quickjs_wasm.py scripts/quickjs_strings.py scripts/quickjs_json.py | build
 	python3 scripts/quickjs.py $(QJS)/quickjs.c $@
 
 build/qjs-quickjs.o: build/quickjs.c build/flags.stamp
@@ -394,7 +394,7 @@ test: all
 .PHONY: browser
 browser: build/node-mbt.browser.js
 
-build/node-mbt.browser.js: build/runtime.js scripts/browser.py lib/browser.js lib/browser_fs.js lib/buffer.js lib/events.js lib/path.js lib/options.js lib/hooks.js lib/modules/helpers.js lib/loader.js
+build/node-mbt.browser.js: build/runtime.js scripts/browser.py lib/browser.js lib/browser_fs.js lib/data_url.js lib/buffer.js lib/events.js lib/path.js lib/options.js lib/hooks.js lib/modules/helpers.js lib/loader.js
 	python3 scripts/browser.py
 
 .PHONY: test-core test-js test-apps upstream-deps test-upstream

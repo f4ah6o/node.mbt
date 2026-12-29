@@ -120,9 +120,15 @@ def prepare(archive, destination, tests):
     if any(spec.get("directory") in ("module-hooks", "es-module") or
            name.startswith(("test-module-", "test-require-")) or name in {
                "test-webworker-conditions.js", "test-common-wpt-webworker-error.js",
-               "test-package-map-cli.js",
+               "test-package-map-cli.js", "test-data-url.js",
            } for name, spec in tests.items()):
         helpers.update(json.loads((HERE / "loader-fixtures.json").read_text()))
+    elif "test-stream-preprocess.js" in tests:
+        # This stream fixture also uses the loader's UTF-8 input pair
+        # when the test is run on its own or in a stream-only selection.
+        fixtures = json.loads((HERE / "loader-fixtures.json").read_text())
+        for path in ("fixtures/file-to-read-with-bom.txt", "fixtures/file-to-read-without-bom.txt"):
+            helpers[path] = fixtures[path]
     if "test-worker-node-options.js" in tests:
         helpers["fixtures/spawn-worker-with-copied-env.js"] = (
             "d136082c8554385b26ca5f9841e4304d169c6efe8e438b67e8214cf29fc1f090")
@@ -433,7 +439,60 @@ def compare_measured_samples(name, references, candidates, console_time=False):
     return result("PASS", matches[0], 0)
 
 
+# A relative CLI preload is executed before the test itself. Bind each
+# reviewed flag pair to the exact official source and its local fixture.
+LOADER_PRELOADS = {
+    "259eb657e8327a2173279c70196fa6a32bb688841a33977427bc8b8c7dbf0cfc":
+        ("--import", "assertionless-json-import.mjs"),
+    "6a0ab17bb5d49f102d1efc9929816c33608bb99290f3277c36cd0fefb1ce2d36":
+        ("--experimental-loader", "example-loader.mjs"),
+    "ed74ed56064c2c14a731ebbf44e37a764f522dd3b13651dee5e164296fee4577":
+        ("--experimental-loader", "loader-with-custom-condition.mjs"),
+    "00c209710d6aa058b1dfc4bc886fb5bc02b92e4c0e78c4625b92548570b19c2c":
+        ("--experimental-loader", "loader-with-dep.mjs"),
+    "3e4e07f1c2035d37b405fe7eb31aa873950c42a08aad86dac44113554fb18488":
+        ("--experimental-loader", "hooks-custom.mjs"),
+    "68b95c3e99c865c32bf0dd38652b8ce0f8755ffe23eb20727d69f44b4abc8ae5":
+        ("--experimental-loader", "loader-invalid-format.mjs"),
+    "c6c5102c56db01e7dacc5010d45fc5c93948f8cf6775e66b2ae40c9fb1a49a4d":
+        ("--experimental-loader", "loader-invalid-url.mjs"),
+    "1c6703ee27de860f9b0cb954c2662248be7b1b78907f8a4feb629e5d24a66cfe":
+        ("--experimental-loader", "string-sources.mjs"),
+    "5f8a61b6a05f12c1cdddd903bac9cb94c5899c606b81ed8c4decafdc410869ff":
+        ("--experimental-loader", "preset-cjs-source.mjs"),
+    "8e1fb88b2ec3ca9cdebd4037ca565368db69abd977756833dbefca1d0000db1d":
+        ("--experimental-loader", "hooks-custom.mjs"),
+    "93a8236e1f6c883dc7b1f4f8895e1d01b82c3ae9974593a71537e9a4d62b3519":
+        ("--import", "builtin-named-exports.mjs"),
+    "3382c8a769b4a47939edbbb82fc8440ba36c22de75ea3ff72c53625177a1af15":
+        ("--experimental-loader", "not-found-assert-loader.mjs"),
+    "a7251accaf04225e2577e5f0eeab1c92fdbf93cf649f7a713d27b15836e7e82f":
+        ("--experimental-loader", "not-found-assert-loader.mjs"),
+    "12147544bd8a045acae9160509bd5818391d503465aba0bcdc11b1e277da559f":
+        ("--experimental-loader", "loader-shared-dep.mjs"),
+    "f3cd8d1436f97257bc7380acd8b343b7a4a227aa6e341884484f025a8d450420":
+        ("--experimental-loader", "loader-unknown-builtin-module.mjs"),
+}
+
+
 def reviewed_flags(flags, spec):
+    preload = LOADER_PRELOADS.get(spec.get("sha256"))
+    if preload:
+        flag, filename = preload
+        fixture = "es-module-loaders/" + filename
+        return (flags == [flag, "./test/fixtures/" + fixture] and
+                fixture in spec.get("project_fixtures", ()))
+    if flags == ["--expose-internals", "--no-async-context-frame"]:
+        return spec.get("sha256") == "43ee68d2c153acf9741f12d704592118d786dae9ddac758e91679b42ac21a605"
+    if flags == ["--experimental-import-meta-resolve"]:
+        return spec.get("sha256") in (
+            "3a6938c5250045d69e85725502821200a3d045911581f6a55b2be48ec0e9a6d3",
+            "3d3e6eaeee487d30181827dbcaa218c66c0f1bfa965181d7f0e547c1e3ed7ab6",
+        )
+    if flags == ["--experimental-import-text"]:
+        return spec.get("sha256") == "db4c84aa3f0169af3088bb31bd1600dd62a2c9c6cc53a619ffc0dab3b85069a4"
+    if flags == ["--expose-internals", "--experimental-import-text"]:
+        return spec.get("sha256") == "aa3e77c6f1fde17a125df4aab806f45a1cb73b8b9b27ec3ac8f5714e15a244e1"
     if flags == ["--experimental-print-required-tla"]:
         return spec.get("sha256") == "827f960903160e02dcfb039608c4584fcac8c65cc66058de8a57f0aeb4d89f68"
     if flags == ["--no-experimental-require-module"]:
@@ -483,7 +542,13 @@ def exercise(source, spec, opts):
                 # Some native runner tests assert location keys relative to the project root.
                 folders = spec.get("project_fixtures", ["copy"])
                 for subdir in ("common", *("fixtures/" + name for name in folders)):
-                    shutil.copytree(source.parents[1] / subdir, cwd / "test" / subdir)
+                    origin = source.parents[1] / subdir
+                    target = cwd / "test" / subdir
+                    if origin.is_file():
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(origin, target)
+                    else:
+                        shutil.copytree(origin, target)
             return run(executable, entry, cwd, spec.get("timeout", opts.timeout), flags, terminal,
                        spec.get("file_stdio", False))
         count = measured_sample_count(name, spec)
