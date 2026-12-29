@@ -307,3 +307,13 @@ test "coalesced chunk framing follows hexadecimal digit boundaries" {
   assert_eq(chunk_prefix(255), "ff\r\n")
   assert_eq(chunk_prefix(4294967296.0), "100000000\r\n")
 }
+
+///|
+test "agent keep-alive hints use the leading decimal run and an untruncated margin" {
+  assert_eq(idle_timeout(5000, "timeout=3; max=1", 1000), 2000)
+  assert_eq(idle_timeout(5000, "timeout=02 extra", 0.5), 1999.5)
+  assert_eq(idle_timeout(5000, "Timeout=2", 0), 5000)
+  assert_eq(idle_timeout(5000, "timeout=+2", 0), 5000)
+  assert_eq(idle_timeout(5000, "timeout=2147485", 2147484000), 1000)
+  assert_eq(idle_timeout(5000, "timeout=2", 2147484000), -1)
+}

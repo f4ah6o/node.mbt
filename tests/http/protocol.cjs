@@ -32,6 +32,11 @@ function created() {
 }
 
 const cases = {
+  'agent-options': require('./agent-options.cjs'),
+  'agent-origins': require('./agent-origins.cjs'),
+  'body-fragments': require('./body-fragments.cjs'),
+  'aborted-response': require('./aborted-response.cjs'),
+  'parser-sockets': require('./parser-sockets.cjs'),
   agent: require("./agent.cjs"),
   pool: require('./pool.cjs'),
   cancel: require('./cancel.cjs'),

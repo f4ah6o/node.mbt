@@ -33,3 +33,25 @@ network interface exists. The exit status is nonzero for any result other than
 PASS, including failed reference runs. To investigate a single program, add
 `--case test-http-response-cork.js` and use a different output file. Keep
 the first run and any retries separate.
+
+## HTTP/2 streams, sessions and compatibility API
+
+The HTTP/2 suite uses the same guest controls and comparison logic.
+It covers the compatibility API, ordered headers, informational responses,
+trailers, flow control, server push, rejection handling, PING callbacks,
+stream ID exhaustion, resets and session teardown. Its separate manifest is `tests/http2/upstream-isolated.json`. Prepare a new
+tree on the build machine.
+
+```sh
+python3 tests/http/run_isolated.py --suite http2 \
+  --prepare .deps/node-v26.15.0.tar.xz --tree /tmp/http2-tests
+```
+
+Copy the HTTP/2 tree and manifest alongside the same runners and executables
+as above. In the unprivileged guest, run the following command. These tests
+use cleartext HTTP/2 over loopback and require no TLS credentials.
+
+```sh
+python3 -B tests/http/run_isolated.py --suite http2 --tree /tmp/http2-tests \
+  --node /usr/bin/node --runtime dist/node-mbt --out /tmp/http2-results.json
+```

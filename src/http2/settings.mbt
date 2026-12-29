@@ -167,8 +167,15 @@ fn field_error(
   if pseudo {
     let valid = match (kind, name) {
       ("response", ":status") => true
-      ("request", ":method" | ":path" | ":authority" | ":scheme" | ":protocol") =>
-        true
+      (
+        "request",
+        ":method"
+        | ":path"
+        | ":authority"
+        | ":scheme"
+        | ":protocol"
+        | ":status",
+      ) => true
       _ => false
     }
     if !valid {
