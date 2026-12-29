@@ -163,6 +163,23 @@ JSValue nm_trace_dynamic_import(JSContext *ctx, JSValueConst promise,
     return nm_call(ctx, "traceDynamicImport", 3, args);
 }
 
+// The host owns import-attribute semantics. Return an owned atom for the
+// additional key, or JS_ATOM_NULL for the ordinary JavaScript module map.
+int nm_import_type(JSContext *ctx, const char *name, JSValueConst attributes, JSAtom *out) {
+    JSValue args[] = { JS_NewString(ctx, name), attributes };
+    if (JS_IsException(args[0])) return -1;
+    JSValue type = nm_call(ctx, "esmImportType", 2, args);
+    JS_FreeValue(ctx, args[0]);
+    if (JS_IsException(type)) return -1;
+    if (JS_IsUndefined(type)) {
+        *out = JS_ATOM_NULL;
+        return 0;
+    }
+    *out = JS_ValueToAtom(ctx, type);
+    JS_FreeValue(ctx, type);
+    return *out == JS_ATOM_NULL ? -1 : 0;
+}
+
 int nm_cached_import(JSContext *ctx, const char *name, JSValueConst attributes) {
     JSValue args[] = { JS_NewString(ctx, name), attributes };
     if (JS_IsException(args[0])) return -1;
@@ -243,7 +260,7 @@ static JSModuleDef *load(JSContext *ctx, const char *name, void *opaque, JSValue
 }
 
 void nm_qjs_async_import(JSRuntime *rt, int (*hook)(JSContext *, JSValueConst *));
-int nm_qjs_has_module(JSContext *ctx, JSValueConst name, int evaluating);
+int nm_qjs_has_module(JSContext *ctx, JSValueConst name, int evaluating, JSValueConst type);
 
 static JSValue esm_package_hint(JSContext *ctx, JSValueConst *args) {
     ModuleStore *store = JS_GetContextOpaque(ctx) ? nm_modules(ctx) : NULL;
@@ -273,7 +290,8 @@ static JSValue enable_async_import(JSContext *ctx, JSValueConst self, int argc, 
 }
 
 static JSValue has_module(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
-    int loaded = nm_qjs_has_module(ctx, argv[0], argc > 1 && JS_ToBool(ctx, argv[1]));
+    int loaded = nm_qjs_has_module(ctx, argv[0], argc > 1 && JS_ToBool(ctx, argv[1]),
+                                   argc > 2 ? argv[2] : JS_UNDEFINED);
     return loaded < 0 ? JS_EXCEPTION : JS_NewBool(ctx, loaded);
 }
 

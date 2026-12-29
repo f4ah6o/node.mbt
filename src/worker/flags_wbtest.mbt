@@ -395,3 +395,23 @@ test "worker module trace validates the final mode before starting" {
     assert_eq(errors, ["invalid value for --trace-require-module"])
   }
 }
+
+///|
+test "worker text import can be enabled and disabled in order" {
+  for inherited in [false, true] {
+    let applied = []
+    let errors = []
+    let visible = worker_flags(
+      ["--experimental_import_text", "--no-experimental-import-text"],
+      inherited,
+      flag => applied.push(flag),
+      error => errors.push(error),
+      _ => (),
+    )
+    assert_eq(visible, 2)
+    assert_eq(applied, [
+      "--experimental-import-text", "--no-experimental-import-text",
+    ])
+    assert_eq(errors, [])
+  }
+}

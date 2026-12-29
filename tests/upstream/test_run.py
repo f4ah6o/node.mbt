@@ -251,6 +251,41 @@ class MeasuredWebWorkerTests(unittest.TestCase):
 
 
 class ReviewedFlagsTests(unittest.TestCase):
+    def test_preload_is_bound_to_script_and_project_fixture(self):
+        for digest, (option, name) in upstream_run.LOADER_PRELOADS.items():
+            relative = "es-module-loaders/" + name
+            flags = [option, "./test/fixtures/" + relative]
+            spec = {"sha256": digest, "project_fixtures": [relative]}
+            self.assertTrue(upstream_run.reviewed_flags(flags, spec))
+            self.assertFalse(upstream_run.reviewed_flags(flags, {"sha256": digest}))
+            self.assertFalse(upstream_run.reviewed_flags(flags, {**spec, "sha256": "0" * 64}))
+            self.assertFalse(upstream_run.reviewed_flags(flags + ["--no-warnings"], spec))
+            self.assertFalse(upstream_run.reviewed_flags([option, "./other.mjs"], spec))
+
+
+    def test_import_meta_resolve_is_bound_to_reviewed_scripts(self):
+        flags = ["--experimental-import-meta-resolve"]
+        for digest in (
+            "3a6938c5250045d69e85725502821200a3d045911581f6a55b2be48ec0e9a6d3",
+            "3d3e6eaeee487d30181827dbcaa218c66c0f1bfa965181d7f0e547c1e3ed7ab6",
+        ):
+            spec = {"sha256": digest}
+            self.assertTrue(upstream_run.reviewed_flags(flags, spec))
+            self.assertFalse(upstream_run.reviewed_flags(flags + ["--no-warnings"], spec))
+        self.assertFalse(upstream_run.reviewed_flags(flags, {"sha256": "0" * 64}))
+
+    def test_text_import_flags_and_source(self):
+        flag = "--experimental-import-text"
+        for flags, digest in [
+            ([flag], "db4c84aa3f0169af3088bb31bd1600dd62a2c9c6cc53a619ffc0dab3b85069a4"),
+            (["--expose-internals", flag], "aa3e77c6f1fde17a125df4aab806f45a1cb73b8b9b27ec3ac8f5714e15a244e1"),
+        ]:
+            spec = {"sha256": digest}
+            self.assertTrue(upstream_run.reviewed_flags(flags, spec))
+            self.assertFalse(upstream_run.reviewed_flags(flags + ["--no-warnings"], spec))
+            self.assertFalse(upstream_run.reviewed_flags(flags, {}))
+
+
     def test_preserve_symlinks_fixtures(self):
         approved = ["--preserve-symlinks"]
         self.assertFalse(upstream_run.reviewed_flags(approved, {}))

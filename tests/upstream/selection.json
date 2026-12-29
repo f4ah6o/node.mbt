@@ -1203,6 +1203,10 @@
     "group": "crypto",
     "sha256": "1dddb7c2810795978b03247690a41e33d1a8168a65c218cb085f6354dd24f07f"
   },
+  "test-data-url.js": {
+    "group": "module",
+    "sha256": "62d1f584517fb59f649801aaff42041d866dc0d3c627d1b5d418752d8374b48e"
+  },
   "test-dgram-abort-closed.js": {
     "group": "net",
     "sha256": "4cfe50956d5ba1fb5b882b325cc7eb621cc9b4ebc607b81ee7ae05be7388ccc0"
@@ -1610,6 +1614,15 @@
     "group": "process",
     "sha256": "f19056eed38398f1542c27a3fbdf7fb338ecbda7b45cd6e98d4d2891dd161dbf"
   },
+  "test-esm-assertionless-json-import.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "259eb657e8327a2173279c70196fa6a32bb688841a33977427bc8b8c7dbf0cfc",
+    "project_fixtures": [
+      "es-module-loaders/assertionless-json-import.mjs",
+      "experimental.json"
+    ]
+  },
   "test-esm-cjs-builtins.js": {
     "group": "module",
     "directory": "es-module",
@@ -1640,6 +1653,21 @@
     "directory": "es-module",
     "sha256": "6b08a42d1490fc6b1dee5c23f3022ae4288cef6d6f58a2d69ec00f88d2c33a54"
   },
+  "test-esm-data-urls.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "9a5d1cd1569c78b7cc8940d7f99861d65e67703f3edda5197ab4b79858c3e6d4"
+  },
+  "test-esm-dynamic-import-attribute.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "91598a2fa2c8c4988dc5945e6f813f42cde1f09484b7c707004cca1584b9dff4"
+  },
+  "test-esm-dynamic-import-attribute.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "e31c7edcf1420357bafcd347a276a81bd7c6743f34487ab37bbeacf53ba0547e"
+  },
   "test-esm-dynamic-import-commonjs.js": {
     "group": "module",
     "directory": "es-module",
@@ -1660,20 +1688,291 @@
     "directory": "es-module",
     "sha256": "4280cf065c3bf66419ce6fc2af0ca49741d7196485fcabc7e211b6c1b9e7a61b"
   },
+  "test-esm-example-loader.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "6a0ab17bb5d49f102d1efc9929816c33608bb99290f3277c36cd0fefb1ce2d36",
+    "project_fixtures": [
+      "es-module-loaders/example-loader.mjs",
+      "es-modules/test-esm-ok.mjs"
+    ]
+  },
   "test-esm-fs-promises.mjs": {
     "group": "fs",
     "directory": "es-module",
     "sha256": "07a3ced44e35489e5321eb92959220eba620cb0c36cb9c61de87f1a078126e51"
+  },
+  "test-esm-import-assertion-warning.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "a0831571522c8561d5d4024debcbd01f9d9d462f5dc2987195f187156ffc3901"
+  },
+  "test-esm-import-attributes-1.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "cf50b7c1504e044afedad9a86ceba5b67ee02981b9fc730637ef822293858b49"
+  },
+  "test-esm-import-attributes-2.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "8b4cbbb43b1b8256dbbc5af52c3d9667f09aabe00f28287eee62268697da9864"
+  },
+  "test-esm-import-attributes-3.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "2dc349be41be1a0db3f760bf81c29ce4a3f5cd786fd9da69db01d0d4bd6731a2"
+  },
+  "test-esm-import-attributes-errors.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "a05539e423e7701c76c39bca4dc9a327568ed7ff05dd72641934365314f1c186"
+  },
+  "test-esm-import-attributes-errors.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "7831c7231e5f5314e0c4d24c0e125ad23d8361f1931b8ff23ec08861061bab9c"
+  },
+  "test-esm-import-attributes-identity.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "24a780123e6b7c68592d262691e4be797fd9779f746c90e8681daeadc51d0855"
+  },
+  "test-esm-import-attributes-validation-text.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "aa3e77c6f1fde17a125df4aab806f45a1cb73b8b9b27ec3ac8f5714e15a244e1"
+  },
+  "test-esm-import-attributes-validation.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "cdfd8e3c651bb03fe816f6a94bded3d8bf0af759329f2f23cadab992343dc500"
+  },
+  "test-esm-import-json-named-export.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "bc9bc79ffb9594f5039ba355cc24af54bfa141e0d5f7c3bb376f8c20490ea1a1"
+  },
+  "test-esm-import-meta-main-eval.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "c571157085a96edfb11acae3811df3abbe0f1d7db29cf8e2c29a5381a4c55284"
+  },
+  "test-esm-import-meta-main.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "465636628afc9dcfb0dca42b255dbfc08b040303a961a278dce4b13694e466f6"
+  },
+  "test-esm-import-meta-resolve-hooks.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "3d3e6eaeee487d30181827dbcaa218c66c0f1bfa965181d7f0e547c1e3ed7ab6"
+  },
+  "test-esm-import-meta-resolve.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "3a6938c5250045d69e85725502821200a3d045911581f6a55b2be48ec0e9a6d3"
+  },
+  "test-esm-import-meta.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "1246a35cb73e37466f23656bb1ceb1b6244111395d9ec143805a1073e19f88a1"
+  },
+  "test-esm-import-text-disabled.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "e5c58214c6a7f03acd2fc83a78fa161d1fc4bbe5dd466f92b57b9bd5091bd8ac"
+  },
+  "test-esm-import-text.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "db4c84aa3f0169af3088bb31bd1600dd62a2c9c6cc53a619ffc0dab3b85069a4"
+  },
+  "test-esm-initialization.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "d69c4a7314aeabd0dd755600bc8cab22611db8b158a62a910f9d211e479a7af0"
+  },
+  "test-esm-invalid-data-urls.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "0f286267403b28d4ad8aba8fda31a50fba18592709ddf9480e6ca9ed886a6554"
+  },
+  "test-esm-invalid-pjson.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "aa590e83050fc25762bb53c1fb0b1d8af91e3d41bd5b9ed1fe697c39ec5ed28e"
+  },
+  "test-esm-json-cache.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "f429625a03f810c1cd32ef4a5ee504760c6a22f2c2fe3373d6c24bc10342ef1b"
+  },
+  "test-esm-json.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "facd7a819c4cc6734a2ad0d1d92a29e36f5ae81cd0a588ff83ddae03ea22ef20"
   },
   "test-esm-live-binding.mjs": {
     "group": "module",
     "sha256": "ac53519f54a712d81c14a061124823918fd6d164af54fc7079473a5d8db9f401",
     "directory": "es-module"
   },
+  "test-esm-loader-cache-clearing.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "407e7e5422c594eab51b8006f660823d6a96c450fc2b346ccca8c99d9886d705"
+  },
+  "test-esm-loader-chaining.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "95bfe9d9e887d003f05cf1f580e3222fd7ee794fee13dcd6b78b46a98e0a302f"
+  },
+  "test-esm-loader-custom-condition.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "ed74ed56064c2c14a731ebbf44e37a764f522dd3b13651dee5e164296fee4577",
+    "project_fixtures": [
+      "es-module-loaders/loader-with-custom-condition.mjs",
+      "es-modules/conditional-exports.mjs",
+      "node_modules/pkgexports/custom-condition.mjs",
+      "node_modules/pkgexports/package.json"
+    ]
+  },
+  "test-esm-loader-default-resolver.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "efde10d4484972644c1b8e4f2a0b19d358e1ca24a2ac79350599238610acea0c"
+  },
+  "test-esm-loader-dependency.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "00c209710d6aa058b1dfc4bc886fb5bc02b92e4c0e78c4625b92548570b19c2c",
+    "project_fixtures": [
+      "es-module-loaders/loader-dep.js",
+      "es-module-loaders/loader-with-dep.mjs",
+      "es-modules/test-esm-ok.mjs"
+    ]
+  },
+  "test-esm-loader-entry-url.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "09a7dc6c21e8faf3503076c2c6ed96bdab9c82f2468c2eb5a61ee5308e1528ed"
+  },
+  "test-esm-loader-event-loop.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "3e4e07f1c2035d37b405fe7eb31aa873950c42a08aad86dac44113554fb18488",
+    "project_fixtures": [
+      "es-module-loaders/hooks-custom.mjs",
+      "es-modules/stateful.mjs"
+    ]
+  },
+  "test-esm-loader-invalid-format.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "68b95c3e99c865c32bf0dd38652b8ce0f8755ffe23eb20727d69f44b4abc8ae5",
+    "project_fixtures": [
+      "es-module-loaders/loader-invalid-format.mjs",
+      "es-modules/test-esm-ok.mjs"
+    ]
+  },
+  "test-esm-loader-invalid-url.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "c6c5102c56db01e7dacc5010d45fc5c93948f8cf6775e66b2ae40c9fb1a49a4d",
+    "project_fixtures": [
+      "es-module-loaders/loader-invalid-url.mjs",
+      "es-modules/test-esm-ok.mjs"
+    ]
+  },
+  "test-esm-loader-mock.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "373aff6414920b3c4a5435e135baa7581dc25e66ac3cfaa72da7a35f18478e62"
+  },
+  "test-esm-loader-not-found.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "711184b823fa297cbe6b14728f402a2b232e7311fa1b662a064c8066b0ef853b"
+  },
+  "test-esm-loader-programmatically.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "a39d56144fcc02bd726894836050674185dcd840c849c8253ab52facdc45659b"
+  },
+  "test-esm-loader-resolve-type.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "a8b1756b5b70dd311ffe0320f127e5ea9207ef3550fac5dc319fad441794eef8"
+  },
+  "test-esm-loader-search.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "88f7ba9af1c68e8467d8e331a8d12e8eee1eb24d2f83aff662de1db72cd67869"
+  },
+  "test-esm-loader-spawn-promisified.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "98a884e08e75754eb4dc66ba837f6c3aa73bca506aac09e5e565ce376e8fac9f"
+  },
+  "test-esm-loader-stringify-text.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "1c6703ee27de860f9b0cb954c2662248be7b1b78907f8a4feb629e5d24a66cfe",
+    "project_fixtures": [
+      "es-module-loaders/string-sources.mjs"
+    ]
+  },
+  "test-esm-loader-text-format.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "cb80e17eeaeeabe022293624603668b766b5d1aa6ef5c2c5df9b73fcc7cbc8df"
+  },
+  "test-esm-loader-thenable.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "9b5745598f82181ee857515e5afc511bf3416b61c2e674ec27238a2d276c2a8a"
+  },
+  "test-esm-loader-with-source.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "5f8a61b6a05f12c1cdddd903bac9cb94c5899c606b81ed8c4decafdc410869ff",
+    "project_fixtures": [
+      "es-module-loaders/preset-cjs-source.mjs",
+      "es-modules/cjs-file.cjs"
+    ]
+  },
+  "test-esm-loader-with-syntax-error.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "fa44cfae6aa0d234351586811953c8d63357b48477c0ff8c2415f5f655981249"
+  },
+  "test-esm-loader.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "8e1fb88b2ec3ca9cdebd4037ca565368db69abd977756833dbefca1d0000db1d",
+    "project_fixtures": [
+      "es-module-loaders/hooks-custom.mjs",
+      "es-module-loaders/js-as-esm.js",
+      "es-modules/file.ext",
+      "es-modules/file.unknown",
+      "es-modules/stateful.mjs"
+    ]
+  },
   "test-esm-module-not-found-commonjs-hint.mjs": {
     "group": "module",
     "directory": "es-module",
     "sha256": "7222a2fbad891944694510786b90e7d7a929e295bebf3d974481da945dee3615"
+  },
+  "test-esm-named-exports.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "93a8236e1f6c883dc7b1f4f8895e1d01b82c3ae9974593a71537e9a4d62b3519",
+    "project_fixtures": [
+      "es-module-loaders/builtin-named-exports-loader.mjs",
+      "es-module-loaders/builtin-named-exports.mjs",
+      "es-modules/test-esm-ok.mjs"
+    ]
   },
   "test-esm-namespace.mjs": {
     "group": "module",
@@ -1725,6 +2024,22 @@
     "sha256": "dd04384b6b633a637b1c5165419a1c2713847afe5c13ef9912ae3c810df5df31",
     "directory": "es-module"
   },
+  "test-esm-preserve-symlinks-not-found-plain.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "3382c8a769b4a47939edbbb82fc8440ba36c22de75ea3ff72c53625177a1af15",
+    "project_fixtures": [
+      "es-module-loaders/not-found-assert-loader.mjs"
+    ]
+  },
+  "test-esm-preserve-symlinks-not-found.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "a7251accaf04225e2577e5f0eeab1c92fdbf93cf649f7a713d27b15836e7e82f",
+    "project_fixtures": [
+      "es-module-loaders/not-found-assert-loader.mjs"
+    ]
+  },
   "test-esm-preserve-symlinks.js": {
     "group": "module",
     "sha256": "556eb16d1cfdeb3828b05e363444a1b2448ac7e615f7524fbf50cec133cc0ef3",
@@ -1734,6 +2049,26 @@
     "group": "module",
     "directory": "es-module",
     "sha256": "af994a44febdeb16652db1f1f125f2b0fc2938b665406b931b8b9526a744704e"
+  },
+  "test-esm-register-deprecation.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "5cfc076aea4c4347d8f137074f9995f24b124a54c4fd266fa812a796a09ff6e3"
+  },
+  "test-esm-resolve-type.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "04d511ba5e7ffa303b9068749be4193bb0ba94d17e49dba632803af48b5919fd"
+  },
+  "test-esm-shared-loader-dep.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "12147544bd8a045acae9160509bd5818391d503465aba0bcdc11b1e277da559f",
+    "project_fixtures": [
+      "es-module-loaders/loader-dep.js",
+      "es-module-loaders/loader-shared-dep.mjs",
+      "es-modules/test-esm-ok.mjs"
+    ]
   },
   "test-esm-symlink-main.js": {
     "group": "module",
@@ -1754,6 +2089,16 @@
     "group": "module",
     "directory": "es-module",
     "sha256": "deaf0d9e5103a86b6de050d25ae23bc538dee2ee04f1e0162682b5b6ca62bd4a"
+  },
+  "test-esm-url-extname.js": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "57df5623512000e168b47bda85ff5a2204f2f306478313d9d1a243a343aa6041"
+  },
+  "test-esm-virtual-json.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "5b0fa82a89999b76235fbf08659181840b49a898884825a4c6a50ce6a89d6a6d"
   },
   "test-event-capture-rejections.js": {
     "group": "worker",
@@ -3859,6 +4204,14 @@
   "test-js-stream-call-properties.js": {
     "group": "net",
     "sha256": "63b5c53d93b37230aaedca3ff66ac9144268c0c4f2fcae5d339b25826c6831d4"
+  },
+  "test-loaders-unknown-builtin-module.mjs": {
+    "group": "module",
+    "directory": "es-module",
+    "sha256": "f3cd8d1436f97257bc7380acd8b343b7a4a227aa6e341884484f025a8d450420",
+    "project_fixtures": [
+      "es-module-loaders/loader-unknown-builtin-module.mjs"
+    ]
   },
   "test-messagechannel.js": {
     "group": "worker",
@@ -8785,6 +9138,14 @@
   "test-zlib-zip-raw-content.js": {
     "group": "zlib",
     "sha256": "f8852de864b7e51002c2e5530cdf328071c7a9669c61905e8feccfa536facc08"
+  },
+  "test-zlib-zip-sync.js": {
+    "group": "zlib",
+    "sha256": "99bc5dc09da8a57727f8a7cd8695ddd4311646efd39744f73988646dcd72977e"
+  },
+  "test-zlib-zip-vfs.js": {
+    "group": "zlib",
+    "sha256": "cc2c0361b4d475f281e1338ebf146ce1890629cfd1335a8e0a4fc0d6dfa983b2"
   },
   "test-zlib-zip-writable.js": {
     "group": "zlib",
