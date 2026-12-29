@@ -1536,7 +1536,7 @@ for name in ("arguments", "exit", "warnings", "environment", "redirect", "timezo
     }
 CASES["options"]["process-warnings"]["__flags__"] = ["--no-warnings"]
 CASES["options"]["process-environment"]["__node_options__"] = "--pending-deprecation --no-warnings"
-for mode in ("arguments", "invalid", "providers", "workers"):
+for mode in ("arguments", "invalid", "providers", "custom", "workers"):
     CASES["options"]["vfs-load-" + mode] = {
         "main.cjs": (ROOT / "tests/loader/vfs-load.cjs").read_text(encoding="utf-8"),
         "__args__": [mode],

@@ -182,6 +182,17 @@ python3 tests/fs/run.py --node "$NODE26" --runtime dist/node-mbt vfs-remount vfs
 
 パッケージと `node_modules` の上位探索はマウントのルートで終わります。CommonJS では別途グローバル検索も有効です。
 マウント解除後はその層の既存のモジュールを検索対象から外します。取得済みの名前空間やモジュール間の参照のため、QuickJS の旧モジュール定義はコンテキストの破棄まで保持します。
+
+`create(provider)` では `VirtualProvider` の独自実装や `MemoryProvider` のサブクラスもマウントできます。
+プロバイダーにはマウント内のパスが渡ります。たとえば `fs.readFileSync(root + '/data', 'utf8')` は
+`readFileSync('/data', 'utf8')` を呼びます。モジュール読み込みでは CommonJS が UTF-8 を指定し、
+ESM は符号化を指定せずにバイト列を読み取ります。パスやパッケージの検索結果はキャッシュされることがあります。
+解除時にそのマウントの CommonJS パスキャッシュも破棄します。
+
+```sh
+python3 tests/fs/run.py --node "$NODE26" --runtime dist/node-mbt vfs-custom-provider vfs-custom-fd vfs-custom-resolve
+```
+
 `RealFSProvider` は実ディレクトリをルートとするボリュームです。書き込みは実ファイルにも反映されます。
 ファイルを開いた後に名前が変わった場合も、元の記述子を使い続けます。
 メモリー上の変更を分離するときは、`ComposableProvider` の上層を `MemoryProvider` にして、下層に `RealFSProvider` を指定します。
@@ -337,6 +348,29 @@ python3 tests/compare.py --node "$NODE26" --out /tmp/node-mbt-sqlite.json sqlite
 `sessionStorage` は各実行環境のメモリ上にあります。
 `localStorage` を使う場合は `--localstorage-file` に専用の保存先を指定します。
 `--no-webstorage` で両方を無効にできます。
+
+## VM コンテキスト
+
+`node:vm` の通常のコンテキストは渡されたオブジェクトを保持します。
+`var` 宣言と組み込みのプロパティは内側にもあり、外側のオブジェクトとは
+削除や列挙の結果が異なる場合があります。内側からの読み取りには外側の
+継承プロパティも使えます。`in` と所有プロパティの検査では、外側の
+プロトタイプは検索しません。`let` と `const` はコンテキスト内の束縛です。
+スクリプトの終了後に呼ぶ関数やタイマーにも、同じオブジェクトの変更を反映します。
+`vm.constants.DONT_CONTEXTIFY` はこの仲介を使わない独立したグローバルを返します。
+
+`vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER` を指定した `Script` と
+`compileFunction` は、呼び出し元のコンテキストで Promise を作り、
+同じスレッドのメインローダーでモジュールを共有します。
+指定のない動的 import と任意のコールバックには従来のエラーコードを返します。
+WebAssembly を含むビルドでは、`codeGeneration.wasm: false` により
+新たなモジュールのコンパイルを禁止します。バイト列の検証と既にコンパイルした
+モジュールのインスタンス化は許可されます。利用可能な命令はメイン側の実装と同じです。
+
+`filename`、`lineOffset` と `columnOffset` を実行位置に反映します。
+`displayErrors` によるソース表示は、例外発生時に独自の `stack` getter を
+呼び出さずに処理します。内部フレーム、構文解析時の文言や列位置、
+V8 固有の機能には差があります。VM をアクセス制限の目的に使わないでください。
 
 ## 実行時の制約
 

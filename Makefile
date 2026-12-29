@@ -111,7 +111,7 @@ _NM_FLAGS_STAMP := $(shell mkdir -p build && printf 'PROFILE=%s\nNM_DUMP_LEAKS=%
 
 QJS_OBJ := $(addprefix build/qjs-,quickjs.o cutils.o dtoa.o libregexp.o libunicode.o)
 
-HOST_OBJ := build/host.o build/performance.o build/signals.o build/vm.o build/utilities.o \
+HOST_OBJ := build/host.o build/performance.o build/signals.o build/vm.o build/vm_global.o build/utilities.o \
 	build/dns.o build/child.o build/async_hooks.o build/dgram.o build/modules.o build/merve.o \
 	build/platform.o build/tty.o build/fs.o build/js_stream.o build/net.o build/buffer.o \
 	build/worker.o build/embedded.o
@@ -201,7 +201,7 @@ deps: $(if $(filter 1,$(NM_FEAT_WASM)),$(WASM_LIB),) .deps/ready .deps/node-v26.
 build dist:
 	mkdir -p $@
 
-build/quickjs.c: .deps/ready scripts/quickjs.py scripts/quickjs_dates.py scripts/quickjs_async.py scripts/quickjs_utilities.py scripts/quickjs_dispose.py scripts/quickjs_worker.py scripts/quickjs_wasm.py scripts/quickjs_strings.py scripts/quickjs_json.py | build
+build/quickjs.c: .deps/ready scripts/quickjs.py scripts/quickjs_vm.py scripts/quickjs_dates.py scripts/quickjs_async.py scripts/quickjs_utilities.py scripts/quickjs_dispose.py scripts/quickjs_worker.py scripts/quickjs_wasm.py scripts/quickjs_strings.py scripts/quickjs_json.py | build
 	python3 scripts/quickjs.py $(QJS)/quickjs.c $@
 
 build/qjs-quickjs.o: build/quickjs.c build/flags.stamp

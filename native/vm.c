@@ -13,8 +13,11 @@ typedef struct Deadline {
 
 static _Thread_local Deadline *active_deadline;
 
-void nm_qjs_vm_import_hook(JSRuntime *rt, JSValue (*hook)(JSContext *, int));
-int nm_qjs_vm_tag(JSContext *ctx, JSValueConst fn, int policy, JSAtom filename);
+void nm_qjs_vm_import_hook(JSContext *main, JSValue (*hook)(JSContext *, int));
+int nm_qjs_vm_tag(JSContext *ctx, JSValueConst fn, int policy, JSAtom filename,
+                  int32_t line_offset, int32_t column_offset);
+JSValue nm_qjs_vm_execute(JSContext *ctx, JSValue code, int *line, int *column);
+JSValue nm_set_stack_renderer(JSContext *, JSValueConst, int, JSValueConst *);
 
 static JSValue vm_before_import(JSContext *ctx, int policy) {
     JSValue arg = JS_NewInt32(ctx, policy);
@@ -26,12 +29,15 @@ static JSValue vm_configure_function(JSContext *ctx, JSValueConst self,
     int32_t policy;
     if (argc < 3) return JS_ThrowTypeError(ctx, "Missing function arguments");
     if (JS_ToInt32(ctx, &policy, args[1]) < 0) return JS_EXCEPTION;
+    int32_t line = 0, column = 0;
+    if ((argc > 3 && JS_ToInt32(ctx, &line, args[3]) < 0) ||
+        (argc > 4 && JS_ToInt32(ctx, &column, args[4]) < 0)) return JS_EXCEPTION;
     JSAtom filename = JS_ATOM_NULL;
     if (!JS_IsUndefined(args[2])) {
         filename = JS_ValueToAtom(ctx, args[2]);
         if (filename == JS_ATOM_NULL) return JS_EXCEPTION;
     }
-    int rc = nm_qjs_vm_tag(ctx, args[0], policy, filename);
+    int rc = nm_qjs_vm_tag(ctx, args[0], policy, filename, line, column);
     JS_FreeAtom(ctx, filename);
     return rc < 0 ? JS_EXCEPTION : JS_UNDEFINED;
 }
@@ -55,6 +61,9 @@ static JSValue vm_eval(JSContext *ctx, JSValueConst self, int argc, JSValueConst
     if (JS_ToUint32(ctx, &timeout, args[2]) < 0) return JS_EXCEPTION;
     int32_t policy = 0;
     if (argc > 7 && JS_ToInt32(ctx, &policy, args[7]) < 0) return JS_EXCEPTION;
+    int32_t line_offset = 0, column_offset = 0;
+    if ((argc > 8 && JS_ToInt32(ctx, &line_offset, args[8]) < 0) ||
+        (argc > 9 && JS_ToInt32(ctx, &column_offset, args[9]) < 0)) return JS_EXCEPTION;
     size_t length;
     const char *source = JS_ToCStringLen(ctx, &length, args[0]);
     if (!source) return JS_EXCEPTION;
@@ -74,11 +83,18 @@ static JSValue vm_eval(JSContext *ctx, JSValueConst self, int argc, JSValueConst
     if (timeout) active_deadline = &frame;
     JSValue result = JS_Eval(ctx, source, length, filename, flags);
     if (policy && !compile && !JS_IsException(result)) {
-        if (nm_qjs_vm_tag(ctx, result, policy, JS_ATOM_NULL) < 0) {
+        if (nm_qjs_vm_tag(ctx, result, policy, JS_ATOM_NULL, line_offset, column_offset) < 0) {
             JS_FreeValue(ctx, result);
             result = JS_EXCEPTION;
         } else {
-            result = JS_EvalFunction(ctx, result);
+            int line = 0, column = 0;
+            result = nm_qjs_vm_execute(ctx, result, &line, &column);
+            if (line && argc > 10 && JS_IsObject(args[10]) && !frame.interrupted) {
+                JSValue error = JS_GetException(ctx);
+                JS_SetPropertyStr(ctx, args[10], "line", JS_NewInt32(ctx, line));
+                JS_SetPropertyStr(ctx, args[10], "column", JS_NewInt32(ctx, column));
+                JS_Throw(ctx, error);
+            }
         }
     }
     if (timeout) active_deadline = frame.parent;
@@ -104,6 +120,14 @@ static JSValue vm_eval(JSContext *ctx, JSValueConst self, int argc, JSValueConst
 }
 
 void nm_qjs_disallow_dynamic_code(JSContext *ctx);
+int nm_vm_register_global(JSRuntime *rt);
+int nm_vm_contextify(JSContext *ctx, JSValueConst sandbox);
+
+static JSValue vm_contextify(JSContext *ctx, JSValueConst self, int argc, JSValueConst *args) {
+    if (argc < 1 || !JS_IsObject(args[0])) return JS_ThrowTypeError(ctx, "Invalid sandbox");
+    if (nm_vm_contextify(ctx, args[0]) < 0) return JS_EXCEPTION;
+    return JS_GetGlobalObject(ctx);
+}
 
 static JSValue vm_create(JSContext *ctx, JSValueConst self, int argc, JSValueConst *args) {
     JSContext *realm = JS_NewContext(JS_GetRuntime(ctx));
@@ -112,10 +136,10 @@ static JSValue vm_create(JSContext *ctx, JSValueConst self, int argc, JSValueCon
     if (argc && JS_ToBool(ctx, args[0])) nm_qjs_disallow_dynamic_code(realm);
     JSValue value = JS_NewObjectProto(ctx, JS_NULL);
     if (!JS_IsException(value)) {
-        JSValue global = JS_GetGlobalObject(realm);
-        JSValue run = JS_NewCFunction(realm, vm_eval, "runInContext", 4);
-        int rc = JS_SetPropertyStr(ctx, value, "global", global);
-        if (JS_IsException(run) || JS_SetPropertyStr(ctx, value, "run", run) < 0 || rc < 0) {
+        if (JS_SetPropertyStr(ctx, value, "global", JS_GetGlobalObject(realm)) < 0 ||
+            nm_bind(realm, value, "run", vm_eval, 4) < 0 ||
+            nm_bind(realm, value, "setStackRenderer", nm_set_stack_renderer, 3) < 0 ||
+            nm_bind(realm, value, "contextify", vm_contextify, 1) < 0) {
             JS_FreeValue(ctx, value);
             value = JS_EXCEPTION;
         }
@@ -125,8 +149,9 @@ static JSValue vm_create(JSContext *ctx, JSValueConst self, int argc, JSValueCon
 }
 
 int nm_install_vm(JSContext *ctx, JSValueConst host) {
+    if (nm_vm_register_global(JS_GetRuntime(ctx)) < 0) return -1;
     JS_SetInterruptHandler(JS_GetRuntime(ctx), should_interrupt, NULL);
-    nm_qjs_vm_import_hook(JS_GetRuntime(ctx), vm_before_import);
+    nm_qjs_vm_import_hook(ctx, vm_before_import);
     if (nm_bind(ctx, host, "vmConfigureFunction", vm_configure_function, 3) < 0) return -1;
     if (nm_bind(ctx, host, "vmCreate", vm_create, 1) < 0) return -1;
     return nm_bind(ctx, host, "vmEval", vm_eval, 4);
