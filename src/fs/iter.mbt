@@ -26,8 +26,8 @@ priv enum IterPhase {
 }
 
 ///|
-/// The byte budget is reserved when a write is submitted. Only bytes that
-/// actually reach the descriptor advance its position and result count.
+/// Queued writes reserve a byte range on submission. Their positions are
+/// consumed in order. Only successful bytes contribute to the result count.
 priv struct FileCursor {
   mut position : Double
   mut remaining : Double
@@ -104,6 +104,19 @@ fn FileCursor::reserve(
 }
 
 ///|
+/// Even a rejected async write consumes its reservation. Leave the position
+/// at the next range, accounting for any partial writes already recorded.
+fn FileCursor::reject(
+  self : FileCursor,
+  reserved : Double,
+  before : Double,
+) -> Unit {
+  if self.position >= 0.0 {
+    self.position += reserved - (self.written - before)
+  }
+}
+
+///|
 fn FileCursor::restore(self : FileCursor, count : Double) -> Unit {
   if self.remaining >= 0.0 {
     self.remaining += count
@@ -167,6 +180,7 @@ extern "js" fn bind_file_iter(
   written : (FileCursor) -> Double,
   status : (FileCursor) -> String,
   reserve : (FileCursor, Double, Bool) -> String,
+  reject : (FileCursor, Double, Double) -> Unit,
   restore : (FileCursor, Double) -> Unit,
   end_ : (FileCursor, Bool) -> String,
   fail : (FileCursor) -> Bool,
@@ -174,10 +188,10 @@ extern "js" fn bind_file_iter(
   idle : (FileCursor) -> Bool,
 ) -> Unit =
   #| (claim, unlock, create, amount, advance, position, remaining, written, status,
-  #|  reserve, restore, end, fail, settle, idle) => {
+  #|  reserve, reject, restore, end, fail, settle, idle) => {
   #|   globalThis.__nodeMbt.fsIterCore = {
   #|     claim, unlock, create, amount, advance, position, remaining, written, status,
-  #|     reserve, restore, end, fail, settle, idle
+  #|     reserve, reject, restore, end, fail, settle, idle
   #|   };
   #| }
 
@@ -194,6 +208,7 @@ fn install_file_iter() -> Unit {
     c => c.written,
     FileCursor::status,
     FileCursor::reserve,
+    FileCursor::reject,
     FileCursor::restore,
     FileCursor::end,
     FileCursor::fail,

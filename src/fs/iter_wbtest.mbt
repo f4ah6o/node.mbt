@@ -52,3 +52,20 @@ test "writer failures and failed synchronous attempts do not lose a reservation"
   assert_true(c.settle())
   assert_eq(c.position, 5.0)
 }
+
+///|
+test "a rejected write preserves subsequent offsets and the successful count" {
+  let c = FileCursor::new(2.0, 8.0, 8)
+  assert_eq(c.reserve(3.0, false), "")
+  assert_eq(c.reserve(2.0, false), "")
+  c.advance(1, false)
+  c.reject(3.0, 0.0)
+  assert_eq(c.position, 5.0)
+  assert_false(c.settle())
+  c.advance(2, false)
+  assert_false(c.settle())
+  assert_eq(c.position, 7.0)
+  assert_eq(c.written, 3.0)
+  assert_eq(c.remaining, 3.0)
+  assert_eq(c.end(true), "finish")
+}

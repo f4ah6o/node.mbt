@@ -49,6 +49,8 @@ def feature_flags(script):
         line = source.readline().strip()
     if line == '// Flags: --experimental-vfs':
         return ('--experimental-vfs',)
+    if line == '// Flags: --experimental-stream-iter --experimental-vfs':
+        return ('--experimental-stream-iter', '--experimental-vfs')
     if not line.startswith('// Flags: --experimental-stream-iter'):
         return ()
     flags = tuple(line[len('// Flags: '):].split())

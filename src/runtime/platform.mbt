@@ -28,38 +28,71 @@ fn parse_mask(mask : String) -> Int32 {
 }
 
 ///|
-fn terminal_colors(
-  force : String,
-  disabled : Bool,
-  term : String,
-  color_term : String,
-) -> Int32 {
-  if force != "unset" {
-    return match force {
-      "" | "1" | "true" => 4
-      "2" => 8
-      "3" => 24
-      _ => 1
-    }
-  }
-  if disabled || term == "dumb" {
-    return 1
-  }
-  if color_term == "truecolor" || color_term == "24bit" {
+/// Resolve a terminal name only after environment and platform overrides.
+/// Node checks truecolor and xterm-256 before folding the terminal name.
+fn terminal_colors(term : String, color_term : Bool) -> Int32 {
+  if term.contains("truecolor") {
     return 24
   }
-  if term.contains("256") {
+  if term.has_prefix("xterm-256") {
     return 8
   }
-  if color_term != "" ||
-    term.has_prefix("xterm") ||
-    term.has_prefix("screen") ||
-    term.has_prefix("ansi") ||
-    term.has_prefix("linux") ||
-    term.has_prefix("vt100") {
+  let name = term.to_lower()
+  match name {
+    "mosh" | "rxvt-unicode-24bit" | "terminator" | "xterm-kitty" => return 24
+    "eterm"
+    | "cons25"
+    | "console"
+    | "cygwin"
+    | "dtterm"
+    | "gnome"
+    | "hurd"
+    | "jfbterm"
+    | "konsole"
+    | "kterm"
+    | "mlterm"
+    | "putty"
+    | "st" => return 4
+    _ => ()
+  }
+  if color_term ||
+    name.contains("ansi") ||
+    name.contains("color") ||
+    name.contains("linux") ||
+    name.contains("direct") ||
+    name.has_prefix("rxvt") ||
+    name.has_prefix("screen") ||
+    name.has_prefix("xterm") ||
+    name.has_prefix("vt100") ||
+    name.has_prefix("vt220") {
     return 4
   }
+  if name.has_prefix("con") {
+    let mut i = 3
+    while i < name.length() && name[i] >= 48 && name[i] <= 57 {
+      i += 1
+    }
+    if i + 1 < name.length() &&
+      name[i] == 120 &&
+      name[i + 1] >= 48 &&
+      name[i + 1] <= 57 {
+      return 4
+    }
+  }
   1
+}
+
+///|
+test "terminal depth keeps case-sensitive capabilities separate from terminal families" {
+  assert_eq(terminal_colors("xterm-256color", false), 8)
+  assert_eq(terminal_colors("XTERM-256color", false), 4)
+  assert_eq(terminal_colors("screen-256color", false), 4)
+  assert_eq(terminal_colors("xterm-truecolor", false), 24)
+  assert_eq(terminal_colors("MOSH", false), 24)
+  assert_eq(terminal_colors("con132x43", false), 4)
+  assert_eq(terminal_colors("con132x", false), 1)
+  assert_eq(terminal_colors("256", false), 1)
+  assert_eq(terminal_colors("", true), 4)
 }
 
 ///|
@@ -91,7 +124,7 @@ test "heap capacity combines process and runtime limits" {
 extern "js" fn expose_platform(
   tmp : (String, String, String) -> String,
   mask : (String) -> Int32,
-  colors : (String, Bool, String, String) -> Int32,
+  colors : (String, Bool) -> Int32,
   limit : (Double, Double, Double, Double) -> Double,
 ) -> Unit =
   #| (tmp, mask, colors, heapLimit) => { globalThis.__nodeMbt.platform = {tmp, mask, colors, heapLimit}; }

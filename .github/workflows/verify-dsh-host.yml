@@ -90,6 +90,17 @@ jobs:
           set -euo pipefail
           python3 tests/stream/tty_pty.py --node "$NODE26" --runtime "$PWD/dist/node-mbt" | tee build-out/tty-pty.log
 
+      - name: Verify terminal ordering and pinned upstream pseudo-tty cases
+        run: |
+          set -euo pipefail
+          TTY_SOURCE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TTY_SOURCE_DIR"' EXIT
+          printf '%s  %s\n' 'b41e7fba2d7ecb25d3a6155bb6a4308023ac1df783e05ae078d3e24340235f4b' '.deps/node-v26.15.0.tar.xz' | sha256sum -c -
+          tar -xJf .deps/node-v26.15.0.tar.xz -C "$TTY_SOURCE_DIR"
+          python3 tests/stream/tty_upstream.py --node "$NODE26" --runtime "$PWD/dist/node-mbt" \
+            --node-source "$TTY_SOURCE_DIR/node-v26.15.0" --out build-out/tty-upstream.json | tee build-out/tty-upstream.log
+          python3 -c 'import json; d=json.load(open("build-out/tty-upstream.json")); raise SystemExit(0 if len(d["tests"]) == 25 and d["summary"] == {"PASS": 25} else 1)'
+
       - name: Minimal environment smoke test and QuickJS exit teardown tests
         run: |
           set -euo pipefail
