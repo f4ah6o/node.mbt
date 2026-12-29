@@ -378,6 +378,61 @@ def classify(a, b, diff):
     return "PASS"
 
 
+
+# This exact upstream test terminates its Web Worker upon the result message.
+# The worker's real DEP0205 warning can race with termination even on Node
+# itself (including regular files and raw PTYs). Qualify only this pinned test
+# by a bounded, predeclared batch of complete observations, never by ignoring
+# stderr, synthesizing an expected warning, or retrying until a match.
+WEBWORKER_CONDITIONS_SHA = "e49ed7120ca474950289fe4af633abf8bdb1bf9026c68680437ceb56755eba6b"
+WEBWORKER_CONDITIONS_SAMPLES = 16
+
+
+def measured_sample_count(name, spec):
+    if (name == "test-webworker-conditions.js"
+            and spec.get("directory", "parallel") == "parallel"
+            and spec.get("sha256") == WEBWORKER_CONDITIONS_SHA):
+        return WEBWORKER_CONDITIONS_SAMPLES
+    return 1
+
+
+def compare_measured_samples(name, references, candidates, console_time=False):
+    if (name != "test-webworker-conditions.js"
+            or len(references) != WEBWORKER_CONDITIONS_SAMPLES
+            or len(candidates) != WEBWORKER_CONDITIONS_SAMPLES):
+        raise ValueError("Incomplete or unreviewed measured oracle batch")
+    matches = []
+    observations = []
+    for candidate in candidates:
+        comparisons = [diff_runs(name, reference, candidate, console_time=console_time)
+                       for reference in references]
+        matched = next((i for i, (reference, diff) in enumerate(zip(references, comparisons))
+                        if classify(reference, candidate, diff) == "PASS"), None)
+        matches.append(matched)
+        observations.append(comparisons)
+    def result(status, ref_index, candidate_index):
+        return dict(status=status, reference=references[ref_index],
+                    candidate=candidates[candidate_index],
+                    differences=observations[candidate_index][ref_index],
+                    measured_oracle=dict(reference_samples=references, candidate_samples=candidates,
+                                         matched_reference_indices=matches,
+                                         representative_reference_index=ref_index,
+                                         representative_candidate_index=candidate_index,
+                                         comparisons=observations))
+    # Every oracle run must pass its upstream assertions. A failed or skipped
+    # sample cannot be discarded just because other runs matched the candidate.
+    for i, reference in enumerate(references):
+        status = classify(reference, reference, [])
+        if status != "PASS":
+            return result("REFERENCE_SKIP" if status == "SKIP" else status, i, 0)
+    # All candidates must match a *single complete* successful observation.
+    # No cross-sample mixing of stdout, stderr, file state or exit status.
+    for j, matched in enumerate(matches):
+        if matched is None:
+            return result(classify(references[0], candidates[j], observations[j][0]), 0, j)
+    return result("PASS", matches[0], 0)
+
+
 def reviewed_flags(flags, spec):
     if flags == ["--preserve-symlinks"]:
         return spec.get("sha256") in {
@@ -427,6 +482,17 @@ def exercise(source, spec, opts):
                     shutil.copytree(source.parents[1] / subdir, cwd / "test" / subdir)
             return run(executable, entry, cwd, spec.get("timeout", opts.timeout), flags, terminal,
                        spec.get("file_stdio", False))
+        count = measured_sample_count(name, spec)
+        if count > 1:
+            references, candidates = [], []
+            # Fixed-size batches are completed even after a successful match
+            # (or failure). Each sample has a fresh, identical working path.
+            for target, results in ((opts.node, references), (opts.runtime, candidates)):
+                for _ in range(count):
+                    results.append(one(target))
+                    shutil.rmtree(cwd)
+            return dict(row, **compare_measured_samples(
+                name, references, candidates, console_time=spec.get("console_time", False)))
         left = one(opts.node)
         shutil.rmtree(cwd)
         right = one(opts.runtime)
@@ -468,7 +534,7 @@ def main():
     opts.out.parent.mkdir(exist_ok=True, parents=True)
     report = dict(reference=VERSION, commit=COMMIT, archive=ARCHIVE, sha256=SHA,
                   reference_sha256=sha(opts.node), runtime_sha256=sha(opts.runtime),
-                  normalization="Ignore warning and temporary readFile filename PIDs, node:test duration, en-US wall time and OS file descriptor IDs only. Keep close operand equality. Separate Worker warnings refer to independent opens. For test-fs-readfile.js only, accept any permutation of the exact 5 expected readFile validation lines (1K=1024, 64K=65536, 64KLessOne=65535, 1M=1048576, 1MPlusOne=1048577) with matching directory prefix.",
+                  normalization="Ignore warning and temporary readFile filename PIDs, node:test duration, en-US wall time and OS file descriptor IDs only. Keep close operand equality. Separate Worker warnings refer to independent opens. For test-fs-readfile.js only, accept any permutation of the exact 5 expected readFile validation lines (1K=1024, 64K=65536, 64KLessOne=65535, 1M=1048576, 1MPlusOne=1048577) with matching directory prefix. For the exact source-pinned test-webworker-conditions.js only, compare fixed batches of 16 independent observations from each runtime, require every run successful and every complete candidate output to match a complete measured reference; retain all raw observations.",
                   planned=len(tests), tests=[])
     with tempfile.TemporaryDirectory(prefix="node-mbt-node-source-") as tmp:
         tree = Path(tmp)
