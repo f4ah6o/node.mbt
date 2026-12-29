@@ -215,6 +215,7 @@ python3 tests/web/run.py --node "$node26" --runtime dist/node-mbt --out "$result
 python3 tests/stream/run.py --node "$node26" --suite stream --suite async_hooks --suite readline \
   --suite console --suite repl --suite domain --out "$results/stream.json" || status=1
 python3 tests/apps/npm_offline.py --node "$node26" --out "$results/npm.json" || status=1
+python3 tests/cli/npm_prompt.py --node "$node26" --runtime dist/node-mbt --out "$results/npm-prompt.json" || status=1
 python3 tests/stream/packages.py --node "$node26" --out "$results/stream-apps.json" || status=1
 python3 tests/worker/run.py --node "$node26" --runtime dist/node-mbt --out "$results/worker.json" || status=1
 python3 tests/http2/run.py "${modules[@]}" --node "$node26" --runtime dist/node-mbt --out "$results/http2.json" || status=1

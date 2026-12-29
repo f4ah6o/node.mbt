@@ -680,7 +680,22 @@ static void dispose(void *opaque) {
     if (e->rt) JS_FreeRuntime(e->rt);
 }
 
+// Install once on executable startup, never when creating a worker. A
+// process.on() listener replaces this disposition through uv_signal_start.
+// SA_RESETHAND makes the re-raised signal report the original termination
+// status to the parent, even when the event loop is blocked in JavaScript.
+static void reset_tty_and_reraise(int signo) {
+    uv_tty_reset_mode();
+    raise(signo);
+}
+
 Engine *nm_open(moonbit_bytes_t args) {
+    struct sigaction action = {0};
+    action.sa_handler = reset_tty_and_reraise;
+    action.sa_flags = SA_RESETHAND;
+    sigemptyset(&action.sa_mask);
+    sigaction(SIGINT, &action, NULL);
+    sigaction(SIGTERM, &action, NULL);
     signal(SIGPIPE, SIG_IGN);
 #ifdef SIGXFSZ
     // Let write(2) report EFBIG when the process file-size limit is hit.

@@ -1,0 +1,60 @@
+{
+  "console-dumb-tty.js": {
+    "sha256": "2686ed16df27b65e9238511ffeb4eb1554e56064ae30d2d53e5ca138cb643432"
+  },
+  "console_colors.js": {
+    "sha256": "422573924cab7a85f7a419e2c9112f24ce01195b12a71b350c50bfdd7f962911",
+    "expected_sha256": "0d5e06d05ce6f43ac03906e11ce8058766268978dfc2732fc4041849d2db6570",
+    "testcfg_sha256": "31492db71cab2581552eca49aaa3fe5d13b941d8a30ccd1d5e589adf69b3af7f"
+  },
+  "no_dropped_stdio.js": {
+    "sha256": "f9adb42bcb6f7c045f52b32a762f810bcb7bb09fd3f9f48474300f87f88991d0"
+  },
+  "no_interleaved_stdio.js": {
+    "sha256": "38664390db64451de7d4ba4dd093cb7ca2749295ab1616f53be919bb152d72d2"
+  },
+  "readline-dumb-tty.js": {
+    "sha256": "63bfd6ce14340d2ae7c8c8dbc75c0a86fa99c1880ac33c8f491bc65b9ad007d3"
+  },
+  "ref_keeps_node_running.js": {
+    "sha256": "7e2d8173946cb8bec69689e75498d2af504d2d3dade055324c92fcd587dc6782"
+  },
+  "repl-dumb-tty.js": {
+    "sha256": "3cbd07b1af93a4f33602801b08b189686dc23324259c89552664a96976465b40"
+  },
+  "test-assert-colors.js": {
+    "sha256": "ab36752dccdac35f358d997334309249bf0ecf54c0613338413c2944e259b6b6"
+  },
+  "test-assert-no-color.js": {
+    "sha256": "419d160159d3d94374c0e6836194f9ebc89cc4aaabf4fb0aa6c0390a75357756"
+  },
+  "test-assert-position-indicator.js": {
+    "sha256": "67972f0e9a71e27a1547abb425ef665c20499ebdc2b81eee58adbd3bce8f2a8e"
+  },
+  "test-repl-external-module.js": {
+    "sha256": "e368a6aa9270934386394a7accbb1d034684c0ffa2736d96893f1b92743b45b1"
+  },
+  "test-set-raw-mode-modes.js": {
+    "sha256": "f3dcbc4afc390f67c096077c812e763a0b28f85e7d8819a19b1cfb930928d7cd",
+    "stty": true
+  },
+  "test-set-raw-mode-reset-process-exit.js": {
+    "sha256": "c8f28734b486dc4605bac75d64bac027ccd0d638457b8d968bfbd0a8729f56f2",
+    "stty": true
+  },
+  "test-set-raw-mode-reset-signal.js": {
+    "sha256": "62734c84731b9ee059069941927df63079b1652b5d1305a7ed07bf058435856c",
+    "stty": true
+  },
+  "test-set-raw-mode-reset.js": {
+    "sha256": "6ff17c676f64043e22303b089245ea1159283e0f60e5769cb733b4201cb21b28",
+    "stty": true
+  },
+  "test-stdout-read.js": {
+    "sha256": "1bdbab845c3d481e17f94a10acc7b01281db49a0656830d8eb81c59282efd335",
+    "stdin_sha256": "ea8beee7c618492450474860a3d986ca445e3211e5bbec43905e5a6fc0429ac9"
+  },
+  "test-testpy-env-var-via-comment.js": {
+    "sha256": "b1ea5aa7e8e7cdc1063f21a246ba759983d61132f9c8a424d2b02580cedb0029"
+  }
+}

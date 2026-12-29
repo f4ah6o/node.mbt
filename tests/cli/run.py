@@ -48,7 +48,30 @@ DISCOVER = {
     "node_modules/ignore/test.cjs":"throw new Error('incorrect discovery')",
     "sub/other.js":"throw new Error('incorrect discovery')",
 }
+EXTERNAL = {
+    "launch.cjs": """console.log(module === require.main, module.id, process.argv.length, process.execArgv)
+require('node:fs').writeFileSync('effect.txt', 'external')""",
+    "launch.mjs": """import { createRequire } from 'node:module'
+const req = createRequire(import.meta.url)
+console.log('start', import.meta.main, process.mainModule?.id, req.main?.id, req.cache[import.meta.filename]?.id)
+await Promise.resolve()
+console.log('end', import.meta.main)""",
+    "wrapper.cjs": "console.log('before', require('node:module')._load('./launch.mjs', undefined, true))",
+}
+ISOLATION = """const options = require('internal/options')
+console.log(options.getOptionValue('--test-isolation'))
+options.refreshOptions()
+console.log(options.getOptionValue('--test-isolation'))"""
 CASES = [
+    ("test-isolation-default", ["--expose-internals", "-e", ISOLATION], {}, 0),
+    ("test-isolation-option", ["--test-isolation=none", "--expose-internals", "-e", ISOLATION], {}, 0),
+    ("external-cjs", ["-i", "-e", "console.log('unreachable')"], EXTERNAL, 0,
+     {"NODE_REPL_EXTERNAL_MODULE": "./launch.cjs"}),
+    ("external-module", ["--interactive"], EXTERNAL, 0, {"NODE_REPL_EXTERNAL_MODULE": "./launch.mjs"}),
+    ("external-input-type", ["-i", "--input-type=module"], EXTERNAL, 0,
+     {"NODE_REPL_EXTERNAL_MODULE": "./launch.cjs"}),
+    ("external-ignored", ["-p", "3+8"], EXTERNAL, 0, {"NODE_REPL_EXTERNAL_MODULE": "./launch.cjs"}),
+    ("load-main-module", ["wrapper.cjs"], EXTERNAL, 0),
     ("preload", ["--import", "./pre.mjs", "-r","./pre.cjs","--import=./next.mjs","main.cjs","x"], STEPS, 0),
     ("require", ["--require=./pre.cjs","main.cjs","y"], STEPS, 0),
     ("conditions", ["-C","dev","main.mjs"], CONDITIONS, 0),
@@ -84,13 +107,16 @@ def sha(file):
     return hashlib.sha256(file.read_bytes()).hexdigest()
 
 
-def execute(binary, args, sources, folder):
+def execute(binary, args, sources, folder, extra_env=None):
+    folder.mkdir(parents=True, exist_ok=True)
     for filename, text in sources.items():
         file = folder / filename
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(text)
     argv = [str(binary), *args]
     env = {"PATH":"/nonexistent", "LANG":"C.UTF-8", "NODE_DISABLE_COMPILE_CACHE":"1", "TZ":"UTC", "TMPDIR":str(folder)}
+    if extra_env:
+        env.update(extra_env)
     try:
         result = subprocess.run(argv, cwd=folder, env=env, capture_output=True, text=True,
                                 stdin=subprocess.DEVNULL, timeout=20)
@@ -116,12 +142,12 @@ def main():
     if node.samefile(runtime) or subprocess.check_output([node,"--version"], env={}).strip() != b"v26.15.0":
         parser.error("Use standalone and Node.js v26.15.0")
     tests = []
-    for name, args, files, expected in CASES:
+    for name, args, files, expected, *environment in CASES:
         with tempfile.TemporaryDirectory(prefix="node-mbt-cli-") as directory:
             work = Path(directory) / "cwd"
-            reference = execute(node, args, files, work)
+            reference = execute(node, args, files, work, *environment)
             shutil.rmtree(work)
-            actual = execute(runtime, args, files, work)
+            actual = execute(runtime, args, files, work, *environment)
         different = [k for k in ("files","exit","stderr") if reference[k] != actual[k]]
         if normalized(reference["stdout"]) != normalized(actual["stdout"]):
             different.append("stdout")

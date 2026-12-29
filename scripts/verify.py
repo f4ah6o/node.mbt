@@ -82,6 +82,18 @@ def main():
     report['summary'] = summary
     missing = {'apps', 'addon', 'addon-upstream', 'semver', 'browser', 'isolation', 'upstream'} - summary['suites'].keys()
     missing.update({'audit', 'semver-audit'} - summary['audits'].keys())
+    # The known-difference adoption gate may allow a nonzero raw suite exit.
+    # Require the new prompt comparison's complete receipt and unchanged binary
+    # independently, even when earlier pinned differences remain.
+    prompt_path = out / 'standalone/npm-prompt.json'
+    prompt = json.loads(prompt_path.read_text()) if prompt_path.is_file() else {}
+    prompt_cases = prompt.get('tests', [])
+    if (summary['suites'].get('npm-prompt') != {'PASS': 5} or
+            {row.get('name') for row in prompt_cases} !=
+            {'editor', 'line', 'default', 'template', 'template-default'} or
+            prompt.get('runtime_sha256') != report['binary_sha256'] or
+            prompt.get('runtime_sha256_after') != report['binary_sha256']):
+        missing.add('npm-prompt-complete')
     if not (ROOT / 'tests/addon/packages/node_modules').is_dir():
         missing.add('native-npm-packages')
     report['missing'] = sorted(missing)

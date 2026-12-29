@@ -5410,6 +5410,10 @@
     "group": "stream",
     "sha256": "b42e54024ff46158ba87bc910c9c8f2ff6547f75a533ce82ffc953500eae9dec"
   },
+  "test-readline-csi.js": {
+    "group": "stream",
+    "sha256": "dd6a9c21b5bc5b8e4f8b266542e03f66f72b696924f93f13e03ddc4c09065ddc"
+  },
   "test-readline-emit-keypress-events.js": {
     "group": "stream",
     "sha256": "46827e3438c33a691eb746ed1b086491d71a2a2e3ee5bad6ce609706cc344810"
@@ -5430,6 +5434,10 @@
     "group": "stream",
     "sha256": "f92a8a7f8292e4a3f0a53506a46cbb18f93ac422a958e095c51c1830b1cc53af"
   },
+  "test-readline-interface.js": {
+    "group": "stream",
+    "sha256": "faf8ba9afac0184ec5084025721075c3a078a1fba3f3d6db06a8d748c637e3e2"
+  },
   "test-readline-keys.js": {
     "group": "stream",
     "sha256": "eda127f43e01352482895c95501c9f02a35ae76b802ba0c91191d3b9086d2bfc"
@@ -5438,6 +5446,22 @@
     "group": "stream",
     "sha256": "c17e27f0fa1e4ff656946f057daaf8bf15dfd59a9999747d5b1536b4c44efbb6"
   },
+  "test-readline-position.js": {
+    "group": "stream",
+    "sha256": "53a121978252ffce56660bdb3a91fce646b17f682c2baca7a39b2b274c5a4623"
+  },
+  "test-readline-promises-csi.mjs": {
+    "group": "stream",
+    "sha256": "abd31bdefb699ecccb50541e2001c7e1d1f96084174a81fbff4f4f8e0c3113be"
+  },
+  "test-readline-promises-interface.js": {
+    "group": "stream",
+    "sha256": "e90980795f1bf6842e261af25820b4415178a472b7f51784ad13e71d8938f78d"
+  },
+  "test-readline-promises-tab-complete.js": {
+    "group": "stream",
+    "sha256": "b9df3c2169d4026a363afe8c73e3b11b682af5e142b122cac1a2970b46bf73df"
+  },
   "test-readline-reopen.js": {
     "group": "stream",
     "sha256": "a9a40d77b0de8af1805cb4b088eada9a2fbecdd16900570b93504efccb765a48"
@@ -5445,6 +5469,10 @@
   "test-readline-set-raw-mode.js": {
     "group": "stream",
     "sha256": "9dd03a8fb30721c7d82274c4390673aaffb0ffb33c68729735470a323b63891d"
+  },
+  "test-readline-tab-complete.js": {
+    "group": "stream",
+    "sha256": "8944c57eec190e3bbdb56b20ec8062ccf7e9893edf9c0e46639c869c829ef483"
   },
   "test-readline-undefined-columns.js": {
     "group": "stream",

@@ -96,16 +96,62 @@ fn KillRing::recall(self : KillRing, rotate : Bool) -> String {
 }
 
 ///|
+/// Undo restores both the text and its UTF-16 offset. A new submitted
+/// line receives fresh stacks, but keeps the terminal's kill ring.
+priv struct EditHistory {
+  undo : Array[(String, Int32)]
+  redo : Array[(String, Int32)]
+}
+
+///|
+fn edit_history() -> EditHistory {
+  { undo: [], redo: [], }
+}
+
+///|
+fn EditHistory::save(self : EditHistory, text : String, cursor : Int32) -> Unit {
+  self.undo.push((text, cursor))
+  if self.undo.length() > 2048 {
+    ignore(self.undo.remove(0))
+  }
+}
+
+///|
+fn EditHistory::recall(
+  self : EditHistory,
+  text : String,
+  cursor : Int32,
+  redo : Bool,
+  restore : (String, Int32) -> Unit,
+) -> Unit {
+  let (source, target) = if redo {
+    (self.redo, self.undo)
+  } else {
+    (self.undo, self.redo)
+  }
+  match source.pop() {
+    None => ()
+    Some((old, pos)) => {
+      target.push((text, cursor))
+      restore(old, pos)
+    }
+  }
+}
+
+///|
 extern "js" fn bind_editing(
   left : (String, Int32) -> Int32,
   right : (String, Int32) -> Int32,
   create : () -> KillRing,
   save : (KillRing, String) -> Unit,
   recall : (KillRing, Bool) -> String,
+  edits : () -> EditHistory,
+  stash : (EditHistory, String, Int32) -> Unit,
+  recall_edit : (EditHistory, String, Int32, Bool, (String, Int32) -> Unit) -> Unit,
 ) -> Unit =
-  #| (wordLeft, wordRight, killRing, saveKill, recallKill) => {
+  #| (wordLeft, wordRight, killRing, saveKill, recallKill, editHistory, saveEdit, recallEdit) => {
   #|   Object.assign(globalThis.__nodeMbt.readlineCore,
-  #|     { wordLeft, wordRight, killRing, saveKill, recallKill });
+  #|     { wordLeft, wordRight, killRing, saveKill, recallKill, editHistory, saveEdit, recallEdit });
   #| }
 
 ///|
@@ -116,6 +162,9 @@ fn install_editing() -> Unit {
     kill_ring,
     KillRing::save,
     KillRing::recall,
+    edit_history,
+    EditHistory::save,
+    EditHistory::recall,
   )
 }
 
@@ -137,4 +186,19 @@ test "kill ring ignores duplicates and cycles" {
   inspect(ring.recall(false), content="second")
   inspect(ring.recall(true), content="first")
   inspect(ring.recall(true), content="second")
+}
+
+///|
+test "edit snapshots retain the cursor and evict the oldest edits" {
+  let edits = edit_history()
+  for i in 0..<2049 {
+    edits.save("edit", i)
+  }
+  inspect(edits.undo.length(), content="2048")
+  inspect(edits.undo[0].1, content="1")
+  let mut last = ("", 0)
+  edits.recall("😀", 2, false, (line, pos) => last = (line, pos))
+  assert_true(last == ("edit", 2048))
+  edits.recall(last.0, last.1, true, (line, pos) => last = (line, pos))
+  assert_true(last == ("😀", 2))
 }

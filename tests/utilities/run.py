@@ -18,7 +18,7 @@ CASES = ("util", "args", "assert", "query", "url", "search", "fileurl", "legacy"
          "transfer-signal", "weak-ref", "run-outcomes", "selection", "diagnostics", "filtering",
          "root-cleanup", "iterators", "tags", "tag-events", "log-events", "global-hooks", "queue-order",
          "array-order", "plan-order", "stack-owners", "report-factory", "report-compose", "source-maps",
-         "readonly", "mock-modules", "inspect-width", "inspect-properties", "generated", "engine-errors", "url-context",
+         "readonly", "mock-modules", "inspect-width", "error-colors", "inspect-properties", "generated", "engine-errors", "url-context",
          "callables", "internal")
 EXPECTED_EXIT = {"invalid-focus.cjs": 1}
 CLI_FLAGS = {

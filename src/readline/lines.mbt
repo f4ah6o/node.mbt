@@ -93,57 +93,81 @@ fn following(text : String, cursor : Int32) -> Int32 {
 }
 
 ///|
-/// QuickJS supplies the same Unicode properties as guest regular expressions.
-extern "js" fn unicode_width(code : Int32) -> Int32 =
-  #| code => {
-  #|   const text = String.fromCodePoint(code);
-  #|   if (/\p{Emoji_Presentation}/u.test(text)) return 2;
-  #|   return /[\p{Mn}\p{Me}\p{Cf}\p{Cc}]/u.test(text) ? 0 : 1;
+/// Prefer the host ICU tables. The JS and small builds still have Unicode
+/// properties for emoji and marks, plus the common East Asian wide ranges.
+extern "js" fn width_reader() -> (Int32) -> Int32 =
+  #| () => {
+  #|   const intl = globalThis.__nodeMbt?.host?.intl;
+  #|   if (intl) return code => intl('columnWidth', code);
+  #|   return code => {
+  #|     if (code === 0xad) return 1;
+  #|     const text = String.fromCodePoint(code);
+  #|     if (/\p{Emoji_Presentation}/u.test(text)) return 2;
+  #|     if (/[\p{Mn}\p{Me}\p{Cf}\p{Cc}\p{Emoji_Modifier}]/u.test(text)) return 0;
+  #|     return -1;
+  #|   };
   #| }
 
 ///|
+/// Keep only the native operation, captured while the bootstrap host exists.
+let unicode_width : (Int32) -> Int32 = width_reader()
+
+///|
+fn cell_width(code : Int32) -> Int32 {
+  if code < 0x20 || code == 0x7f {
+    return 0
+  }
+  if code < 0x7f {
+    return 1
+  }
+  let width = unicode_width(code)
+  if width >= 0 {
+    return width
+  }
+  if (code >= 0x1100 && code <= 0x115f) ||
+    (code >= 0x2e80 && code <= 0xa4cf) ||
+    (code >= 0xac00 && code <= 0xd7a3) ||
+    (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0xff01 && code <= 0xff60) ||
+    (code >= 0xffe0 && code <= 0xffe6) ||
+    (code >= 0x1f200 && code <= 0x1f251) ||
+    (code >= 0x20000 && code <= 0x3fffd) {
+    2
+  } else {
+    1
+  }
+}
+
+///|
 fn position(text : String, columns : Int32, tabs : Int32) -> FixedArray[Int32] {
-  let mut col = 0
-  let mut row = 0
+  // Tab stops are relative to the logical line, not the last soft wrap.
+  // With an exact fit, a following newline consumes the pending wrap.
+  let mut offset = 0
+  let mut rows = 0
   for ch in text {
     let code = ch.to_int()
     if code == 10 {
-      col = 0
-      row += 1
-      continue
-    }
-    let width = if code == 9 {
-      tabs - col % tabs
-    } else if code < 0x20 ||
-      code == 0x7f ||
-      (code >= 0x0300 && code <= 0x036f) ||
-      (code >= 0xfe00 && code <= 0xfe0f) ||
-      code == 0x200d {
-      0
-    } else if (code >= 0x1100 && code <= 0x115f) ||
-      (code >= 0x2e80 && code <= 0xa4cf) ||
-      (code >= 0xac00 && code <= 0xd7a3) ||
-      (code >= 0xf900 && code <= 0xfaff) ||
-      (code >= 0xff01 && code <= 0xff60) ||
-      (code >= 0xffe0 && code <= 0xffe6) ||
-      (code >= 0x20000 && code <= 0x3fffd) {
-      2
-    } else if code > 0x7f {
-      unicode_width(code)
+      rows += if columns > 0 && offset > 0 {
+        (offset - 1) / columns + 1
+      } else {
+        1
+      }
+      offset = 0
+    } else if code == 9 {
+      offset += tabs - offset % tabs
     } else {
-      1
-    }
-    if columns > 0 && width == 2 && col + 1 == columns {
-      col = 0
-      row += 1
-    }
-    col += width
-    if columns > 0 && col >= columns {
-      row += col / columns
-      col = col % columns
+      let width = cell_width(code)
+      if columns > 0 && width == 2 && (offset + 1) % columns == 0 {
+        offset += 1
+      }
+      offset += width
     }
   }
-  [col, row]
+  if columns > 0 {
+    [offset % columns, rows + offset / columns]
+  } else {
+    [offset, rows]
+  }
 }
 
 ///|
