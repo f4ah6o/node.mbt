@@ -274,6 +274,14 @@ class ReviewedFlagsTests(unittest.TestCase):
             self.assertFalse(upstream_run.reviewed_flags(flags + ["--no-warnings"], spec))
         self.assertFalse(upstream_run.reviewed_flags(flags, {"sha256": "0" * 64}))
 
+    def test_stream_context_flags_and_source(self):
+        flags = ["--expose-internals", "--no-async-context-frame"]
+        spec = {"sha256": "43ee68d2c153acf9741f12d704592118d786dae9ddac758e91679b42ac21a605"}
+        self.assertTrue(upstream_run.reviewed_flags(flags, spec))
+        self.assertFalse(upstream_run.reviewed_flags(flags, {}))
+        self.assertFalse(upstream_run.reviewed_flags(flags, {"sha256": "0" * 64}))
+        self.assertFalse(upstream_run.reviewed_flags(flags + ["--no-warnings"], spec))
+
     def test_text_import_flags_and_source(self):
         flag = "--experimental-import-text"
         for flags, digest in [

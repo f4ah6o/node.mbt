@@ -4,6 +4,7 @@
 #undef malloc
 #undef free
 
+int nm_import_type(JSContext *ctx, const char *name, JSValueConst attributes, JSAtom *out) { abort(); }
 int nm_cached_import(JSContext *ctx, const char *name, JSValueConst attributes) { abort(); }
 JSValue nm_trace_dynamic_import(JSContext *ctx, JSValueConst promise,
                                 JSValueConst specifier, JSValueConst parent) { abort(); }

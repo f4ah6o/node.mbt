@@ -9,6 +9,14 @@
 #include "quickjs.h"
 uint64_t nm_gc_now(void){return 0;}
 void nm_gc_complete(void *opaque,uint64_t t){(void)opaque;(void)t;}
+/* This probe intentionally resolves only ordinary JS imports. */
+int nm_import_type(JSContext *ctx, const char *name, JSValueConst attributes, JSAtom *out) {
+    (void)ctx;
+    (void)name;
+    if (!JS_IsUndefined(attributes)) abort();
+    *out = JS_ATOM_NULL;
+    return 0;
+}
 int nm_cached_import(JSContext *a,const char *b,JSValueConst c){(void)a;(void)b;(void)c;return 0;}
 JSValue nm_trace_dynamic_import(JSContext *a,JSValueConst b,JSValueConst c,JSValueConst d){abort();}
 

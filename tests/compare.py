@@ -1043,9 +1043,11 @@ async function main() {
   // B08: spawnSync multibyte UTF-8 boundary (Japanese + emoji)
   {
     const ok = spawnSync(process.execPath, ['-e', "process.stdout.write('あ'.repeat(10))"], { maxBuffer: 30, encoding: 'utf8' })
-    const ov = spawnSync(process.execPath, ['-e', "process.stdout.write('あ'.repeat(10))"], { maxBuffer: 29, encoding: 'utf8' })
+    // Keep overflowing children alive until spawnSync enforces the limit,
+    // as in B04/B05. Otherwise the signal races a natural exit.
+    const ov = spawnSync(process.execPath, ['-e', "process.stdout.write('あ'.repeat(10));setInterval(()=>{},1000)"], { maxBuffer: 29, encoding: 'utf8' })
     const emOk = spawnSync(process.execPath, ['-e', "process.stdout.write('😀'.repeat(5))"], { maxBuffer: 20, encoding: 'utf8' })
-    const emOv = spawnSync(process.execPath, ['-e', "process.stdout.write('😀'.repeat(5))"], { maxBuffer: 19, encoding: 'utf8' })
+    const emOv = spawnSync(process.execPath, ['-e', "process.stdout.write('😀'.repeat(5));setInterval(()=>{},1000)"], { maxBuffer: 19, encoding: 'utf8' })
     out.push(`B08-ok err=${fmtErr(ok.error)} chars=${ok.stdout.length}`)
     out.push(`B08-ov err=${fmtErr(ov.error)} sig=${ov.signal}`)
     out.push(`B08-emoji-ok err=${fmtErr(emOk.error)} eq=${emOk.stdout === '😀'.repeat(5)}`)
@@ -1072,7 +1074,7 @@ async function main() {
   }
   // B11: custom killSignal with maxBuffer overflow
   {
-    const ss = spawnSync(process.execPath, ['-e', "process.stdout.write('x'.repeat(65536))"], { maxBuffer: 16, killSignal: 'SIGKILL' })
+    const ss = spawnSync(process.execPath, ['-e', "process.stdout.write('x'.repeat(65536));setInterval(()=>{},1000)"], { maxBuffer: 16, killSignal: 'SIGKILL' })
     out.push(`B11 err=${fmtErr(ss.error)} sig=${ss.signal}`)
   }
   // B12: spawn ignores maxBuffer

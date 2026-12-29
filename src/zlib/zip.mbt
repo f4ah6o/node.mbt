@@ -1,7 +1,7 @@
 ///|
-/// The classic ZIP index uses unsigned 32-bit fields. This engine cannot
-/// represent a Buffer over Int32::MAX, so reject those sizes and offsets
-/// before arithmetic. CRC and attribute fields retain all 32 bits.
+/// Physical offsets into an input Buffer are checked against Int32::MAX.
+/// An output archive can start after an existing prefix of arbitrary size,
+/// so the serializer keeps its logical offsets as JavaScript numbers.
 fn zip16(bytes : Bytes, at : Int32) -> Int32 {
   bytes[at].to_int() | (bytes[at + 1].to_int() << 8)
 }
@@ -42,12 +42,34 @@ fn zip_small64(bytes : Bytes, at : Int32) -> Int32 {
 }
 
 ///|
+/// The variable-length sector of a ZIP64 trailer sits between its fixed
+/// fields and the locator. Some producers add a prefix without updating
+/// the locator. Search only a bounded distance for a record ending there.
+fn zip_wide_record(bytes : Bytes, locator : Int32, location : Int32) -> Int32 {
+  let last = locator - 56
+  let spans = fn(at : Int32) -> Bool {
+    zip32(bytes, at) == 0x06064b50 &&
+    zip_small64(bytes, at + 4) == locator - at - 12
+  }
+  if location >= 0 && location <= last && spans(location) {
+    return location
+  }
+  for at = last; at >= 0 && last - at <= 65535; at = at - 1 {
+    if spans(at) {
+      return at
+    }
+  }
+  -1
+}
+
+///|
 /// Search at most the fixed trailer and the longest possible comment.
 /// Derive any self-extracting prefix from the physical directory offset.
 fn zip_find_end(
   bytes : Bytes,
   total : Int32,
   found : (Int32, Int32, Int32, Int32, Int32) -> Unit,
+  request_tail : (Int32) -> Unit,
 ) -> String {
   let len = bytes.length()
   if total < len {
@@ -62,23 +84,32 @@ fn zip_find_end(
     let mut count = zip16(bytes, at + 10)
     let mut size = zip32(bytes, at + 12)
     let mut start = zip32(bytes, at + 16)
-    if zip32(bytes, at + 4) != 0 || zip16(bytes, at + 8) != count {
-      return "multi-disk"
+    let on_disk = zip16(bytes, at + 8)
+    let disk = zip16(bytes, at + 4)
+    let directory_disk = zip16(bytes, at + 6)
+    let required = disk == 65535 ||
+      directory_disk == 65535 ||
+      on_disk == 65535 ||
+      count == 65535 ||
+      size == -1 ||
+      start == -1
+    let base = total - len
+    let mut physical = base + at
+    let locator = at - 20
+    let has_locator = locator >= 0 && zip32(bytes, locator) == 0x07064b50
+    let location = if has_locator {
+      zip_small64(bytes, locator + 8)
+    } else {
+      -1
     }
-    let mut physical = total - len + at
-    if count == 65535 || size == -1 || start == -1 {
-      // A fixed ZIP64 directory record and its locator precede the classic
-      // end record. Unrecognized extended sectors cannot be skipped safely.
-      let record = at - 76
-      let locator = at - 20
-      if record < 0 ||
-        zip32(bytes, locator) != 0x07064b50 ||
-        zip32(bytes, record) != 0x06064b50 ||
-        zip_small64(bytes, record + 4) != 44 {
-        return "zip64"
-      }
+    let record = if has_locator {
+      zip_wide_record(bytes, locator, location - base)
+    } else {
+      -1
+    }
+    if record >= 0 {
       if zip32(bytes, locator + 4) != 0 ||
-        zip32(bytes, locator + 16) != 1 ||
+        zip32(bytes, locator + 16).reinterpret_as_uint() > 1U ||
         zip32(bytes, record + 16) != 0 ||
         zip32(bytes, record + 20) != 0 {
         return "multi-disk"
@@ -86,8 +117,7 @@ fn zip_find_end(
       let wide_count = zip_small64(bytes, record + 32)
       let wide_size = zip_small64(bytes, record + 40)
       let wide_offset = zip_small64(bytes, record + 48)
-      let location = zip_small64(bytes, locator + 8)
-      if wide_count < 0 || wide_size < 0 || wide_offset < 0 || location < 0 {
+      if wide_count < 0 || wide_size < 0 || wide_offset < 0 {
         return "zip64"
       }
       if zip_small64(bytes, record + 24) != wide_count {
@@ -95,19 +125,31 @@ fn zip_find_end(
       }
       if (count != 65535 && count != wide_count) ||
         (size != -1 && size != wide_size) ||
-        (start != -1 && start != wide_offset) ||
-        location - wide_size != wide_offset {
-        return "inconsistent wide directory"
+        (start != -1 && start != wide_offset) {
+        return "Zip64 and classic end-of-central-directory records disagree"
       }
-      physical -= 76
+      physical = base + record
       count = wide_count
       size = wide_size
       start = wide_offset
+    } else if required {
+      // For a file-backed reader, a long extensible sector can push the
+      // record out of the initial tail. Request a single bounded re-read.
+      if location >= 0 &&
+        location < base &&
+        base + locator - location <= 56 + 1024 * 1024 {
+        request_tail(location)
+      }
+      return "Zip64 end of central directory record not found"
+    } else if disk != 0 || directory_disk != 0 || on_disk != count {
+      // A locator signature alone can also belong to a member comment.
+      return "multi-disk"
     }
     if start < 0 ||
       size < 0 ||
       size > physical ||
       start > physical - size ||
+      (count == 0 && size != 0) ||
       count > size / 46 {
       return "invalid central directory range"
     }
@@ -118,9 +160,9 @@ fn zip_find_end(
 }
 
 ///|
-/// ZIP64 extra values appear in a fixed order, omitting fields whose
-/// ordinary header value is not a sentinel. Each range is checked against
-/// the extra-field boundary, independently of the full record length.
+/// The packed layout includes only sentinel fields, in header order.
+/// Some writers emit the full structure even for a single sentinel.
+/// Bound each requested value by the end of this TLV, not the record.
 fn zip_expand_fields(
   bytes : Bytes,
   base : Int32,
@@ -129,9 +171,9 @@ fn zip_expand_fields(
   stored : Int32,
   offset : Int32,
   disk : Int32,
-) -> (Int32, Int32, Int32, Int32) {
+) -> Result[(Int32, Int32, Int32, Int32), String] {
   if size != -1 && stored != -1 && offset != -1 && disk != 65535 {
-    return (size, stored, offset, disk)
+    return Ok((size, stored, offset, disk))
   }
   let end = base + width
   let mut at = base
@@ -140,37 +182,50 @@ fn zip_expand_fields(
     let part = zip16(bytes, at + 2)
     at += 4
     if part > end - at {
-      break
+      return Err("extra field is malformed")
     }
     if tag != 1 {
       at += part
       continue
     }
-    let last = at + part
-    let take = fn(value : Int32) -> Int32 {
-      if value != -1 {
+    let wanted = (if size == -1 { 8 } else { 0 }) +
+      (if stored == -1 { 8 } else { 0 }) +
+      (if offset == -1 { 8 } else { 0 }) +
+      (if disk == 65535 { 4 } else { 0 })
+    let packed = part == wanted
+    let mut cursor = 0
+    let mut problem = ""
+    let take = fn(value : Int32, fixed : Int32) -> Int32 {
+      let volume = fixed == 24
+      if (if volume { value != 65535 } else { value != -1 }) || problem != "" {
         return value
       }
-      if at > last - 8 {
+      let width = if volume { 4 } else { 8 }
+      let pos = if packed { cursor } else { fixed }
+      cursor += width
+      if part - pos < width {
+        problem = "the Zip64 extended information extra field is truncated"
         return -1
       }
-      let wide = zip_small64(bytes, at)
-      at += 8
-      wide
+      if volume {
+        return zip32(bytes, at + pos)
+      }
+      if zip32(bytes, at + pos + 4).reinterpret_as_uint() > 0x1fffffU {
+        problem = "Zip64 value exceeds the safe integer range"
+        return -1
+      }
+      zip_small64(bytes, at + pos)
     }
-    let length = take(size)
-    let compressed = take(stored)
-    let location = take(offset)
-    let volume = if disk != 65535 {
-      disk
-    } else if at <= last - 4 {
-      zip32(bytes, at)
-    } else {
-      -1
+    let length = take(size, 0)
+    let compressed = take(stored, 8)
+    let location = take(offset, 16)
+    let volume = take(disk, 24)
+    if problem != "" {
+      return Err(problem)
     }
-    return (length, compressed, location, volume)
+    return Ok((length, compressed, location, volume))
   }
-  (-1, -1, -1, -1)
+  Err("the Zip64 extended information extra field is missing")
 }
 
 ///|
@@ -200,9 +255,6 @@ fn zip_central(
     return "invalid central directory header"
   }
   let flags = zip16(bytes, at + 8)
-  if (flags & 0x2041) != 0 {
-    return "encrypted"
-  }
   let n = zip16(bytes, at + 28)
   let x = zip16(bytes, at + 30)
   let c = zip16(bytes, at + 32)
@@ -210,23 +262,27 @@ fn zip_central(
     return "invalid central directory lengths"
   }
   let codec = zip16(bytes, at + 10)
-  let (size, stored, local_offset, disk) = zip_expand_fields(
-    bytes,
-    at + 46 + n,
-    x,
-    zip32(bytes, at + 24),
-    zip32(bytes, at + 20),
-    zip32(bytes, at + 42),
-    zip16(bytes, at + 34),
-  )
+  let (size, stored, local_offset, disk) = match
+    zip_expand_fields(
+      bytes,
+      at + 46 + n,
+      x,
+      zip32(bytes, at + 24),
+      zip32(bytes, at + 20),
+      zip32(bytes, at + 42),
+      zip16(bytes, at + 34),
+    ) {
+    Ok(fields) => fields
+    Err(problem) => return problem
+  }
   if disk != 0 {
     return "multi-disk"
   }
-  if stored < 0 || size < 0 || local_offset < 0 {
-    return "zip64"
+  if stored < 0 || local_offset < 0 {
+    return "member data is out of bounds"
   }
-  if codec == 0 && stored != size {
-    return "stored entry size mismatch"
+  if size < 0 {
+    return "zip64"
   }
   let first = at + 46
   found(
@@ -248,16 +304,20 @@ fn zip_central(
 }
 
 ///|
-fn zip_local_length(bytes : Bytes) -> Int32 {
-  if bytes.length() < 30 || zip32(bytes, 0) != 0x04034b50 {
+fn zip_local_length(bytes : Bytes, at : Int32) -> Int32 {
+  if at < 0 || at > bytes.length() - 30 || zip32(bytes, at) != 0x04034b50 {
     return -1
   }
-  30 + zip16(bytes, 26) + zip16(bytes, 28)
+  30 + zip16(bytes, at + 26) + zip16(bytes, at + 28)
 }
 
 ///|
+/// Verify a bounded record in the caller's original buffer. A file-backed
+/// read supplies a separate header at offset zero.
 fn zip_check_local(
   bytes : Bytes,
+  at : Int32,
+  span : Int32,
   name : Bytes,
   flags : Int32,
   codec : Int32,
@@ -265,29 +325,36 @@ fn zip_check_local(
   stored : Int32,
   size : Int32,
 ) -> String {
-  if zip_local_length(bytes) != bytes.length() ||
-    zip16(bytes, 26) != name.length() {
+  if at < 0 ||
+    span < 30 ||
+    at > bytes.length() - span ||
+    zip_local_length(bytes, at) != span ||
+    zip16(bytes, at + 26) != name.length() {
     return "invalid local header length"
   }
-  if zip16(bytes, 6) != flags || zip16(bytes, 8) != codec {
+  if zip16(bytes, at + 6) != flags || zip16(bytes, at + 8) != codec {
     return "local and central metadata differ"
   }
   for index = 0; index < name.length(); index = index + 1 {
-    if bytes[30 + index] != name[index] {
+    if bytes[at + 30 + index] != name[index] {
       return "local and central names differ"
     }
   }
   if (flags & 8) == 0 {
-    let (length, compressed, _, _) = zip_expand_fields(
-      bytes,
-      30 + name.length(),
-      zip16(bytes, 28),
-      zip32(bytes, 22),
-      zip32(bytes, 18),
-      0,
-      0,
-    )
-    if zip32(bytes, 14) != crc || compressed != stored || length != size {
+    let (length, compressed, _, _) = match
+      zip_expand_fields(
+        bytes,
+        at + 30 + name.length(),
+        zip16(bytes, at + 28),
+        zip32(bytes, at + 22),
+        zip32(bytes, at + 18),
+        0,
+        0,
+      ) {
+      Ok(fields) => fields
+      Err(problem) => return problem
+    }
+    if zip32(bytes, at + 14) != crc || compressed != stored || length != size {
       return "local and central sizes or checksum differ"
     }
   }
@@ -391,15 +458,23 @@ fn zip_header(
   size : Int32,
   origin : Int32,
   attrs : Int32,
-  offset : Int32,
+  offset : Double,
 ) -> Bytes {
   let streaming = (flags & 8) != 0
   let reserve = streaming && !central
-  let extra_size = extra.length() + (if reserve { 20 } else { 0 })
+  let wide_offset = central && offset >= 4294967295.0
+  let extra_size = extra.length() +
+    (if reserve { 20 } else if wide_offset { 12 } else { 0 })
   if name.length() > 65535 || comment.length() > 65535 || extra_size > 65535 {
     return b""
   }
-  let version = if codec == 93 { 63 } else if streaming { 45 } else { 20 }
+  let version = if codec == 93 {
+    63
+  } else if streaming || wide_offset {
+    45
+  } else {
+    20
+  }
   let out = @buffer.Buffer(
     capacity=46 + name.length() + extra_size + comment.length(),
   )
@@ -422,13 +497,24 @@ fn zip_header(
     out.write_uint16_le(comment.length().to_uint16())
     out.write_int_le(0)
     out.write_int_le(attrs)
-    out.write_int_le(offset)
+    out.write_int_le(
+      if wide_offset {
+        -1
+      } else {
+        offset.to_uint().reinterpret_as_int()
+      },
+    )
   }
   out.write_bytesview(name[:])
   if reserve {
     out.write_int_le(0x00100001)
     out.write_int64_le(0L)
     out.write_int64_le(0L)
+  } else if wide_offset {
+    // Offset is the only displaced field. Put its value before timestamps
+    // and opaque extras preserved when the entry was read.
+    out.write_int_le(0x00080001)
+    out.write_int64_le(offset.to_int64())
   }
   out.write_bytesview(extra[:])
   if central {
@@ -451,18 +537,18 @@ fn zip_descriptor(crc : Int32, stored : Int32, size : Int32) -> Bytes {
 fn zip_end(
   count : Int32,
   size : Int32,
-  offset : Int32,
+  offset : Double,
   comment : Bytes,
 ) -> Bytes {
   if count < 0 ||
     size < 0 ||
     count > size / 46 ||
-    offset < 0 ||
-    size > 0x7fffffff - offset ||
+    offset < 0.0 ||
     comment.length() > 65535 {
     return b""
   }
-  let wide = count >= 65535
+  let wide_offset = offset >= 4294967295.0
+  let wide = count >= 65535 || wide_offset
   let out = @buffer.Buffer(
     capacity=(if wide { 98 } else { 22 }) + comment.length(),
   )
@@ -478,7 +564,7 @@ fn zip_end(
     out.write_int64_le(offset.to_int64())
     out.write_int_le(0x07064b50)
     out.write_int_le(0)
-    out.write_int64_le((offset + size).to_int64())
+    out.write_int64_le((offset + size.to_double()).to_int64())
     out.write_int_le(1)
   }
   out.write_int_le(0x06054b50)
@@ -486,7 +572,13 @@ fn zip_end(
   out.write_uint16_le(count.min(65535).to_uint16())
   out.write_uint16_le(count.min(65535).to_uint16())
   out.write_int_le(size)
-  out.write_int_le(offset)
+  out.write_int_le(
+    if wide_offset {
+      -1
+    } else {
+      offset.to_uint().reinterpret_as_int()
+    },
+  )
   out.write_uint16_le(comment.length().to_uint16())
   out.write_bytesview(comment[:])
   out.to_bytes()
@@ -495,7 +587,12 @@ fn zip_end(
 ///|
 extern "js" fn bind_zip(
   safe : (String) -> Bool,
-  find_end : (Bytes, Int32, (Int32, Int32, Int32, Int32, Int32) -> Unit) -> String,
+  find_end : (
+    Bytes,
+    Int32,
+    (Int32, Int32, Int32, Int32, Int32) -> Unit,
+    (Int32) -> Unit,
+  ) -> String,
   central : (
     Bytes,
     Int32,
@@ -515,8 +612,8 @@ extern "js" fn bind_zip(
       Int32,
     ) -> Unit,
   ) -> String,
-  local_length : (Bytes) -> Int32,
-  check_local : (Bytes, Bytes, Int32, Int32, Int32, Int32, Int32) -> String,
+  local_length : (Bytes, Int32) -> Int32,
+  check_local : (Bytes, Int32, Int32, Bytes, Int32, Int32, Int32, Int32, Int32) -> String,
   descriptor_size : (Bytes, Int32, Int32, Int32, Bool) -> Int32,
   extras : (Bytes, (Int32, Int32, Int32) -> Unit) -> Bool,
   timestamp : (Int32, Int32, Int32, Int32, Int32, Int32) -> Int32,
@@ -534,10 +631,10 @@ extern "js" fn bind_zip(
     Int32,
     Int32,
     Int32,
-    Int32,
+    Double,
   ) -> Bytes,
   descriptor : (Int32, Int32, Int32) -> Bytes,
-  trailer : (Int32, Int32, Int32, Bytes) -> Bytes,
+  trailer : (Int32, Int32, Double, Bytes) -> Bytes,
 ) -> Unit =
   #| (safe, findEnd, central, localLength, checkLocal, descriptorSize, extras, timestamp,
   #|  timeExtra, header, descriptor, trailer) => {

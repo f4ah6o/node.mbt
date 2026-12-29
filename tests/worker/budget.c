@@ -4,6 +4,7 @@
 
 // This standalone engine probe evaluates scripts only. It intentionally
 // has no module loader or module cache.
+int nm_import_type(JSContext *ctx, const char *name, JSValueConst attributes, JSAtom *out) { abort(); }
 int nm_cached_import(JSContext *ctx, const char *name, JSValueConst attributes) {
     abort();
 }

@@ -123,6 +123,12 @@ def prepare(archive, destination, tests):
                "test-package-map-cli.js", "test-data-url.js",
            } for name, spec in tests.items()):
         helpers.update(json.loads((HERE / "loader-fixtures.json").read_text()))
+    elif "test-stream-preprocess.js" in tests:
+        # This stream fixture also uses the loader's UTF-8 input pair
+        # when the test is run on its own or in a stream-only selection.
+        fixtures = json.loads((HERE / "loader-fixtures.json").read_text())
+        for path in ("fixtures/file-to-read-with-bom.txt", "fixtures/file-to-read-without-bom.txt"):
+            helpers[path] = fixtures[path]
     if "test-worker-node-options.js" in tests:
         helpers["fixtures/spawn-worker-with-copied-env.js"] = (
             "d136082c8554385b26ca5f9841e4304d169c6efe8e438b67e8214cf29fc1f090")
@@ -476,6 +482,8 @@ def reviewed_flags(flags, spec):
         fixture = "es-module-loaders/" + filename
         return (flags == [flag, "./test/fixtures/" + fixture] and
                 fixture in spec.get("project_fixtures", ()))
+    if flags == ["--expose-internals", "--no-async-context-frame"]:
+        return spec.get("sha256") == "43ee68d2c153acf9741f12d704592118d786dae9ddac758e91679b42ac21a605"
     if flags == ["--experimental-import-meta-resolve"]:
         return spec.get("sha256") in (
             "3a6938c5250045d69e85725502821200a3d045911581f6a55b2be48ec0e9a6d3",

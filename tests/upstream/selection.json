@@ -5350,6 +5350,26 @@
     "group": "web",
     "sha256": "0c58854d6642e9297898ea86f55b15cd7558ff089569c30f1f92d09978ac6d71"
   },
+  "test-readable-from-iterator-closing.js": {
+    "group": "stream",
+    "sha256": "b288e805ad42af7df1f08cdcbf6f1c999e4bb62d0307a733f322899f3785d887"
+  },
+  "test-readable-from-web-enqueue-then-close.js": {
+    "group": "stream",
+    "sha256": "735b0ff669434b70b92b0ddc2e9eef3552dd9c66c43ecdfa1b66071174d28322"
+  },
+  "test-readable-from.js": {
+    "group": "stream",
+    "sha256": "81a800f5e3d73933d110e9578b3bf31776e814c73b472910ec34e20bfd3b5124"
+  },
+  "test-readable-large-hwm.js": {
+    "group": "stream",
+    "sha256": "f7b85ee8555ae19663f8e7c2de3a694127a67254b3c3aaf4a8a8e5fd1f91ee66"
+  },
+  "test-readable-single-end.js": {
+    "group": "stream",
+    "sha256": "7847fd9d23bb0ab3d62e4cf0cb6dc167ba4d23a65fcfc1d04d59e741cccb5349"
+  },
   "test-readline-async-iterators-backpressure.js": {
     "group": "stream",
     "sha256": "ca99cd12a6201d39de6bcbda17285ac3b7f7d5336644906956adec555f829c4b"
@@ -6185,6 +6205,10 @@
     "group": "child-process",
     "sha256": "05ac25c9f07e4dc7010aa121b1e2834794f0fb504b949329d9c24c4830803545"
   },
+  "test-stream-add-abort-signal.js": {
+    "group": "stream",
+    "sha256": "9c163ba754bfd81d4f0d0e1b01516b5b795213a1b894db696abcf6a040b60fc7"
+  },
   "test-stream-auto-destroy.js": {
     "group": "stream",
     "sha256": "ce70ab3322951b022ffad201832c068cb35d225bdd7b2ca4b5560e71790e95c2"
@@ -6216,6 +6240,10 @@
   "test-stream-construct.js": {
     "group": "stream",
     "sha256": "2ad6fbf11165e87380d8ab37b3dc44f8e601c78f4cf0bb791281b2ccde77079a"
+  },
+  "test-stream-consumers.js": {
+    "group": "stream",
+    "sha256": "cf701d9b3be3b64a7f3e0e2933e8ef838da4b2ddeaf38b26a190f27cb2e43941"
   },
   "test-stream-decoder-objectmode.js": {
     "group": "stream",
@@ -6292,6 +6320,22 @@
   "test-stream-filter.js": {
     "group": "stream",
     "sha256": "2654329edcc449426617d28cb2f928560a08705980b65692a5e749ea2208ed6d"
+  },
+  "test-stream-finished-async-local-storage.js": {
+    "group": "stream",
+    "sha256": "86518b2a3449f1ff198a444b82b957c423319816e9b7513ac23592008d432cc7"
+  },
+  "test-stream-finished-bindAsyncResource-path.js": {
+    "group": "stream",
+    "sha256": "d409d045ae17d4a0fb2961f6b45b4f899aed16d8a8175d9f8519c33057f032e2"
+  },
+  "test-stream-finished-default-path.js": {
+    "group": "stream",
+    "sha256": "43ee68d2c153acf9741f12d704592118d786dae9ddac758e91679b42ac21a605"
+  },
+  "test-stream-flatMap.js": {
+    "group": "stream",
+    "sha256": "52918b5c0b302695496eb9095f00bc07d7775538d4ce6eea0aee153c6d0b1bc0"
   },
   "test-stream-forEach.js": {
     "group": "stream",
@@ -6629,6 +6673,10 @@
     "group": "stream",
     "sha256": "d71a414fd9fbdfeffceb988739ee2cd760ee49bb713b86fdfb14e1af9f9d930c"
   },
+  "test-stream-pipeline-process.js": {
+    "group": "stream",
+    "sha256": "255a2e6f7eb5e96b7b6d8ea71a31bdb9d43ee15077c619be4ea063ba0f5e0243"
+  },
   "test-stream-pipeline-queued-end-in-destroy.js": {
     "group": "stream",
     "sha256": "bfc2d202aec52937b10ae3aa3eadd269d214de44c0bea947d14a7a07bc0cf80c"
@@ -6640,6 +6688,14 @@
   "test-stream-pipeline-with-empty-string.js": {
     "group": "stream",
     "sha256": "f241bfc467121b9ddfc1f76cb2de67afaa29aed63b8eb04812e95afe0992f376"
+  },
+  "test-stream-preprocess.js": {
+    "group": "stream",
+    "sha256": "e399e652c50a639d659b45f281699a343607f722bbadb007a966d3b4cf2fa755"
+  },
+  "test-stream-promises.js": {
+    "group": "stream",
+    "sha256": "0af84f8c45d92ed051e6ec0f34787d958edd2212f06f2a931c022c9eb92c839a"
   },
   "test-stream-push-order.js": {
     "group": "stream",
@@ -6809,9 +6865,17 @@
     "group": "stream",
     "sha256": "a2ab15f5a2ddeac5d841d0cda0f861c13ee70f7358f86edb6e67894fc7310bd0"
   },
+  "test-stream-readable-to-web.mjs": {
+    "group": "stream",
+    "sha256": "c34069f4639a4dda948b7cce89aee69b62652db6aab5d8ce3f691938487658d9"
+  },
   "test-stream-readable-unobserved-eof-readable.js": {
     "group": "stream",
     "sha256": "cf9bd4045a62c46eaf244e31165a37a4673188a3f289005fe5b342dbaa7ea7f9"
+  },
+  "test-stream-readable-unpipe-resume.js": {
+    "group": "stream",
+    "sha256": "22140011215a370963fecdfb25bfa7a5095828a8d1448f2fa30d473279bcd9bc"
   },
   "test-stream-readable-unshift.js": {
     "group": "stream",
@@ -6832,6 +6896,10 @@
   "test-stream-set-default-hwm.js": {
     "group": "stream",
     "sha256": "5eda528d53b7b9398f7edd50d04d8856c4544955190c1a395e678582a372aeeb"
+  },
+  "test-stream-some-find-every.mjs": {
+    "group": "stream",
+    "sha256": "4a6477bcccd80b9974e66f2307499d67f2a642ffb258ec6cb363fec80804bd0a"
   },
   "test-stream-toArray.js": {
     "group": "stream",
@@ -8153,6 +8221,14 @@
     "group": "web",
     "sha256": "005ea42ca8a06dc754ad705eaaefa35a3745c33d7b84152824340d06913880c4"
   },
+  "test-webstream-readable-from.js": {
+    "group": "stream",
+    "sha256": "a01f321e43aea09f7968aa9232c2c0d723065d6efe383fcb2b66bb31953db8b9"
+  },
+  "test-webstream-readablestream-pipeto.js": {
+    "group": "stream",
+    "sha256": "a80466d098c1902432843e578d450b02ab3928af8b857e005674459c209aafa7"
+  },
   "test-webstream-structured-clone-no-leftovers.mjs": {
     "group": "stream",
     "sha256": "74a2b4a3fdfa9e1a506880cb7d138db8b9ddd6b80bdc8759b4303a60e8504561"
@@ -8160,6 +8236,10 @@
   "test-webstreams-abort-controller.js": {
     "group": "stream",
     "sha256": "520370a830229d640ea8235254f69be93eb93bb5f8a3d375b5d825588b6b0b20"
+  },
+  "test-webstreams-adapters-sync-write-error.js": {
+    "group": "stream",
+    "sha256": "f55307e5b2523a837efb3f06c33859a423dbf28853d56721117227172239652e"
   },
   "test-webstreams-adapters-writable-buffer-sources.js": {
     "group": "stream",
@@ -8192,6 +8272,10 @@
   "test-webstreams-finished.js": {
     "group": "stream",
     "sha256": "3054293ca750d448df9b6f6bbd244cca8ce431cff0be343d73c8dd0bb69cc3fe"
+  },
+  "test-webstreams-pipeto-write-request.js": {
+    "group": "stream",
+    "sha256": "9b644132cad3d398b0431ec7021037c64827cacf57969312d167b3536ba96935"
   },
   "test-webstreams-pipeto-writer-released-race.js": {
     "group": "stream",
@@ -9114,6 +9198,10 @@
   "test-zlib-zero-windowBits.js": {
     "group": "zlib",
     "sha256": "be02791fcc7288eaa6dbdf2386e4eaf89a7eb1f5e5a749f52d24238372b6ec4b"
+  },
+  "test-zlib-zip-coverage.js": {
+    "group": "zlib",
+    "sha256": "cb655d48a65350128125d940afec26a962ff33199e8fbba466d2fa4d705597e7"
   },
   "test-zlib-zip-encoding.js": {
     "group": "zlib",
