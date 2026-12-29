@@ -359,6 +359,22 @@ python3 tests/compare.py --node "$NODE26" --out /tmp/node-mbt-sqlite.json sqlite
 スクリプトの終了後に呼ぶ関数やタイマーにも、同じオブジェクトの変更を反映します。
 `vm.constants.DONT_CONTEXTIFY` はこの仲介を使わない独立したグローバルを返します。
 
+コンテキストの作成時に `microtaskMode: 'afterEvaluate'` を指定すると、
+内側の Promise の処理は評価が正常に終わったときに実行され、`timeout` の対象になります。
+ハンドラーや then メソッドが別のコンテキストに属する場合はそちらで処理されます。
+外側から解決した Promise の続きを進めるには、再度
+`vm.runInContext('', context)` などで評価する必要があります。
+外から渡した `queueMicrotask` はメインループに登録します。
+
+`compileFunction` は `parsingContext` と `contextExtensions` を参照し、
+関数作成後のオブジェクトの変更も反映します。引数名は識別子に限ります。
+`Script.createCachedData()` と `produceCachedData` は QuickJS のコンパイル結果を
+Buffer で返します。同一コンテキストで最近コンパイルした小さなプログラムや
+ランタイム自身が保持している一致するプログラムは再利用します。それ以外は
+ソースから再コンパイルしてバイト列を照合します。受け取ったバイト列から
+実行可能なコードを読み戻すことはありません。V8 のキャッシュ形式や
+異なるソースへのキャッシュの流用、キャッシュの保持期間には互換性がありません。
+
 `vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER` を指定した `Script` と
 `compileFunction` は、呼び出し元のコンテキストで Promise を作り、
 同じスレッドのメインローダーでモジュールを共有します。

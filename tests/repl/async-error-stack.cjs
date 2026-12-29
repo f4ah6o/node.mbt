@@ -32,6 +32,10 @@ async function check(code, message, required, absent) {
   await check("setImmediate(() => { function nested() { throw new Error('nested'); } nested(); }); undefined;",
     'nested', ['at nested (REPL'], ['Immediate._onImmediate']);
   await check("setImmediate(() => { const e = new Error('custom'); e.stack = 'Error: custom\\n    at Immediate._onImmediate (REPL999:1:1)'; throw e; }); undefined;", 'custom', ['Immediate._onImmediate'], []);
+  // Node trims an unread stack before the renderer runs. An already-read
+  // stack retains the anonymous callback's inferred scheduler frame.
+  await check("setImmediate(() => { const e = new Error('pre-read'); void e.stack; throw e; }); undefined;",
+    'pre-read', ['Immediate._onImmediate'], []);
   // The standard VM renderer still exposes the synthetic method outside
   // REPL; this is an ordinary stack, not the REPL-specific display policy.
   const ordinary = await new Promise(done => setImmediate(() => done(new Error('outside').stack)));

@@ -468,7 +468,7 @@ static int nm_keep_weak_target(JSContext *ctx, JSWeakRefData *wrd, JSValueConst 
     replace("        parse_property:\n            emit_source_pos(s, op_token_ptr);",
             """        parse_property:
             nm_call_ptr = s->token.ptr;
-            emit_source_pos(s, op_token_ptr);""")
+            emit_source_pos(s, s->ctx->nm_vm_body ? nm_call_ptr : op_token_ptr);""")
     replace("        parse_array_access:\n            prev_op = get_prev_opcode(fd);",
             """        parse_array_access:
             nm_call_ptr = NULL;
@@ -894,10 +894,12 @@ static JSValue nm_collect_sites(JSContext *ctx, JSValueConst skip, uint32_t limi
         }
         // Only the first physical line uses the column offset. Use a
         // wider type for INT32_MAX offsets plus a non-zero source position.
-        int64_t display_line = (int64_t)line + b->nm_vm_line;
-        int64_t display_column = (int64_t)column + (line == 1 ? b->nm_vm_column : 0);
-        int64_t start_line = (int64_t)first_line + b->nm_vm_line;
-        int64_t start_column = (int64_t)first_column + (first_line == 1 ? b->nm_vm_column : 0);
+        // A compileFunction body starts one physical line into its
+        // parser wrapper. This applies to every nested closure too.
+        int64_t display_line = (int64_t)line + b->nm_vm_line - b->nm_vm_body;
+        int64_t display_column = (int64_t)column + (line == 1 + b->nm_vm_body ? b->nm_vm_column : 0);
+        int64_t start_line = (int64_t)first_line + b->nm_vm_line - b->nm_vm_body;
+        int64_t start_column = (int64_t)first_column + (first_line == 1 + b->nm_vm_body ? b->nm_vm_column : 0);
         JSValue frame = JS_NewObjectProto(ctx, JS_NULL);
         if (JS_IsException(frame)) goto fail;
         const char *name = get_prop_string(ctx, sf->cur_func, JS_ATOM_name);
