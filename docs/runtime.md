@@ -76,12 +76,81 @@ bash tests/scripts_smoke.sh --interop
 
 ```sh
 dist/node-mbt --input-type=module-typescript -e 'const n: number = 42; console.log(await Promise.resolve(n))'
-python3 tests/compare.py --node "$NODE26" --out /tmp/node-mbt-loader.json options hooks typescript
+python3 tests/compare.py --node "$NODE26" --out /tmp/node-mbt-loader.json options hooks typescript resolution
 ```
 
 `node:module.registerHooks` は同期の解決と読み込みを両形式に適用します。
 `--experimental-test-module-mocks` で `node:test` のモジュール差し替えを有効にできます。
 `NODE_OPTIONS` から指定できる引数は `process.allowedNodeEnvironmentFlags` にあります。
+
+### フックとパッケージ解決
+
+`node:module` の `register()` と `--loader` は非同期フックを専用 Worker で実行します。
+Node.js v26.15.0 と同様に `register()` は非推奨です。新しく同期フックを定義する場合は `registerHooks()` を使えます。
+非同期フックが CommonJS のソースを返した場合、そのモジュールの `require.resolve()` は同期フックを経由してから非同期の解決結果を受け取ります。
+権限モデルを必要とするローダーの実行は未対応です。
+
+`findPackageJSON(specifier, base)` ではパッケージ名とファイル URL を区別します。
+CommonJS の `NODE_PATH` には複数のディレクトリを指定でき、`--no-global-search-paths` で起動時のグローバル検索を無効にできます。
+組み込みモジュールの既存の名前付きエクスポートを更新するには `syncBuiltinESMExports()` を呼び出します。新たに加えたプロパティは名前付きエクスポートとして追加されません。
+
+ワークスペース内のシンボリックリンクを解決するときは、起動ファイルと依存先を個別に指定できます。
+`--preserve-symlinks` は依存先、`--preserve-symlinks-main` は起動ファイルのリンク名を保持します。
+環境変数 `NODE_PRESERVE_SYMLINKS` と `NODE_PRESERVE_SYMLINKS_MAIN` はそれぞれ値 `1` で有効になります。
+同じファイルでも保持したパスが異なると、別々に読み込まれます。npm の `.bin` から起動する場合、起動ファイルを実体のパスに戻さないと相対参照が失敗することがあります。
+
+```sh
+python3 tests/apps/run.py --node "$NODE26" --runtime dist/node-mbt linked
+```
+
+### 仮想ファイル上のアプリケーション
+
+通常版では `--experimental-vfs` で `node:vfs` を有効にします。メモリー上のファイルはマウント先から `fs`、CommonJS、ESM で読み込めます。
+同期、コールバック、Promise の各 API は [ファイル比較試験](../tests/fs/) で個別に確認できます。
+
+```sh
+dist/node-mbt --experimental-vfs --input-type=module -e '
+  import { create } from "node:vfs"
+  import { pathToFileURL } from "node:url"
+  const volume = create()
+  volume.writeFileSync("/main.mjs", "export const value = 6 * 7")
+  const root = volume.mount()
+  try { console.log((await import(pathToFileURL(root + "/main.mjs"))).value) }
+  finally { volume.unmount() }
+'
+python3 tests/apps/run.py --node "$NODE26" --runtime dist/node-mbt jiti vfs vfs-real
+python3 tests/fs/run.py --node "$NODE26" --runtime dist/node-mbt vfs-remount vfs-mounted-esm
+```
+
+パッケージと `node_modules` の上位探索はマウントのルートで終わります。CommonJS では別途グローバル検索も有効です。
+マウント解除後はその層の既存のモジュールを検索対象から外します。取得済みの名前空間やモジュール間の参照のため、QuickJS の旧モジュール定義はコンテキストの破棄まで保持します。
+`RealFSProvider` は実ディレクトリをルートとするボリュームです。書き込みは実ファイルにも反映されます。
+ファイルを開いた後に名前が変わった場合も、元の記述子を使い続けます。
+メモリー上の変更を分離するときは、`ComposableProvider` の上層を `MemoryProvider` にして、下層に `RealFSProvider` を指定します。
+
+```sh
+python3 tests/fs/run.py --node "$NODE26" --runtime dist/node-mbt vfs-real-fd vfs-real-overlay vfs-real-tree
+```
+
+実ディレクトリを使う場合、ルート外へのシンボリックリンクをたどる操作は拒否します。
+リンク先を検査するタイミングと実際の操作の間に変更が入る可能性があります。信頼できるディレクトリで使ってください。
+仮想ファイルシステムはアプリを隔離する仕組みではありません。仮想ファイルからのネイティブ拡張の実行は未対応です。
+
+#### ディレクトリや ZIP をそのまま起動する
+
+`--vfs-load` は `package.json` の `main` または `index.js` を含むディレクトリや ZIP を起動します。
+アプリのオプションは `--` の後に指定します。`process.argv[1]` は指定したソースの絶対パスです。
+`__filename` や `import.meta.url` はマウント内のファイルを指します。
+
+```sh
+dist/node-mbt --experimental-vfs --vfs-load=./app -- --verbose
+dist/node-mbt --experimental-vfs --vfs-load=./app.zip -- --verbose
+python3 tests/apps/run.py --node "$NODE26" --runtime dist/node-mbt vfs-dir vfs-zip
+```
+
+ソースはコマンドラインで一度だけ指定できます。`NODE_OPTIONS` では `--experimental-vfs` を有効にできますが、`--vfs-load` を指定すると起動に失敗します。
+`--require` と `--import` で事前に登録したプロバイダーを新しい順に調べ、その後に組み込みのプロバイダーを試します。
+ZIP は拡張子に依存せず、読み取り専用で開きます。Worker は継承したソースを再マウントし、自身の起動ファイルを読み込みます。
 
 ### 環境ファイル
 

@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import zipfile
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,7 +26,7 @@ SEMVER_TREE = "c81e85cf5638aa9c4eafc7b5f2afddfd26b65d44970b0ca5a237fb313410dbab"
 GROUPS = ("semver", "commander", "yaml", "tsc", "express", "ws", "hono", "prettier",
           "acorn", "marked", "eslint", "webpack", "fastify", "babel", "socketio", "axios",
           "terser", "postcss", "asar", "undici", "node-fetch", "react", "vue", "svelte", "protobuf",
-          "rollup", "mocha", "kysely", "graphql", "hydrate", "router")
+          "rollup", "mocha", "jiti", "vfs", "vfs-real", "vfs-dir", "vfs-zip", "linked", "kysely", "graphql", "hydrate", "router")
 BUILD_GROUPS = ("tsc", "webpack", "babel", "terser", "postcss", "asar", "vue", "svelte", "protobuf",
                 "rollup", "kysely", "hydrate")
 ENV = {"PATH": "", "LANG": "C.UTF-8", "TZ": "UTC", "NODE_DISABLE_COMPILE_CACHE": "1"}
@@ -319,6 +320,51 @@ def cases(semver, modules):
     yield Case("rollup", "missing", (*split, "rollup/bad.mjs"), 1,
                files=("rollup/bad.mjs", "rollup/helpers.mjs"))
 
+    # Exercise unmodified CLI files and both conditional export branches
+    # via the same mount interface, backed by memory or a temporary tree.
+    entry = "vfs-installed.mjs"
+    for name, arguments, stdin, status in [
+        ("yaml", ("yaml", "--single", "--json"), "rows: [200, 二, false]\n", 0),
+        ("yaml-usage", ("yaml", "unknown"), "", 2),
+        ("parse", ("acorn", "--ecma2024"), "const x = 12 + 4;\n", 0),
+        ("syntax", ("acorn", "--ecma2024"), "let = ;", 1),
+        ("mixed", ("mixed", "-v", "value?.api ?? 42"), "", 0),
+    ]:
+        for group, backend in (("vfs", "memory"), ("vfs-real", "real")):
+            yield Case(group, name, ("--experimental-vfs", entry, backend, *arguments),
+                       status, stdin=stdin, files=(entry,))
+
+        if arguments[0] != "mixed":
+            for group, source in (("vfs-dir", "app tree"), ("vfs-zip", "app bundle")):
+                yield Case(group, name, ("--experimental-vfs", "--no-warnings",
+                           "--vfs-load=" + source, "--", *arguments[1:]), status, stdin=stdin)
+
+    # The npm-created .bin symlinks must be followed for the entry file
+    # while linked imports keep their own names. With a linked workspace
+    # directory the main file can also keep its name.
+    for name, flags, command, stdin, status in [
+        ("yaml", ("--preserve-symlinks",), ("node_modules/.bin/yaml", "--single", "--json"),
+         "rows: [200, 二, false]\n", 0),
+        ("parse", ("--preserve-symlinks",), ("node_modules/.bin/acorn", "--ecma2024"),
+         "const x = 12 + 4;\n", 0),
+        ("syntax", ("--preserve-symlinks-main", "--preserve-symlinks"),
+         ("node_modules/acorn/bin/acorn", "--ecma2024"), "let = ;", 1),
+        ("yaml-usage", ("--preserve-symlinks-main",), ("node_modules/yaml/bin.mjs", "unknown"), "", 2),
+        ("tsc", ("--preserve-symlinks",), ("node_modules/.bin/tsc", "--version"), "", 0),
+    ]:
+        yield Case("linked", name, (*flags, *command), status, stdin=stdin)
+
+    jiti = str(modules / "jiti/lib/jiti-cli.mjs")
+    register = ("--no-deprecation", "--import", "jiti/register")
+    math = "jiti/math.ts"
+    script = "jiti/cli.ts"
+    yield Case("jiti", "usage", (jiti,), 1)
+    yield Case("jiti", "cli", (jiti, script, "--quantity", "6"), files=(script, math))
+    yield Case("jiti", "preload-ts", (*register, script, "value"), files=(script, math))
+    yield Case("jiti", "register", (*register, "jiti/register.mjs"), files=("jiti/register.mjs", math))
+    for name, entry in [("require", "jiti/require.cjs"), ("import", "jiti/import.mjs")]:
+        yield Case("jiti", name, (entry,), files=(entry, math))
+
     mocha = str(modules / "mocha/bin/mocha.js")
     args = (mocha, "--no-config", "--no-package", "--no-color", "--reporter", "tap")
     yield Case("mocha", "version", (mocha, "--version"))
@@ -369,11 +415,11 @@ def tree_digest(root):
     return hashlib.sha256("".join(f"{digest}  {name}\n" for name, digest in entries).encode()).hexdigest()
 
 
-def run(cmd, cwd, timeout, stdin=""):
+def run(cmd, cwd, timeout, stdin="", *, env=ENV):
     start = time.monotonic()
     try:
         proc = subprocess.run(cmd, cwd=cwd, input=stdin.encode(), capture_output=True,
-                              env={**ENV, "TMPDIR": str(cwd)}, timeout=timeout)
+                              env={**env, "TMPDIR": str(cwd)}, timeout=timeout)
         code, out, err = proc.returncode, proc.stdout, proc.stderr
         status = "CRASH" if code < 0 else "EXIT"
     except subprocess.TimeoutExpired as exc:
@@ -466,6 +512,28 @@ def run_server(cmd, cwd, timeout, case, client_runtime):
     return result
 
 
+def prepare_vfs_app(case, modules, cwd):
+    # Package the actual installed CLI bytes as the entry point. Both
+    # runtimes get the same tree or the same time-independent ZIP bytes.
+    package, entry = ("yaml", "bin.mjs") if case.name.startswith("yaml") else ("acorn", "bin/acorn")
+    root = modules / package
+    files = {"package.json": json.dumps({"main": f"node_modules/{package}/{entry}"}).encode()}
+    for path in sorted((root, *root.rglob("*"))):
+        if path.is_symlink() or not (path.is_dir() or path.is_file()):
+            raise ValueError("unexpected package entry")
+        if path.is_file():
+            files["node_modules/" + path.relative_to(modules).as_posix()] = path.read_bytes()
+    if case.group == "vfs-dir":
+        for key, data in files.items():
+            dest = cwd / "app tree" / key
+            dest.parent.mkdir(exist_ok=True, parents=True)
+            dest.write_bytes(data)
+    else:
+        with zipfile.ZipFile(cwd / "app bundle", "w") as archive:
+            for key, data in files.items():
+                archive.writestr(zipfile.ZipInfo(key), data, compress_type=zipfile.ZIP_DEFLATED)
+
+
 def execute(case, runtime, opts):
     timeout = opts.timeout * (5 if case.group in BUILD_GROUPS else 1)
     with tempfile.TemporaryDirectory(prefix="node-mbt-app-") as root:
@@ -473,7 +541,9 @@ def execute(case, runtime, opts):
         for filename in case.files:
             (cwd / filename).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(fixture(filename), cwd / filename)
-        if case.group != "semver":
+        if case.group in ("vfs-dir", "vfs-zip"):
+            prepare_vfs_app(case, opts.modules, cwd)
+        elif case.group != "semver":
             (cwd / "node_modules").symlink_to(opts.modules, target_is_directory=True)
         if case.group in ("terser", "postcss", "asar", "vue", "svelte", "protobuf"):
             (cwd / "out").mkdir()
@@ -483,7 +553,10 @@ def execute(case, runtime, opts):
             if case.client_under_test:
                 return run_server([opts.node, *case.args], cwd, timeout, case, runtime)
             return run_server(command, cwd, timeout, case, opts.node)
-        result = run(command, cwd, timeout, case.stdin)
+        # Never let a transformed module leak into the next trial via the
+        # shared package directory. Both processes get the same option.
+        env = {**ENV, "JITI_FS_CACHE": "0"} if case.group == "jiti" else ENV
+        result = run(command, cwd, timeout, case.stdin, env=env)
         if case.steps:
             result["steps"] = []
             previous = result
@@ -614,6 +687,35 @@ def checked_reference(case, r):
             if case.name == "split" and not any(re.fullmatch(r"out/lazy-[-_a-zA-Z0-9]+\.mjs", f)
                                                 for f in r["emit"]):
                 return "Rollup did not emit the imported chunk"
+    if case.group == "linked" and case.name == "tsc":
+        if not re.fullmatch(r"Version [0-9]+\.[0-9]+\.[0-9]+\n", r["stdout"]):
+            return "missing TypeScript version"
+    if case.group in ("vfs", "vfs-real", "vfs-dir", "vfs-zip", "linked"):
+        if case.name == "yaml" and json.loads(r["stdout"]) != {"rows": [200, "二", False]}:
+            return "the CLI did not parse the input document"
+        if case.name == "yaml-usage" and "unknown" not in r["stderr"]:
+            return "expected an unknown-command diagnostic"
+        if case.name == "parse":
+            ast = json.loads(r["stdout"])
+            expression = ast["body"][0]["declarations"][0]["init"]
+            if (ast["type"] != "Program" or expression["type"] != "BinaryExpression"
+                    or [expression["left"]["value"], expression["right"]["value"]] != [12, 4]):
+                return "the parser did not produce the expected expression"
+        if case.name == "syntax" and "Unexpected token (1:6)" not in r["stderr"]:
+            return "expected a syntax error with source coordinates"
+        if case.name == "mixed" and json.loads(r["stdout"]) != [True, "LogicalExpression", 23, "+"]:
+            return "the virtual package graph or its resolution root changed"
+    if case.group == "jiti":
+        if case.name == "usage":
+            if r["stdout"] or "Usage: jiti <path>" not in r["stderr"]:
+                return "missing jiti CLI usage"
+        else:
+            expected = {"cli": ["計算", 42, "tea", ["--quantity", "6"]],
+                        "preload-ts": ["計算", 42, "tea", ["value"]],
+                        "register": ["計算", 42, True],
+                        "require": ["計算", 18, False], "import": ["計算", 21]}
+            if r["stderr"] or json.loads(r["stdout"]) != expected[case.name]:
+                return "jiti did not evaluate the expected TypeScript graph"
     if case.group == "mocha":
         fragment = {"mixed": "# tests 3\n# pass 3\n# fail 0\n1..4",
                     "failure": "not ok 1 difference", "filtered": "# tests 0\n",
@@ -980,6 +1082,11 @@ def main():
                     "css-loader", "postcss-loader", "mini-css-extract-plugin"),
         "asar": ("@electron/asar",),
         "rollup": ("@rollup/wasm-node",),
+        "vfs": ("acorn", "commander", "yaml"),
+        "vfs-real": ("acorn", "commander", "yaml"),
+        "vfs-dir": ("acorn", "yaml"),
+        "vfs-zip": ("acorn", "yaml"),
+        "linked": ("acorn", "typescript", "yaml"),
         "kysely": ("kysely", "typescript"),
         "graphql": ("graphql", "graphql-yoga"),
         "router": ("react", "react-dom", "express", "react-router", "@react-router/express",

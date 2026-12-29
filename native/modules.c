@@ -156,6 +156,39 @@ static JSModuleDef *load(JSContext *ctx, const char *name, void *opaque, JSValue
     return m;
 }
 
+void nm_qjs_async_import(JSRuntime *rt, int (*hook)(JSContext *, JSValueConst *));
+int nm_qjs_has_module(JSContext *ctx, JSValueConst name);
+
+static int dispatch_async_import(JSContext *ctx, JSValueConst *argv) {
+    ModuleStore *store = JS_GetContextOpaque(ctx) ? nm_modules(ctx) : NULL;
+    if (!store || ctx != store->main) return 0;
+    JSValue result = nm_call(ctx, "dispatchAsyncImport", 5, argv);
+    if (JS_IsException(result)) return -1;
+    int handled = JS_ToBool(ctx, result);
+    JS_FreeValue(ctx, result);
+    return handled;
+}
+
+static JSValue enable_async_import(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    nm_qjs_async_import(JS_GetRuntime(ctx), dispatch_async_import);
+    return JS_UNDEFINED;
+}
+
+static JSValue has_module(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    int loaded = nm_qjs_has_module(ctx, argv[0]);
+    return loaded < 0 ? JS_EXCEPTION : JS_NewBool(ctx, loaded);
+}
+
+int nm_qjs_sync_exports(JSContext *ctx, JSValueConst name, JSValueConst obj, JSModuleInitFunc *init);
+
+static JSValue sync_exports(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 2 || !JS_IsString(argv[0]) || !JS_IsObject(argv[1]))
+        return JS_ThrowTypeError(ctx, "Expected a built-in module and its exports");
+    if (nm_qjs_sync_exports(ctx, argv[0], argv[1], synthetic_init) < 0)
+        return JS_EXCEPTION;
+    return JS_UNDEFINED;
+}
+
 static JSValue import_entry(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     const char *name = JS_ToCString(ctx, argv[0]);
     if (!name) return JS_EXCEPTION;
@@ -164,12 +197,32 @@ static JSValue import_entry(JSContext *ctx, JSValueConst self, int argc, JSValue
     return result;
 }
 
+int nm_qjs_retired(JSModuleDef *m);
+int nm_qjs_retire_layer(JSContext *ctx, const char *prefix);
+
+static JSValue retire_layer(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 1 || !JS_IsString(argv[0]))
+        return JS_ThrowTypeError(ctx, "Expected a mount URL");
+    const char *prefix = JS_ToCString(ctx, argv[0]);
+    if (!prefix) return JS_EXCEPTION;
+    int result = nm_qjs_retire_layer(ctx, prefix);
+    JS_FreeCString(ctx, prefix);
+    return result < 0 ? JS_EXCEPTION : JS_UNDEFINED;
+}
+
+static ModuleRecord *find_record(ModuleStore *store, const char *name) {
+    for (ModuleRecord *rec = store->head; rec; rec = rec->next) {
+        if (!strcmp(rec->name, name) && !nm_qjs_retired(JS_VALUE_GET_PTR(rec->compiled)))
+            return rec;
+    }
+    return NULL;
+}
+
 static JSValue pending_modules(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     if (argc < 1) return JS_NewArray(ctx);
     const char *name = JS_ToCString(ctx, argv[0]);
     if (!name) return JS_EXCEPTION;
-    ModuleRecord *rec = nm_modules(ctx)->head;
-    while (rec && strcmp(rec->name, name)) rec = rec->next;
+    ModuleRecord *rec = find_record(nm_modules(ctx), name);
     JS_FreeCString(ctx, name);
     return rec ? nm_qjs_pending(ctx, JS_VALUE_GET_PTR(rec->compiled)) : JS_NewArray(ctx);
 }
@@ -178,8 +231,7 @@ static JSValue require_esm(JSContext *ctx, JSValueConst self, int argc, JSValueC
     const char *name = JS_ToCString(ctx, argv[0]);
     if (!name) return JS_EXCEPTION;
     ModuleStore *store = nm_modules(ctx);
-    ModuleRecord *rec = store->head;
-    while (rec && strcmp(rec->name, name)) rec = rec->next;
+    ModuleRecord *rec = find_record(store, name);
     if (!rec && load(ctx, name, store, JS_UNDEFINED)) {
         rec = store->head;
         if (!rec || strcmp(rec->name, name)) {
@@ -236,6 +288,10 @@ static JSValue check_module(JSContext *ctx, JSValueConst self, int argc, JSValue
 
 ModuleStore *nm_install_modules(JSContext *ctx, JSValueConst host) {
     if (nm_bind(ctx, host, "importEntry", import_entry, 1) ||
+        nm_bind(ctx, host, "enableAsyncImport", enable_async_import, 0) ||
+        nm_bind(ctx, host, "hasModule", has_module, 1) ||
+        nm_bind(ctx, host, "syncExports", sync_exports, 2) ||
+        nm_bind(ctx, host, "retireLayer", retire_layer, 1) ||
         nm_bind(ctx, host, "pendingModules", pending_modules, 1) ||
         nm_bind(ctx, host, "requireESM", require_esm, 1) ||
         nm_bind(ctx, host, "checkModule", check_module, 2)) return NULL;

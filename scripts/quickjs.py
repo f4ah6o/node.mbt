@@ -115,11 +115,143 @@ adapt('''JS_ThrowSyntaxError(ctx, "Could not find export '%s' in module '%s'",
 adapt('    return JS_ThrowInternalError(ctx, "stack overflow");',
       '    return JS_ThrowRangeError(ctx, "Maximum call stack size exceeded");')
 
-# Expose the dynamic import promise to the loader once per import() call.
-# The queued job retains the original resolvers. It may settle a chained
-# promise returned by tracing, without changing how modules are evaluated.
+# vm.Script and vm.compileFunction can share filenames and outlive their
+# callers. Attach their import policy to freshly compiled bytecode, including
+# every nested function. Ordinary bytecode retains the zero policy.
+adapt("    /* XXX: 10 bits available */",
+      "    uint8_t nm_vm_import : 2; /* see lib/vm.js importPolicy */")
+adapt("    BOOL module_loader_has_attr;",
+      "    JSValue (*nm_vm_before_import)(JSContext *, int);\n    BOOL module_loader_has_attr;")
+adapt("static JSValue js_dynamic_import(JSContext *ctx, JSValueConst specifier, JSValueConst options)\n{", """
+void nm_qjs_vm_import_hook(JSRuntime *rt, JSValue (*hook)(JSContext *, int))
+{
+    rt->nm_vm_before_import = hook;
+}
+
+int nm_qjs_vm_tag(JSContext *ctx, JSValueConst fn, int policy, JSAtom filename)
+{
+    JSFunctionBytecode *b = JS_VALUE_GET_TAG(fn) == JS_TAG_FUNCTION_BYTECODE ?
+        JS_VALUE_GET_PTR(fn) : JS_GetFunctionBytecode(fn);
+    if (!b) {
+        JS_ThrowTypeError(ctx, "Expected compiled function");
+        return -1;
+    }
+    if (js_check_stack_overflow(ctx->rt, 0)) {
+        JS_ThrowStackOverflow(ctx);
+        return -1;
+    }
+    b->nm_vm_import = policy;
+    if (filename != JS_ATOM_NULL && b->has_debug) {
+        JS_FreeAtom(ctx, b->debug.filename);
+        b->debug.filename = JS_DupAtom(ctx, filename);
+    }
+    for (int i = 0; i < b->cpool_count; i++) {
+        if (JS_VALUE_GET_TAG(b->cpool[i]) == JS_TAG_FUNCTION_BYTECODE &&
+            nm_qjs_vm_tag(ctx, b->cpool[i], policy, filename) < 0)
+            return -1;
+    }
+    return 0;
+}
+
+static JSValue js_dynamic_import(JSContext *ctx, JSValueConst specifier, JSValueConst options)
+{""")
+
+# Direct eval retains the VM script's loader and referrer. Indirect eval
+# and Function constructors in VM code start with a missing callback.
+adapt("    /* Could add a flag to avoid resolution if necessary */", """
+    if (eval_type == JS_EVAL_TYPE_DIRECT || eval_type == JS_EVAL_TYPE_INDIRECT) {
+        JSStackFrame *caller = ctx->rt->current_stack_frame;
+        if (caller && eval_type == JS_EVAL_TYPE_INDIRECT)
+            caller = caller->prev_frame;
+        JSFunctionBytecode *owner = caller ? JS_GetFunctionBytecode(caller->cur_func) : NULL;
+        if (owner && owner->nm_vm_import) {
+            int direct = eval_type == JS_EVAL_TYPE_DIRECT;
+            int policy = direct ? owner->nm_vm_import : 1;
+            JSAtom name = direct && owner->has_debug ? owner->debug.filename : JS_ATOM_NULL;
+            if (nm_qjs_vm_tag(ctx, fun_obj, policy, name) < 0) {
+                JS_FreeValue(ctx, fun_obj);
+                goto fail1;
+            }
+        }
+    }
+    /* Could add a flag to avoid resolution if necessary */""")
+
+# Validate after specifier coercion and attribute extraction, before the
+# loader job is enqueued. The engine already owns the rejection promise.
+adapt("    args[2] = basename_val;", """
+    JSStackFrame *frame = ctx->rt->current_stack_frame;
+    JSFunctionBytecode *source = frame ? JS_GetFunctionBytecode(frame->cur_func) : NULL;
+    if (source && source->nm_vm_import && ctx->rt->nm_vm_before_import) {
+        ret = ctx->rt->nm_vm_before_import(ctx, source->nm_vm_import);
+        if (JS_IsException(ret))
+            goto nm_reject_import;
+        JS_FreeValue(ctx, ret);
+    }
+    args[2] = basename_val;""")
+adapt("    JS_FreeValue(ctx, attributes_obj);\n    err = JS_GetException(ctx);",
+      "    JS_FreeValue(ctx, attributes_obj);\n nm_reject_import:\n    err = JS_GetException(ctx);")
+
+# On the calling thread node:module.register() finishes resolve and load
+# before import() returns, then evaluates in a job. Pass the resolvers to
+# the host after coercion, import attributes and the VM policy check.
+# Ordinary imports and compile-only runtimes do not install this callback.
+adapt("    BOOL module_loader_has_attr;",
+      "    int (*nm_async_import)(JSContext *, JSValueConst *);\n    BOOL module_loader_has_attr;")
+adapt("static JSValue js_dynamic_import_job(JSContext *ctx,", """
+void nm_qjs_async_import(JSRuntime *rt, int (*hook)(JSContext *, JSValueConst *))
+{
+    rt->nm_async_import = hook;
+}
+
+int nm_qjs_has_module(JSContext *ctx, JSValueConst name)
+{
+    JSAtom atom = JS_ValueToAtom(ctx, name);
+    if (atom == JS_ATOM_NULL)
+        return -1;
+    int found = js_find_loaded_module(ctx, atom) != NULL;
+    JS_FreeAtom(ctx, atom);
+    return found;
+}
+
+/* A built-in's named imports are live slots, not writable properties
+   on a namespace object. Only update initialized synthetic entries and
+   keep their original key set. Never write into a source module. */
+int nm_qjs_sync_exports(JSContext *ctx, JSValueConst name, JSValueConst obj,
+                        JSModuleInitFunc *init)
+{
+    JSAtom atom = JS_ValueToAtom(ctx, name);
+    if (atom == JS_ATOM_NULL)
+        return -1;
+    JSModuleDef *m = js_find_loaded_module(ctx, atom);
+    JS_FreeAtom(ctx, atom);
+    if (!m || m->init_func != init || m->status != JS_MODULE_STATUS_EVALUATED)
+        return 0;
+    for (int i = 0; i < m->export_entries_count; i++) {
+        JSExportEntry *entry = &m->export_entries[i];
+        JSAtom key = entry->export_name;
+        if (key == JS_ATOM_default || entry->export_type != JS_EXPORT_TYPE_LOCAL ||
+            !entry->u.local.var_ref)
+            continue;
+        int own = JS_GetOwnProperty(ctx, NULL, obj, key);
+        if (own < 0)
+            return -1;
+        JSValue value = own ? JS_GetProperty(ctx, obj, key) : JS_UNDEFINED;
+        if (JS_IsException(value))
+            return -1;
+        set_value(ctx, entry->u.local.var_ref->pvalue, value);
+    }
+    return 0;
+}
+
+static JSValue js_dynamic_import_job(JSContext *ctx,""")
+# Never evaluate the graph recursively in this callback. The loader
+# schedules evaluation and handles both outcomes of its promise.
 adapt("    JS_EnqueueJob(ctx, js_dynamic_import_job, 5, args);", """
-    JS_EnqueueJob(ctx, js_dynamic_import_job, 5, args);
+    int handled = ctx->rt->nm_async_import ? ctx->rt->nm_async_import(ctx, args) : 0;
+    if (handled < 0)
+        goto nm_reject_import;
+    if (!handled)
+        JS_EnqueueJob(ctx, js_dynamic_import_job, 5, args);
     extern JSValue nm_trace_dynamic_import(JSContext *, JSValueConst, JSValueConst, JSValueConst);
     ret = nm_trace_dynamic_import(ctx, promise, specifier_str, basename_val);
     JS_FreeValue(ctx, promise);
@@ -210,10 +342,42 @@ adapt('    obj = JS_EvalObject(ctx, ctx->global_obj, s, JS_EVAL_TYPE_INDIRECT, -
 # any body. QuickJS exposes no public query for parsed top-level await.
 adapt("    BOOL has_tla : 8; /* true if func_obj contains await */", """
     uint64_t nm_visit;
+    BOOL nm_retired : 8;
 #ifdef NM_DUMP_LEAKS
     uint32_t nm_mod_id;
 #endif
     BOOL has_tla : 8; /* true if func_obj contains await */""")
+
+# Imported modules can retain direct pointers to the original definitions.
+# Keep existing graphs intact until context teardown, but do not offer
+# detached VFS definitions to the next import under the same path.
+adapt("        if (m->module_name == name)\n            return m;",
+      "        if (!m->nm_retired && m->module_name == name)\n            return m;")
+adapt("static int add_req_module_entry(JSContext *ctx, JSModuleDef *m,", """
+int nm_qjs_retired(JSModuleDef *m)
+{
+    return m->nm_retired;
+}
+
+int nm_qjs_retire_layer(JSContext *ctx, const char *prefix)
+{
+    struct list_head *el;
+    size_t size = strlen(prefix);
+    list_for_each(el, &ctx->loaded_modules) {
+        JSModuleDef *m = list_entry(el, JSModuleDef, link);
+        if (m->nm_retired)
+            continue;
+        const char *name = JS_AtomToCString(ctx, m->module_name);
+        if (!name)
+            return -1;
+        if (!strncmp(name, prefix, size) && (name[size] == '/' || name[size] == 0))
+            m->nm_retired = TRUE;
+        JS_FreeCString(ctx, name);
+    }
+    return 0;
+}
+
+static int add_req_module_entry(JSContext *ctx, JSModuleDef *m,""")
 
 # For outstanding top-level awaits, report the instruction that actually
 # suspended. A source search cannot distinguish earlier awaits, comments,

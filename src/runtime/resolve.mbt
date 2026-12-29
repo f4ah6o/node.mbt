@@ -3,6 +3,9 @@
 /// through the same three operations. Package metadata is per instance.
 priv struct Resolver {
   kind : (String) -> Int32
+  cjs_kind : (String) -> Int32
+  extensions : () -> FixedArray[String]
+  resolution_root : (String) -> String
   read : (String) -> String
   real : (String) -> String
   packages : Map[String, Map[String, Json]]
@@ -48,7 +51,36 @@ fn below(parent : String, suffix_ : String) -> String {
 
 ///|
 extern "js" fn loader_error(code : String, message : String) -> String =
-  #| (code, message) => {throw Object.assign(new Error(message), {code})}
+  #| (code, message) => {
+  #|   const Ctor = code === 'ERR_INVALID_MODULE_SPECIFIER' ||
+  #|     code === 'ERR_PACKAGE_IMPORT_NOT_DEFINED' ? TypeError : Error;
+  #|   throw Object.assign(new Ctor(message), {code});
+  #| }
+
+///|
+/// The loader converts the filesystem name to a file URL after crossing
+/// the resolver boundary, retaining the query and fragment of the request.
+extern "js" fn file_error(code : String, message : String, file : String) -> String =
+  #| (code, message, file) => { throw Object.assign(new Error(message), {code, url: file}); }
+
+///|
+extern "js" fn cjs_package_error(
+  message : String,
+  path : String,
+  request : String,
+) -> String =
+  #| (message, path, request) => {
+  #|   const err = Object.assign(new Error(message), {code: 'MODULE_NOT_FOUND', path});
+  #|   if (request) err.requestPath = request;
+  #|   throw err;
+  #| }
+
+///|
+extern "js" fn warn_main(manifest : String, main : String) -> Unit =
+  #| (file, main) => globalThis.process?.emitWarning?.(
+  #|   "Invalid 'main' field in '" + file + "' of '" + main +
+  #|   "'. Please either fix that or report it to the module author",
+  #|   "DeprecationWarning", "DEP0128")
 
 
 ///|
@@ -108,11 +140,12 @@ fn Resolver::scope(
   start : String,
 ) -> (String, Map[String, Json])? {
   let mut dir = start
+  let root = (self.resolution_root)(start)
   while !dir.has_suffix("/node_modules") {
     if self.manifest(dir) is Some(fields) {
       return Some((dir, fields))
     }
-    if dir == "/" {
+    if dir == root || dir == "/" {
       break
     }
     dir = directory(dir)
@@ -143,12 +176,20 @@ fn Resolver::format(self : Resolver, file : String) -> String {
 }
 
 ///|
-fn Resolver::file(self : Resolver, path : String) -> String? {
-  if (self.kind)(path) == 1 {
+fn Resolver::file(self : Resolver, path : String, esm? : Bool = false) -> String? {
+  let kind = if esm { self.kind } else { self.cjs_kind }
+  if kind(path) == 1 {
     return Some(path)
   }
-  for ext in [".js", ".json", ".node"] {
-    if (self.kind)(path + ext) == 1 {
+  // CommonJS extension keys are mutable and ordered. Legacy ESM main
+  // lookup always uses Node's built-in list, independent of that table.
+  let extensions : FixedArray[String] = if esm {
+    [".js", ".json", ".node"]
+  } else {
+    (self.extensions)()
+  }
+  for ext in extensions {
+    if kind(path + ext) == 1 {
       return Some(path + ext)
     }
   }
@@ -192,12 +233,13 @@ fn target_parts(target : String) -> (String, String) {
 }
 
 ///|
-fn invalid_main(dest : String) -> String {
-  loader_error(
-    "MODULE_NOT_FOUND",
+fn invalid_main(dest : String, root : String, request : String) -> String {
+  cjs_package_error(
     "Cannot find module '" +
     dest +
     "'. Please verify that the package.json has a valid \"main\" entry",
+    below(root, "package.json"),
+    request,
   )
 }
 
@@ -209,26 +251,34 @@ priv enum DirectoryEntry {
 }
 
 ///|
-fn Resolver::as_directory(self : Resolver, path : String) -> DirectoryEntry {
-  if (self.kind)(path) != 2 {
+fn Resolver::as_directory(
+  self : Resolver,
+  path : String,
+  esm? : Bool = false,
+) -> DirectoryEntry {
+  let kind = if esm { self.kind } else { self.cjs_kind }
+  if kind(path) != 2 {
     return Absent
   }
   if self.manifest(path) is Some(fields) &&
     fields.get("main") is Some(String(main)) &&
     main != "" {
     let dest = absolute(path, main)
-    if self.file(dest) is Some(file) {
+    if self.file(dest, esm=esm) is Some(file) {
       return Found(file)
     }
-    if self.file(below(dest, "index")) is Some(file) {
+    if self.file(below(dest, "index"), esm=esm) is Some(file) {
       return Found(file)
     }
-    if self.file(below(path, "index")) is Some(file) {
+    if self.file(below(path, "index"), esm=esm) is Some(file) {
+      if !esm {
+        warn_main(below(path, "package.json"), main)
+      }
       return Found(file)
     }
     return InvalidMain(dest)
   }
-  match self.file(below(path, "index")) {
+  match self.file(below(path, "index"), esm=esm) {
     Some(file) => Found(file)
     None => Absent
   }
@@ -290,7 +340,7 @@ fn esm_package_parts(id : String) -> (String, String)? {
 priv enum PackageTarget {
   Absent
   Blocked
-  Invalid
+  Invalid(String)
   BadConfig
   Match(String)
 }
@@ -354,7 +404,7 @@ fn select_conditions(
     String(s) =>
       if s.has_prefix("./") {
         if forbidden_segment(s[2:].to_owned()) {
-          Invalid
+          Invalid(s)
         } else {
           Match(s)
         }
@@ -365,7 +415,7 @@ fn select_conditions(
         !s.contains(":") {
         Match(s)
       } else {
-        Invalid
+        Invalid(s)
       }
     Null => Blocked
     Object(map) => {
@@ -391,13 +441,13 @@ fn select_conditions(
         match select_conditions(item, esm, conditions, internal) {
           Absent => continue
           Blocked => last = Blocked
-          Invalid => last = Invalid
+          Invalid(target) => last = Invalid(target)
           target => return target
         }
       }
       last
     }
-    _ => Invalid
+    _ => Invalid(value.stringify())
   }
 }
 
@@ -480,13 +530,23 @@ fn Resolver::missing(
   cjs_error? : Bool = false,
 ) -> String {
   if esm && !cjs_error {
-    loader_error(
+    file_error(
       "ERR_MODULE_NOT_FOUND",
       "Cannot find module '" + id + "' imported from " + parent,
+      id,
     )
   } else {
     loader_error("MODULE_NOT_FOUND", "Cannot find module '" + id + "'")
   }
+}
+
+///|
+fn directory_import_error(path : String, parent : String) -> String {
+  file_error(
+    "ERR_UNSUPPORTED_DIR_IMPORT",
+    "Directory import '" + path + "' is not supported resolving ES modules imported from " + parent,
+    path,
+  )
 }
 
 ///|
@@ -502,10 +562,7 @@ fn Resolver::exact(
     1 => (self.real)(path)
     _ if meta => path
     2 if esm && !cjs_error =>
-      loader_error(
-        "ERR_UNSUPPORTED_DIR_IMPORT",
-        "Directory import '" + path + "' is not supported",
-      )
+      directory_import_error(path, parent)
     _ => Resolver::missing(path, parent, esm, cjs_error=cjs_error)
   }
 }
@@ -522,16 +579,31 @@ fn Resolver::mapped(
   meta : Bool,
   cjs_error? : Bool = false,
   condition_esm? : Bool? = None,
+  dependency? : Bool = false,
 ) -> String {
   let internal = sub.has_prefix("#")
+  let manifest = below(root, "package.json")
+  let origin = if esm || internal || !dependency { " imported from " + parent } else { "" }
   let conditions_esm = condition_esm.unwrap_or(esm)
   let target = match find_target(mapping, sub, conditions_esm, self.conditions) {
     Match(target) => target
-    Invalid =>
+    Invalid(target) => {
+      let field = if internal { "imports" } else { "exports" }
+      let detail = if sub == "." {
+        "Invalid \"exports\" main target \"" + target + "\" defined in the package config "
+      } else {
+        "Invalid \"" + field + "\" target \"" + target + "\" defined for '" + sub + "' in the package config "
+      }
+      let reason = if !internal && !target.has_prefix("./") {
+        "; targets must start with \"./\""
+      } else {
+        ""
+      }
       return loader_error(
         "ERR_INVALID_PACKAGE_TARGET",
-        "Invalid package target for '" + sub + "'",
+        detail + manifest + origin + reason,
       )
+    }
     BadConfig =>
       return loader_error(
         "ERR_INVALID_PACKAGE_CONFIG",
@@ -541,12 +613,16 @@ fn Resolver::mapped(
       return if internal {
         loader_error(
           "ERR_PACKAGE_IMPORT_NOT_DEFINED",
-          "Package import '" + sub + "' is not defined in " + root,
+          "Package import specifier \"" + sub + "\" is not defined in package " + manifest + origin,
         )
       } else {
         loader_error(
           "ERR_PACKAGE_PATH_NOT_EXPORTED",
-          "Package subpath '" + sub + "' is not exported from " + root,
+          (if sub == "." {
+            "No \"exports\" main defined in "
+          } else {
+            "Package subpath '" + sub + "' is not defined by \"exports\" in "
+          }) + manifest + origin,
         )
       }
   }
@@ -580,8 +656,16 @@ fn Resolver::mapped(
   } else {
     path
   }
+  let target_file = absolute(root, file)
+  if (!esm || cjs_error) && !meta && (self.kind)(target_file) != 1 {
+    return cjs_package_error(
+      "Cannot find module '" + target_file + "'",
+      if internal { manifest } else { root },
+      "",
+    )
+  }
   let resolved = self.exact(
-    absolute(root, file),
+    target_file,
     parent,
     esm,
     meta,
@@ -595,6 +679,24 @@ fn Resolver::mapped(
     resolved
   }
 }
+
+///|
+extern "js" fn warn_esm_entry(
+  root : String, file : String, main : String, parent : String,
+) -> Unit =
+  #| (root, file, main, parent) => {
+  #|   const prefix = root.endsWith('/') ? root : root + '/';
+  #|   const entry = file.slice(prefix.length);
+  #|   const message = main
+  #|     ? 'Package ' + prefix + ' has a "main" field set to "' + main +
+  #|       '", excluding the full filename and extension to the resolved file at "' +
+  #|       entry + '", imported from ' + parent +
+  #|       '.\n Automatic extension resolution of the "main" field is deprecated for ES modules.'
+  #|     : 'No "main" or "exports" field defined in the package.json for ' + prefix +
+  #|       ' resolving the main entry point "' + entry + '", imported from ' + parent +
+  #|       '.\nDefault "index" lookups for the main are deprecated for ES modules.';
+  #|   globalThis.process?.emitWarning?.(message, "DeprecationWarning", "DEP0151");
+  #| }
 
 ///|
 fn Resolver::try_node_modules(
@@ -625,6 +727,7 @@ fn Resolver::try_node_modules(
         meta,
         cjs_error=cjs_error,
         condition_esm=condition_esm,
+        dependency=true,
       ),
     )
   }
@@ -646,10 +749,33 @@ fn Resolver::try_node_modules(
     }
     let lookup_path = below(modules, lookup_id)
     if sub == "." {
-      match self.as_directory(lookup_path) {
-        Found(file) => return Some((self.real)(file))
-        _ => return Some(Resolver::missing(id, parent, true, cjs_error=cjs_error))
+      let missing = match self.as_directory(lookup_path, esm=true) {
+        Found(file) => {
+          if self.format(file) == "module" {
+            let main = if self.manifest(lookup_path) is Some(pkg) &&
+              pkg.get("main") is Some(String(entry)) {
+              entry
+            } else {
+              ""
+            }
+            if main == "" || absolute(lookup_path, main) != file {
+              warn_esm_entry(lookup_path, file, main, parent)
+            }
+          }
+          return Some((self.real)(file))
+        }
+        InvalidMain(dest) => dest
+        Absent => below(lookup_path, "index.js")
       }
+      if cjs_error {
+        return Some(Resolver::missing(id, parent, true, cjs_error=true))
+      }
+      return Some(
+        loader_error(
+          "ERR_MODULE_NOT_FOUND",
+          "Cannot find package '" + missing + "' imported from " + parent,
+        ),
+      )
     }
     let resolved = self.exact(lookup_path, parent, true, meta, cjs_error=cjs_error)
     return Some(if !cjs_error && !suffix.is_empty() && !resolved.has_prefix("node:") {
@@ -661,10 +787,10 @@ fn Resolver::try_node_modules(
   if self.file(path) is Some(file) {
     return Some((self.real)(file))
   }
-  if (self.kind)(path) != 0 {
+  if (self.cjs_kind)(path) != 0 {
     match self.as_directory(path) {
       Found(file) => return Some((self.real)(file))
-      InvalidMain(dest) => return Some(invalid_main(dest))
+      InvalidMain(dest) => return Some(invalid_main(dest, path, id))
       Absent => ()
     }
   }
@@ -703,18 +829,15 @@ fn Resolver::resolve(
         if meta {
           return if path == "/" { "/" } else { path + "/" }
         }
-        return loader_error(
-          "ERR_UNSUPPORTED_DIR_IMPORT",
-          "Directory import '" + path + "' is not supported",
-        )
+        return directory_import_error(if path == "/" { path } else { path + "/" }, parent)
       }
       return self.exact(path, parent, true, meta, cjs_error=cjs_error)
     }
     if trailing {
       match self.as_directory(path) {
         Found(file) => return (self.real)(file)
-        InvalidMain(dest) => return invalid_main(dest)
-        Absent => return Resolver::missing(path, parent, false)
+        InvalidMain(dest) => return invalid_main(dest, path, id)
+        Absent => return Resolver::missing(id, parent, false)
       }
     }
     if self.file(path) is Some(file) {
@@ -722,10 +845,12 @@ fn Resolver::resolve(
     }
     match self.as_directory(path) {
       Found(file) => return (self.real)(file)
-      InvalidMain(dest) => return invalid_main(dest)
+      InvalidMain(dest) => return invalid_main(dest, path, id)
       Absent => ()
     }
-    return self.exact(path, parent, false, meta)
+    // CJS retains the original request in a failure, whereas the ESM
+    // error above identifies the normalized path.
+    return if meta { path } else { Resolver::missing(id, parent, false) }
   }
   let scope_result = self.scope(base)
   if id.has_prefix("#") {
@@ -830,6 +955,7 @@ fn Resolver::resolve(
     }
   } else {
     let mut dir = base
+    let root = (self.resolution_root)(base)
     while true {
       let modules = below(dir, "node_modules")
       if self.try_node_modules(
@@ -846,53 +972,92 @@ fn Resolver::resolve(
       ) is Some(found) {
         return found
       }
-      if dir == "/" {
+      if dir == root || dir == "/" {
         break
       }
       dir = directory(dir)
     }
+  }
+  if esm && !cjs_error {
+    return loader_error(
+      "ERR_MODULE_NOT_FOUND",
+      "Cannot find package '" + name + "' imported from " + parent,
+    )
   }
   Resolver::missing(id, parent, esm, cjs_error=cjs_error)
 }
 
 ///|
 extern "js" fn publish_resolver(
-  setup : ((String) -> Int32, (String) -> String, (String) -> String) -> Unit,
+  setup : (
+    (String) -> Int32,
+    (String) -> String,
+    (String) -> String,
+    (String) -> Int32,
+    () -> FixedArray[String],
+    (String) -> String,
+  ) -> Unit,
 ) -> Unit =
   #| (setup) => {
-  #|   const H = globalThis.__nodeMbt.host;
-  #|   setup(H.kind, H.readText, H.realpath);
+  #|   const R = globalThis.__nodeMbt;
+  #|   const H = R.host;
+  #|   const kind = file => R.moduleKind ? R.moduleKind(file) : H.kind(file);
+  #|   setup(kind, file => R.readText(file),
+  #|         file => R.moduleRealpath ? R.moduleRealpath(file) : H.realpath(file),
+  #|         file => R.moduleStat ? R.moduleStat(file) : kind(file),
+  #|         () => R.extensionNames?.() ?? [".js", ".json", ".node"],
+  #|         file => R.resolutionRoot?.(file) ?? "/");
   #| }
 
 ///|
+// Keep this a property of the individual lookup. A main module may use
+// a different path policy from its dependencies, even during a nested load.
+fn Resolver::with_symlinks(self : Resolver, preserve : Bool) -> Resolver {
+  if preserve {
+    { ..self, real: file => file }
+  } else {
+    self
+  }
+}
+
+///|
 extern "js" fn bind_resolver(
-  resolve : (String, String, Bool, Bool) -> String,
+  resolve : (String, String, Bool, Bool, Bool) -> String,
   format : (String) -> String,
   condition : (String, Bool) -> Unit,
-  scoped : (String, String, Bool, Bool, FixedArray[String]) -> String,
-  with_paths : (String, String, Bool, Bool, FixedArray[String], Bool, FixedArray[String]) -> String,
+  scoped : (String, String, Bool, Bool, FixedArray[String], Bool) -> String,
+  with_paths : (String, String, Bool, Bool, FixedArray[String], Bool, FixedArray[String], Bool) -> String,
   native_pkg : (String) -> String,
   set_override : ((String) -> String) -> Unit,
+  clear_packages : (String) -> Unit,
 ) -> Unit =
-  #| (resolve, format, condition, scoped, withPaths, nativePkg, setOverride) => {
+  #| (resolve, format, condition, scoped, withPaths, nativePkg, setOverride, clearPackages) => {
   #|   const R = globalThis.__nodeMbt;
-  #|   R.resolve = (id, parent, esm, meta = false) => resolve(id, parent, esm, meta);
+  #|   const keep = main => main ? R.preserveSymlinksMain : R.preserveSymlinks;
+  #|   R.resolve = (id, parent, esm, meta = false, main = false) =>
+  #|     resolve(id, parent, esm, meta, keep(main));
   #|   R.format = format;
   #|   R.condition = condition;
-  #|   R.resolveScoped = scoped;
-  #|   R.resolveWithPaths = (id, parent, esm, meta, conditions, paths) =>
-  #|     withPaths(id, parent, esm, meta, conditions ?? [], conditions !== undefined, paths);
+  #|   R.resolveScoped = (id, parent, esm, meta, conditions, main) =>
+  #|     scoped(id, parent, esm, meta, conditions, keep(main));
+  #|   R.resolveWithPaths = (id, parent, esm, meta, conditions, paths, main) =>
+  #|     withPaths(id, parent, esm, meta, conditions ?? [], conditions !== undefined, paths, keep(main));
   #|   R.nativeReadPackage = nativePkg;
   #|   R.setPackageOverride = setOverride;
+  #|   R.clearPackageCache = clearPackages;
   #| }
 
 ///|
 fn install_resolver() -> Unit {
-  publish_resolver((kind, read, real) => {
+  publish_resolver((kind, read, real, cjs_kind, extensions, resolution_root) => {
     let conditions = { "node": true, "node-addons": true, "module-sync": true }
-    let r : Resolver = { kind, read, real, packages: {}, conditions, override_pkg: _ => "", }
+    let r : Resolver = {
+      kind, cjs_kind, extensions, resolution_root, read, real, packages: {}, conditions,
+      override_pkg: _ => "",
+    }
     bind_resolver(
-      (id, parent, esm, meta) => r.resolve(id, parent, esm, 0, meta),
+      (id, parent, esm, meta, preserve) =>
+        r.with_symlinks(preserve).resolve(id, parent, esm, 0, meta),
       file => r.format(file),
       (key, enabled) => {
         if enabled {
@@ -901,15 +1066,15 @@ fn install_resolver() -> Unit {
           conditions.remove(key)
         }
       },
-      (id, parent, esm, meta, names) => {
+      (id, parent, esm, meta, names, preserve) => {
         let conditions = { "import": false, "require": false }
         for name in names {
           conditions[name] = true
         }
         let scoped = { ..r, conditions, }
-        scoped.resolve(id, parent, esm, 0, meta)
+        scoped.with_symlinks(preserve).resolve(id, parent, esm, 0, meta)
       },
-      (id, parent, esm, meta, names, has_conditions, paths) => {
+      (id, parent, esm, meta, names, has_conditions, paths, preserve) => {
         let active = if has_conditions {
           let map = { "import": false, "require": false }
           for name in names {
@@ -920,13 +1085,24 @@ fn install_resolver() -> Unit {
           r
         }
         let search = Array::from_iter(paths.iter())
-        active.resolve(id, parent, esm, 0, meta, search_paths=Some(search))
+        active.with_symlinks(preserve).resolve(
+          id, parent, esm, 0, meta, search_paths=Some(search),
+        )
       },
       root => match r.native_manifest(root) {
         Some(fields) => Json::object(fields).stringify()
         None => ""
       },
       hook => r.override_pkg = hook,
+      root => {
+        let prefix = root + "/"
+        let keys : Array[String] = r.packages.keys().collect()
+        for key in keys {
+          if key == root || key.has_prefix(prefix) {
+            r.packages.remove(key)
+          }
+        }
+      },
     )
   })
 }
@@ -970,7 +1146,7 @@ test "exports alternatives and conditional failures are distinct" {
   for target in ["./%2e%2E/lib", "./dir/NODE_MODULES/p", "../other"] {
     assert_eq(
       find_target(@json.to_json(target), ".", true, conditions),
-      Invalid,
+      Invalid(target),
     )
   }
 }
@@ -1023,18 +1199,22 @@ test "mapped targets keep suffixes for ESM identity and strip them for CJS" {
     "/pkg/name#part.js": "",
     "/pkg/name?part.js": "",
   }
+  let kind = (path : String) => {
+    if files.contains(path) {
+      1
+    } else if path == "/pkg" {
+      2
+    } else {
+      0
+    }
+  }
   let resolver : Resolver = {
-    kind: path => {
-      if files.contains(path) {
-        1
-      } else if path == "/pkg" {
-        2
-      } else {
-        0
-      }
-    },
+    kind,
     read: path => files.get(path).unwrap_or(""),
     real: path => path,
+    cjs_kind: kind,
+    extensions: () => [".js", ".json", ".node"],
+    resolution_root: _ => "/",
     packages: {},
     conditions: { "node": true },
     override_pkg: _ => "",
@@ -1081,18 +1261,22 @@ test "imports external targets use ESM resolution and aliases do not recurse" {
     "/host/node_modules/@scope", "/host/node_modules/@scope/pkg",
     "/host/node_modules/ex2", "/host/node_modules/ex2/lib",
   ]
+  let kind = (path : String) => {
+    if files.contains(path) {
+      1
+    } else if dirs.contains(path) {
+      2
+    } else {
+      0
+    }
+  }
   let resolver : Resolver = {
-    kind: path => {
-      if files.contains(path) {
-        1
-      } else if dirs.contains(path) {
-        2
-      } else {
-        0
-      }
-    },
+    kind,
     read: path => files.get(path).unwrap_or(""),
     real: path => path,
+    cjs_kind: kind,
+    extensions: () => [".js", ".json", ".node"],
+    resolution_root: _ => "/",
     packages: {},
     conditions: { "node": true },
     override_pkg: _ => "",
@@ -1114,4 +1298,24 @@ test "imports external targets use ESM resolution and aliases do not recurse" {
   assert_eq(resolver.mapped("/host", imports, "#extSubExt", parent, true, 0, false), "/host/node_modules/ext/sub.js")
   assert_eq(resolver.mapped("/host", imports, "#ex2", parent, false, 0, false), "/host/node_modules/ex2/lib/sub.js")
   assert_eq(resolver.mapped("/host", imports, "#ex2", parent, true, 0, false), "/host/node_modules/ex2/lib/sub.js\u0000?q")
+}
+
+///|
+test "link preservation applies to a single resolved name, including extension lookup" {
+  let kind = (file : String) => if file == "/alias/app.js" { 1 } else { 0 }
+  let resolver : Resolver = {
+    kind,
+    cjs_kind: kind,
+    extensions: () => [".js"],
+    resolution_root: _ => "/",
+    read: _ => "",
+    real: _ => "/actual/app.js",
+    packages: {},
+    conditions: {},
+    override_pkg: _ => "",
+  }
+  let entry = resolver.with_symlinks(true)
+  assert_eq(entry.resolve("./app", "/alias/start", false, 0, false), "/alias/app.js")
+  assert_eq(entry.resolve("./app.js", "/alias/start", true, 0, false), "/alias/app.js")
+  assert_eq(resolver.resolve("./app", "/alias/start", false, 0, false), "/actual/app.js")
 }

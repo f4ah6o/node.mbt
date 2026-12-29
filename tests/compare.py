@@ -1534,14 +1534,48 @@ for name in ("arguments", "exit", "warnings", "environment", "redirect", "timezo
     }
 CASES["options"]["process-warnings"]["__flags__"] = ["--no-warnings"]
 CASES["options"]["process-environment"]["__node_options__"] = "--pending-deprecation --no-warnings"
+for mode in ("arguments", "invalid", "providers", "workers"):
+    CASES["options"]["vfs-load-" + mode] = {
+        "main.cjs": (ROOT / "tests/loader/vfs-load.cjs").read_text(encoding="utf-8"),
+        "__args__": [mode],
+        "__timeout__": 30,
+    }
 CASES["options"]["trace-sync-io"] = {
     "main.cjs": (ROOT / "tests/loader/trace-sync-io.cjs").read_text(encoding="utf-8"),
     "__timeout__": 15,
 }
 CASES["rejections"] = runpy.run_path(str(ROOT / "tests/loader/rejections.py"))["CASES"]
 CASES["resolution"] = runpy.run_path(str(ROOT / "tests/loader/cases.py"))["CASES"]
+for fixture in ("live.mjs", "find.cjs", "edge.cjs", "shapes.cjs", "legacy.cjs", "errors.cjs",
+                "paths.cjs", "cache.cjs", "extensions.cjs", "register.cjs"):
+    name, extension = fixture.split(".")
+    CASES["resolution"]["module-" + name] = {
+        "main." + extension: (ROOT / "tests/loader" / ("module-" + fixture)).read_text(encoding="utf-8"),
+        "__flags__": ["--no-warnings"] if name in ("legacy", "extensions", "register") else [],
+    }
+for mode in ("cjs", "mjs", "workers", "hooks"):
+    CASES["resolution"]["module-links-" + mode] = {
+        "main.cjs": (ROOT / "tests/loader/module-links.cjs").read_text(encoding="utf-8"),
+        "__args__": [mode],
+        "__timeout__": 30,
+    }
+CASES["resolution"]["module-run-main"] = {
+    "main.cjs": "console.log('executed', require.main === module, module.id)",
+    "setup.cjs": (ROOT / "tests/loader/module-setup.cjs").read_text(encoding="utf-8"),
+    "__flags__": ["--require", "./setup.cjs"],
+}
 CASES["typescript"] = runpy.run_path(str(ROOT / "tests/loader/typescript.py"))["CASES"]
 CASES["hooks"] = runpy.run_path(str(ROOT / "tests/loader/hooks.py"))["CASES"]
+for name in ("thread", "order", "validation", "commonjs", "warnings", "flags", "outcome"):
+    flags = ["--no-warnings", "--conditions=custom"] if name in ("thread", "validation") else []
+    if name == "order":
+        flags = ["--no-warnings"]
+    CASES["hooks"]["async-" + name] = {
+        "main.cjs": (ROOT / "tests/loader" / ("async-" + name + ".cjs")).read_text(encoding="utf-8"),
+        "__flags__": flags,
+        "__timeout__": 30,
+    }
+
 CASES["signals"] = runpy.run_path(str(ROOT / "tests/loader/signals.py"))["CASES"]
 CASES["cluster"] = runpy.run_path(str(ROOT / "tests/loader/cluster.py"))["CASES"]
 CASES["resources"] = runpy.run_path(str(ROOT / "tests/loader/resources.py"))["CASES"]

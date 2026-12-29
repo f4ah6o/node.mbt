@@ -272,7 +272,7 @@ static void track_rejection(JSContext *ctx, JSValueConst promise, JSValueConst r
 
 static void report(JSContext *ctx, JSValueConst value) {
     Engine *e = JS_GetContextOpaque(ctx);
-    if (e && JS_IsObject(e->runtime) && JS_IsError(ctx, value)) {
+    if (e && JS_IsObject(e->runtime) && (JS_IsObject(value) || JS_IsSymbol(value))) {
         JSValue rendered = call_runtime(e, "formatUncaught", 1, &value);
         const char *formatted = JS_IsString(rendered) ? JS_ToCString(ctx, rendered) : NULL;
         if (formatted) {

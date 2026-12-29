@@ -195,6 +195,19 @@ static int nm_read_only(JSContext *ctx, JSValueConst receiver, JSAtom prop, int 
     # Strict deletion should identify the failing receiver without
     # consulting user-defined getters. Use the same descriptor-only
     # labels as assignment errors and the original borrowed receiver.
+    # Preserve the engine's throw-vs-false behavior for Reflect.defineProperty
+    # and use the original property key in Object.defineProperty errors.
+    replace("""        not_configurable:
+            return JS_ThrowTypeErrorOrFalse(ctx, flags, "property is not configurable");""",
+            """        not_configurable: {
+            char key[ATOM_GET_STR_BUF_SIZE];
+            return JS_ThrowTypeErrorOrFalse(ctx, flags, "Cannot redefine property: %s",
+                JS_AtomGetStr(ctx, key, sizeof(key), prop));
+        }""")
+    # All invalid URI encodings (including lone surrogates) are reported
+    # by the same exception in Node, regardless of the decoder branch.
+    replace("    JS_ThrowError(ctx, JS_URI_ERROR, fmt, ap);",
+            '    JS_ThrowError(ctx, JS_URI_ERROR, "URI malformed", ap);')
     replace('        JS_ThrowTypeError(ctx, "could not delete property");', """
         char name[ATOM_GET_STR_BUF_SIZE], key[ATOM_GET_STR_BUF_SIZE + 9], label[384];
         const char *text = JS_AtomGetStr(ctx, name, sizeof(name), prop);

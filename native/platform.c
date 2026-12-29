@@ -19,8 +19,55 @@
 #define NUM(obj, name, value) PUT(obj, name, JS_NewFloat64(ctx, (double)(value)))
 #define TEXT(obj, name, value) PUT(obj, name, JS_NewString(ctx, value))
 
+// Only the standalone CLI links with --wrap=main. A tool that links the
+// platform helpers into a different executable keeps its own entry point.
+extern int __real_main(int argc, char **argv) __attribute__((weak));
+static int title_ready;
+static uv_thread_t title_owner;
+
+int __wrap_main(int argc, char **argv) {
+    if (!__real_main) return 1;
+    if (argc > 0) {
+        char **copy = uv_setup_args(argc, argv);
+        if (copy && copy != argv) {
+            title_owner = uv_thread_self();
+            title_ready = 1;
+            argv = copy;
+        }
+    }
+    return __real_main(argc, argv);
+}
+
 static JSValue fail(JSContext *ctx, int status, const char *call) {
     return JS_Throw(ctx, nm_error(ctx, status, call, NULL));
+}
+
+HOST(process_title) {
+    if (argc) {
+        uv_thread_t self_id = uv_thread_self();
+        if (!title_ready || !uv_thread_equal(&self_id, &title_owner))
+            return JS_ThrowTypeError(ctx, "Cannot set the process title from this thread");
+        const char *title = JS_ToCString(ctx, args[0]);
+        if (!title) return JS_EXCEPTION;
+        int rc = uv_set_process_title(title);
+        JS_FreeCString(ctx, title);
+        return rc < 0 ? fail(ctx, rc, "uv_set_process_title") : JS_UNDEFINED;
+    }
+    // uv_get_process_title returns UV_ENOBUFS even if setup was skipped.
+    // Bound retries and read the title afresh so worker threads see updates.
+    if (title_ready) {
+        char small[256];
+        for (size_t size = sizeof(small); size <= 1024 * 1024; size *= 2) {
+            char *buf = size == sizeof(small) ? small : js_malloc(ctx, size);
+            if (!buf) return JS_EXCEPTION;
+            int rc = uv_get_process_title(buf, size);
+            JSValue result = rc == 0 ? JS_NewString(ctx, buf) : JS_UNDEFINED;
+            if (buf != small) js_free(ctx, buf);
+            if (rc == 0) return result;
+            if (rc != UV_ENOBUFS) break;
+        }
+    }
+    return JS_UNDEFINED;
 }
 
 HOST(errors) {
@@ -322,6 +369,7 @@ int nm_install_platform(JSContext *ctx, JSValueConst host) {
     if (TEXT(host, "compilerLibc", version) < 0) return -1;
 #endif
     struct { const char *name; JSCFunction *fn; int arity; } methods[] = {
+        {"processTitle", process_title, 0},
         {"libraries", libraries, 0},
         {"systemErrors", errors, 0}, {"chdir", change_directory, 1}, {"umask", mask, 0},
         {"userInfo", user_info, 0}, {"systemInfo", system_info, 0},

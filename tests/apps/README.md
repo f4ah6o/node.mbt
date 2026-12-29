@@ -11,7 +11,7 @@ python3 tests/apps/run.py --out /tmp/real-apps.json
 
 - 最初の試験は Node.js 同梱の semver 7.8.6 を直接実行する。配布版に npm がない場合は、同じ版のソースを展開して `--semver /path/to/node-v26.15.0/deps/npm/node_modules/semver` を付ける。パッケージ全体を相対パス順に並べた SHA-256 一覧のハッシュを照合してから起動する。
 - 他の依存はこのディレクトリの `package-lock.json` で固定している。既存の隔離インストールを使う場合は `--modules /path/to/node_modules` を指定できる。実行時に npm は不要。
-- グループは `semver commander yaml tsc express ws hono prettier acorn marked eslint webpack fastify babel socketio axios terser postcss asar undici node-fetch react vue svelte protobuf rollup mocha kysely graphql hydrate router` から複数指定できる。無指定では全グループを実行する。対照側だけを試す場合は `--reference-only` を付ける。比較未実施の結果は PASS に含めない。
+- グループは `semver commander yaml tsc express ws hono prettier acorn marked eslint webpack fastify babel socketio axios terser postcss asar undici node-fetch react vue svelte protobuf rollup mocha jiti vfs vfs-real vfs-dir vfs-zip linked kysely graphql hydrate router` から複数指定できる。無指定では全グループを実行する。対照側だけを試す場合は `--reference-only` を付ける。比較未実施の結果は PASS に含めない。
 - Electron 互換の別実行ファイルを Node モードで比較する場合は `--runtime /path/to/emoon --as-node` を指定する。両方の子に `ELECTRON_RUN_AS_NODE=1` を渡し、結果の `mode` を `run-as-node` として独立版と区別する。
 - `fixtures` は両ランタイムに共通の利用例と入力。semver、yaml、tsc、Prettier、Acorn、Marked、ESLint の CLI は配布されたエントリーポイントを使う。tsc は生成した JavaScript も各ランタイムで実行し、型エラー時に出力ファイルが生成されなかったことも比較する。Marked は明示した設定で HTML を出力し、ESLint は違反検出と `--fix-dry-run` による修正結果も試す。
 - `express/memory` は HTTP メッセージ、`ws/memory` はフレーム、`hono/fetch` は fetch ハンドラーをメモリ上で試す。`wire` は Duplex 上で HTTP の生バイト列をサーバーに渡す。Hono の `wire` と `tcp` はともに `@hono/node-server` を読み込む。`express/gzip` は圧縮した JSON の POST、`ws/deflate` は圧縮拡張を合意した接続での受信を、それぞれ Duplex 上で試す。
@@ -33,6 +33,11 @@ python3 tests/apps/run.py --out /tmp/real-apps.json
 - `react` は React DOM の HTML 生成、Node の Writable と Web の ReadableStream、Suspense の待機表示と完了、描画失敗の通知を比較する。Express と組み合わせた `express-wire` はメモリ上の Duplex を使う。`express-tcp` はループバックで GET、分割した JSON の POST、404、停止を別プロセスから確認する。
 - `hydrate` は webpack-cli でサーバー用とクライアント用のコードを同時にビルドする。React は JSX を Babel で、Vue は単一ファイルのコンポーネントを vue-loader で変換する。JS、CSS、ソースマップ、サーバー実行後の HTML を全バイトの SHA-256 で比較し、128 KiB を超えるファイルにはサイズも記録する。LinkeDOM で HTML を読み込み、クライアント用コードを実行して、元のボタンが保持されることとクリック後の表示の更新を確認する。実ブラウザでの描画とレイアウトは対象外。
 - `router` は React Router のサーバーエントリーとルート定義を使う。パラメーター付きの GET、HEAD、転送、POST、エラー境界、署名付き Cookie とメモリ内のセッションを比較する。`express-wire` と `express-tcp` は同じ Express アダプターを経由し、分割した日本語の入力とストリームで返る HTML、404 を確認する。TCP では終了も確認する。
+- `vfs` は `--experimental-vfs` を指定し、インストール済みの Acorn、Commander、YAML の各ファイルをそのままメモリー上に複製する。CLI の標準入力、構文エラー、ESM と CommonJS が同じボリューム内から解決することを検証する。
+- `vfs-real` では同じパッケージを試験ごとの一時ディレクトリに複製し、`RealFSProvider` をマウントして同じ入力を実行する。
+- `vfs-dir` と `vfs-zip` はインストール済みの Acorn と YAML の CLI をアプリの `main` に指定し、`--vfs-load` で起動する。一時ディレクトリと拡張子のない ZIP を使い、引数、標準入力、終了コード、標準出力、標準エラーを比較する。
+- `linked` は npm が作る `node_modules/.bin` とリンクされたパッケージディレクトリから YAML、Acorn、TypeScript の CLI を起動する。`--preserve-symlinks` と `--preserve-symlinks-main` を個別に試す。
+- `jiti` は配布 CLI、CommonJS、ESM、`--import jiti/register` を使い、列挙型と型専用の import を含む TypeScript の依存を実行する。CLI 引数、再読込時の同一性、使用方法の表示も比較する。各試行で変換キャッシュを共有しない。
 - `vue` は非同期の初期化と Teleport を含む同じ画面を文字列、Node ストリーム、Web ストリームで描画する。Vue と Svelte の `compile` は各コンパイラに単一ファイルのコンポーネントを渡し、出力された ES モジュールと CSS の全体を比較し、生成物を別プロセスで読み込んで HTML を確認する。`error` はそれぞれの構文エラー位置と診断を比較する。
 - `undici` は `MockAgent.disableNetConnect()` で実通信を禁止し、パッケージの `request` と `fetch`、グローバルの `fetch` を明示的な Dispatcher とプロセス全体の Dispatcher の両方で試す。307 による POST の再送、中止、未登録パスの拒否、未消化リクエストの表も比較する。
 - `undici/package-eventsource` と `undici/runtime-eventsource` は同じ MockAgent にパッケージ版と組み込み版の EventSource をそれぞれ接続する。複数行の通知、イベント ID を添えた再接続、204 による終了を確認する。

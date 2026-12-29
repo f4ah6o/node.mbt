@@ -24,6 +24,7 @@ pub fn install() -> Unit {
   install_requests()
   install_watch()
   install_dir()
+  install_vfs()
   install_tree()
   install_realpath()
   install_glob()

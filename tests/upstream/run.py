@@ -117,6 +117,20 @@ def prepare(archive, destination, tests):
             "fixtures/web-worker/typescript/entry.ts": "a937f5a9d19f4eb370fca107e9015c3c8ec01f564140edbc08dab94d4fd07ee7",
             "fixtures/web-worker/typescript/module.ts": "d053385cb21cf2b51d2b25bd3d5595dca509c6198d2c442451d606bb9787602d",
         })
+    if any(name.startswith(("test-async-loader-hooks-", "test-module-")) or name in {
+            "test-webworker-conditions.js", "test-common-wpt-webworker-error.js",
+            "test-require-symlink.js", "test-esm-symlink-main.js", "test-esm-symlink-type.js",
+            "test-require-resolve.js",
+            "test-require-resolve-opts-paths-relative.js"} for name in tests):
+        helpers.update(json.loads((HERE / "loader-fixtures.json").read_text()))
+    if "test-worker-node-options.js" in tests:
+        helpers["fixtures/spawn-worker-with-copied-env.js"] = (
+            "d136082c8554385b26ca5f9841e4304d169c6efe8e438b67e8214cf29fc1f090")
+        helpers["fixtures/spawn-worker-with-trace-exit.js"] = (
+            "00db132cfd9e6adad0c91db077a9017daa8f707f2cf3de6f298fc878e1ece300")
+    if "test-trace-exit-stack-limit.js" in tests:
+        helpers["fixtures/deep-exit.js"] = (
+            "1975bd0fba1392788b8dae8485cae126927e633830f57ac31f23814d258459b4")
     if "test-dotenv.js" in tests:
         helpers["fixtures/dotenv/valid.env"] = (
             "2630934c3515ecf460aa2cec305630f6fce0666f14de661c51ac3bd602882ce8")
@@ -365,17 +379,25 @@ def classify(a, b, diff):
 
 
 def reviewed_flags(flags, spec):
+    if flags == ["--preserve-symlinks"]:
+        return spec.get("sha256") in {
+            "d47dc6b08bf941816c019a915c8be01e57d9db888f9825cc9468560a8dbf1b2e",
+            "63892768b834d7a27bb8cf359adf7a6607ace6812d17708d47167a9238d79893",
+        }
+    if flags == ["--title=foo"]:
+        return spec.get("sha256") == "7dd455b83d5e81b8727867d4e1698e15549f53bef9b17edc3b9fd2e740246c11"
     # Treat the env-file pair as a unit. Neither arbitrary paths nor
     # environment flags from an unreviewed test may enter the CLI.
     if flags == ["--env-file", "test/fixtures/dotenv/valid.env"]:
         return spec.get("project_fixtures") == ["dotenv"]
-    if flags in (["--experimental-web-worker"], ["--experimental-web-worker", "--no-strip-types"]):
+    if flags in (["--experimental-web-worker"], ["--experimental-web-worker", "--no-strip-types"],
+                 ["--experimental-web-worker", "--conditions=custom-condition"]):
         return True
     return set(flags) <= {"--expose-gc", "--expose_gc", "--expose-internals", "--no-warnings", "--zero-fill-buffers",
                      "--experimental-test-module-mocks", "--experimental-require-module", "--enable-source-maps",
                      "--network-family-autoselection-attempt-timeout=123", "--no-network-family-autoselection",
                      "--no-node-snapshot", "--pending-deprecation", "--experimental-stream-iter",
-                     "--unhandled-rejections=warn", "--disable-warning=ExperimentalWarning",
+                     "--unhandled-rejections=warn", "--disable-warning=ExperimentalWarning", "--experimental-vfs",
                      "--no-experimental-strip-types", "--experimental-eventsource", "--no-experimental-websocket", "--test-only", "--no-deprecation"}
 
 

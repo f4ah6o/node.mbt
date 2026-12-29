@@ -44,9 +44,11 @@ def snapshot(root):
 
 def feature_flags(script):
     # Keep experimental tests distinct from the default module surface.
-    # Only the two declared flags can be selected by these fixtures.
+    # Each experimental API opts in independently.
     with open(script, encoding='utf-8') as source:
         line = source.readline().strip()
+    if line == '// Flags: --experimental-vfs':
+        return ('--experimental-vfs',)
     if not line.startswith('// Flags: --experimental-stream-iter'):
         return ()
     flags = tuple(line[len('// Flags: '):].split())

@@ -149,6 +149,25 @@ class TestFsReadfileStdoutComparison(unittest.TestCase):
 
 
 class ReviewedFlagsTests(unittest.TestCase):
+    def test_preserve_symlinks_fixtures(self):
+        approved = ["--preserve-symlinks"]
+        self.assertFalse(upstream_run.reviewed_flags(approved, {}))
+        for digest in (
+            "d47dc6b08bf941816c019a915c8be01e57d9db888f9825cc9468560a8dbf1b2e",
+            "63892768b834d7a27bb8cf359adf7a6607ace6812d17708d47167a9238d79893",
+        ):
+            spec = {"sha256": digest}
+            self.assertTrue(upstream_run.reviewed_flags(approved, spec))
+            self.assertFalse(upstream_run.reviewed_flags(["--preserve-symlinks-main"], spec))
+            self.assertFalse(upstream_run.reviewed_flags(approved + ["--no-warnings"], spec))
+
+    def test_title_fixture(self):
+        spec = {"sha256": "7dd455b83d5e81b8727867d4e1698e15549f53bef9b17edc3b9fd2e740246c11"}
+        self.assertTrue(upstream_run.reviewed_flags(["--title=foo"], spec))
+        self.assertFalse(upstream_run.reviewed_flags(["--title=foo"], {}))
+        for other in [["--title=bar"], ["--title", "foo"], ["--title=foo", "--no-warnings"]]:
+            self.assertFalse(upstream_run.reviewed_flags(other, spec))
+
     def test_environment_file_pair(self):
         approved = ["--env-file", "test/fixtures/dotenv/valid.env"]
         spec = {"project_fixtures": ["dotenv"]}
