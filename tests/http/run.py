@@ -25,7 +25,8 @@ HOST = "127.0.0.1"
 CASES = ("headers", "binary", "chunked", "expect", "bodyless", "head", "pipeline",
          "upgrade", "custom", "client", "metadata", "outgoing", "websocket", "url", "drain", "agent",
          "diagnostics", "options", "signals", "internals", "timeouts", "parser", "information", "pool",
-         "cancel", "finish", "chunks", "queued", "framing", "limits", "context", "performance", "client-headers")
+         "cancel", "finish", "chunks", "queued", "framing", "limits", "context", "performance", "client-headers",
+         "header-values")
 TIMEOUT = 8
 
 
@@ -234,7 +235,7 @@ def main():
     if args.mode != "tcp":
         cases.extend(CASES)
     if args.mode != "protocol":
-        cases.extend(["tcp-server", "tcp-client"])
+        cases.extend(["tcp-server", "tcp-client", "client-encoding", "response-writes", "response-errors"])
     for case in cases:
         pair = []
         for binary in (node, runtime):

@@ -415,3 +415,23 @@ test "worker text import can be enabled and disabled in order" {
     assert_eq(errors, [])
   }
 }
+
+///|
+test "worker VM modules accept the inherited and explicit flags in order" {
+  for inherited in [false, true] {
+    let applied = []
+    let invalid = []
+    let visible = worker_flags(
+      ["--experimental_vm_modules", "--no-experimental-vm-modules"],
+      inherited,
+      flag => applied.push(flag),
+      error => invalid.push(error),
+      _ => (),
+    )
+    assert_eq(visible, 2)
+    assert_eq(invalid, [])
+    assert_eq(applied, [
+      "--experimental-vm-modules", "--no-experimental-vm-modules",
+    ])
+  }
+}

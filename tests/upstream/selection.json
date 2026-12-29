@@ -8293,6 +8293,102 @@
     "group": "vm",
     "sha256": "4996f64a36f0d913c82694b36fd19618992eb3ec6e13145804e263b50a56c4e0"
   },
+  "test-vm-module-after-evaluate.js": {
+    "group": "vm-modules",
+    "sha256": "1d8163fbf74e5eecf37126d32e45133960f7b330272b4e9884eff9212c3c3228"
+  },
+  "test-vm-module-basic.js": {
+    "group": "vm-modules",
+    "sha256": "8fcc8b684c05c9862dc570f18cfb03f5b8d18a3400958ea946aa83f4cf5d106f"
+  },
+  "test-vm-module-cached-data.js": {
+    "group": "vm-modules",
+    "sha256": "abdeb7e3cbefdb9d84ea2f3d30b6f1db37d7f384543b84cf63072b46f87c5ceb"
+  },
+  "test-vm-module-dynamic-import-promise.js": {
+    "group": "vm-modules",
+    "sha256": "908095f81a282d9e42e774d39a099d7291af84045625ded8e806056d72877942"
+  },
+  "test-vm-module-dynamic-import.js": {
+    "group": "vm-modules",
+    "sha256": "086518c49339777ef669d5a3929762ed001bad2c72ef0a6719f0fee931cd5716"
+  },
+  "test-vm-module-dynamic-namespace.js": {
+    "group": "vm-modules",
+    "sha256": "a52aa1b1732ff21f4763119fe489798d2b6197e71a7a002a6c501106a0369266"
+  },
+  "test-vm-module-errors.js": {
+    "group": "vm-modules",
+    "sha256": "842595fc5152b669dceb4c9a09610fcc9a99b48db5d3245fc6d75cd29ef1b483"
+  },
+  "test-vm-module-evaluate-source-text-module.js": {
+    "group": "vm-modules",
+    "sha256": "2c50b2da74800d3635e77b5d9cd2aeecf48ea328b5183ae0589fbb374bfcf260"
+  },
+  "test-vm-module-evaluate-synthethic-module-rejection.js": {
+    "group": "vm-modules",
+    "sha256": "f4b45dc6ff4c3a503ec20eaf563b57ffbb58b8025b95bedba8b928ad4badabb5"
+  },
+  "test-vm-module-evaluate-synthethic-module.js": {
+    "group": "vm-modules",
+    "sha256": "a73638150b104c5bb2315a6893fc7388de07e19d7eb34205793b5890ae99b539"
+  },
+  "test-vm-module-evaluate-while-evaluating.js": {
+    "group": "vm-modules",
+    "sha256": "f3ea064ed6c98582fb74ec427b6970b622da57c0a1b5b5b311c7e3b9074f1c02"
+  },
+  "test-vm-module-hasasyncgraph.js": {
+    "group": "vm-modules",
+    "sha256": "d3321612e39bca10d0069715c795b5efd2eb723765646ac74c3ce451a999e926"
+  },
+  "test-vm-module-hastoplevelawait.js": {
+    "group": "vm-modules",
+    "sha256": "3a8e500f97b45b46b503731be26062c5fa0572c6250645b36f721068ca7b6259"
+  },
+  "test-vm-module-import-meta.js": {
+    "group": "vm-modules",
+    "sha256": "bc7bfd212883c33b8c664b8832f18feaad462cf3b358b62c4c91db8ec4fa7602"
+  },
+  "test-vm-module-instantiate.js": {
+    "group": "vm-modules",
+    "sha256": "77889f9b5b2b44dd71dfc238f4e00cccd04e35c41503cbdd438e3804eb1156b1"
+  },
+  "test-vm-module-link-shared-deps.js": {
+    "group": "vm-modules",
+    "sha256": "65c581b594c9d1ddac8c92803084fab17d79ac94b8525e843d46e510e941cbff"
+  },
+  "test-vm-module-link.js": {
+    "group": "vm-modules",
+    "sha256": "a1b7d9282f4e1524835c551c7d2a83b48e601441faf3446e2b52badf41d07ce9"
+  },
+  "test-vm-module-linkmodulerequests-circular.js": {
+    "group": "vm-modules",
+    "sha256": "2fc84c4a4fa2091981efb38698bbd5af118a85e3496cf088f85f3e657a837c63"
+  },
+  "test-vm-module-linkmodulerequests-deep.js": {
+    "group": "vm-modules",
+    "sha256": "ecdfd643214ae81b85158fb36116a165eb4ec853feac73475056e4066f874e28"
+  },
+  "test-vm-module-linkmodulerequests.js": {
+    "group": "vm-modules",
+    "sha256": "552e922e6bab16e65679fafafa2c95488ebd042d8c66baef2ac6b5d3de986e72"
+  },
+  "test-vm-module-modulerequests.js": {
+    "group": "vm-modules",
+    "sha256": "281cd98b9f59e1623e4e9b44a88410399b41cfa390c705b258c78a1286597217"
+  },
+  "test-vm-module-reevaluate.js": {
+    "group": "vm-modules",
+    "sha256": "38229f0682019d8190cc14bde8589fe4550d7417365da2b69cd1dc90bb8f9f1e"
+  },
+  "test-vm-module-referrer-realm.mjs": {
+    "group": "vm-modules",
+    "sha256": "5a1099c3b292e51f994664f66becdbceeeba85509eaf9f347634b547bee84aa0"
+  },
+  "test-vm-module-synthetic.js": {
+    "group": "vm-modules",
+    "sha256": "7912e0455ad36bfe7e5678292f88c3900c633c4af9c44f26e1d311523be2a7f5"
+  },
   "test-vm-new-script-new-context.js": {
     "group": "vm",
     "sha256": "afc92571d62188d0adcb8531acf9c37e8c6851f361b3a188b87ae7f1efc012b4"

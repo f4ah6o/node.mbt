@@ -52,6 +52,13 @@ python3 -B tests/worker/limits.py --out "$out/limits.json"
   [vm-context-import.cjs](cases/vm-context-import.cjs) は Worker 上の異なる VM での Promise、
   モジュールの同一性と警告を、[vm-context-wasm.cjs](cases/vm-context-wasm.cjs) は
   コンパイル禁止時の既存モジュールの再利用と例外の所属を確認します。
+  [vm-module-entry.mjs](cases/vm-module-entry.mjs) と [vm-module-disabled.cjs](cases/vm-module-disabled.cjs)
+  は VM モジュールの有効化と Worker への継承を調べます。
+  [vm-module-graph.cjs](cases/vm-module-graph.cjs) と [vm-module-phase.cjs](cases/vm-module-phase.cjs)
+  は循環依存・再エクスポート・要求の同一性を、[vm-module-loader.cjs](cases/vm-module-loader.cjs)
+  はコンテキストや関数ごとの動的 import を比較します。
+  [vm-module-gc.cjs](cases/vm-module-gc.cjs) と [vm-module-lifecycle.cjs](cases/vm-module-lifecycle.cjs)
+  は GC 後の名前空間、キャッシュ、例外、タイムアウトを検証します。
   [navigator.cjs](cases/navigator.cjs) と [navigator-internal.cjs](cases/navigator-internal.cjs)
   はメインスレッドと Worker での言語・プラットフォーム・ロックの同一性、getter の型検証、
   `--expose-internals` を指定した場合の初期化とプラットフォーム名の変換を検証します。

@@ -30,6 +30,12 @@ def main():
         parser.error("expected v26.15.0 reference")
     config = {
         'gc': {'__flags__': ['--expose-gc']},
+        'vm-module-entry': {'__flags__': ['--experimental-vm-modules', '--no-warnings']},
+        'vm-module-gc': {'__flags__': ['--experimental-vm-modules', '--no-warnings', '--expose-gc']},
+        'vm-module-graph': {'__flags__': ['--experimental-vm-modules', '--no-warnings']},
+        'vm-module-lifecycle': {'__flags__': ['--experimental-vm-modules', '--no-warnings']},
+        'vm-module-loader': {'__flags__': ['--experimental-vm-modules', '--no-warnings']},
+        'vm-module-phase': {'__flags__': ['--experimental-vm-modules', '--no-warnings']},
         'realm-close-gc': {'__flags__': ['--expose-gc']},
         'signal-gc': {'__flags__': ['--expose-gc']},
         'util-aborted-gc': {'__flags__': ['--expose-gc']},

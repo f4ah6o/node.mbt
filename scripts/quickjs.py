@@ -7,6 +7,7 @@ from quickjs_json import adapt_json
 from quickjs_strings import adapt_strings
 from quickjs_utilities import adapt_utilities
 from quickjs_vm import adapt_vm, adapt_vm_jobs
+from quickjs_vm_modules import adapt_vm_modules
 from quickjs_worker import adapt_worker
 from quickjs_wasm import adapt_wasm
 
@@ -164,7 +165,7 @@ void nm_qjs_vm_import_hook(JSContext *main, JSValue (*hook)(JSContext *, int))
 }
 
 int nm_qjs_vm_tag(JSContext *ctx, JSValueConst fn, int policy, JSAtom filename,
-                  int32_t line_offset, int32_t column_offset, int body)
+                  int32_t line_offset, int32_t column_offset, int body, JSValueConst loader)
 {
     JSFunctionBytecode *b = JS_VALUE_GET_TAG(fn) == JS_TAG_FUNCTION_BYTECODE ?
         JS_VALUE_GET_PTR(fn) : JS_GetFunctionBytecode(fn);
@@ -176,6 +177,8 @@ int nm_qjs_vm_tag(JSContext *ctx, JSValueConst fn, int policy, JSAtom filename,
         JS_ThrowStackOverflow(ctx);
         return -1;
     }
+    JS_FreeValue(ctx, b->nm_vm_loader);
+    b->nm_vm_loader = JS_DupValue(ctx, loader);
     b->nm_vm_import = policy;
     b->nm_vm_body = body;
     b->nm_vm_line = line_offset;
@@ -190,7 +193,7 @@ int nm_qjs_vm_tag(JSContext *ctx, JSValueConst fn, int policy, JSAtom filename,
     }
     for (int i = 0; i < b->cpool_count; i++) {
         if (JS_VALUE_GET_TAG(b->cpool[i]) == JS_TAG_FUNCTION_BYTECODE &&
-            nm_qjs_vm_tag(ctx, b->cpool[i], policy, filename, line_offset, column_offset, body) < 0)
+            nm_qjs_vm_tag(ctx, b->cpool[i], policy, filename, line_offset, column_offset, body, loader) < 0)
             return -1;
     }
     return 0;
@@ -200,18 +203,19 @@ static JSValue js_dynamic_import(JSContext *ctx, JSValueConst specifier, JSValue
 {""")
 
 # Direct eval retains the VM script's loader and referrer. Indirect eval
-# and Function constructors in VM code start with a missing callback.
+# and Function constructors inherit the context loader.
 adapt("    /* Could add a flag to avoid resolution if necessary */", """
     if (eval_type == JS_EVAL_TYPE_DIRECT || eval_type == JS_EVAL_TYPE_INDIRECT) {
         JSStackFrame *caller = ctx->rt->current_stack_frame;
         if (caller && eval_type == JS_EVAL_TYPE_INDIRECT)
             caller = caller->prev_frame;
         JSFunctionBytecode *owner = caller ? JS_GetFunctionBytecode(caller->cur_func) : NULL;
-        if (owner && owner->nm_vm_import) {
-            int direct = eval_type == JS_EVAL_TYPE_DIRECT;
-            int policy = direct ? owner->nm_vm_import : 1;
+        if ((owner && owner->nm_vm_import) || ctx->nm_vm_policy) {
+            int direct = eval_type == JS_EVAL_TYPE_DIRECT && owner && owner->nm_vm_import;
+            int policy = direct ? owner->nm_vm_import : (ctx->nm_vm_policy ? ctx->nm_vm_policy : 1);
+            JSValueConst loader = direct ? owner->nm_vm_loader : ctx->nm_vm_loader;
             JSAtom name = direct && owner->has_debug ? owner->debug.filename : JS_ATOM_NULL;
-            if (nm_qjs_vm_tag(ctx, fun_obj, policy, name, 0, 0, 0) < 0) {
+            if (nm_qjs_vm_tag(ctx, fun_obj, policy, name, 0, 0, 0, loader) < 0) {
                 JS_FreeValue(ctx, fun_obj);
                 goto fail1;
             }
@@ -224,6 +228,15 @@ adapt("    /* Could add a flag to avoid resolution if necessary */", """
 adapt("    args[2] = basename_val;", """
     JSStackFrame *frame = ctx->rt->current_stack_frame;
     JSFunctionBytecode *source = frame ? JS_GetFunctionBytecode(frame->cur_func) : NULL;
+    if (source && JS_IsObject(source->nm_vm_loader)) {
+        JSValueConst inputs[5] = { specifier_str, attributes, resolving_funcs[0], resolving_funcs[1],
+                                   JS_NewBool(ctx, source_phase) };
+        ret = JS_Call(ctx, source->nm_vm_loader, JS_UNDEFINED, 5, inputs);
+        if (JS_IsException(ret))
+            goto nm_reject_import;
+        JS_FreeValue(ctx, ret);
+        goto done;
+    }
     if (source && source->nm_vm_import && ctx->rt->nm_vm_before_import) {
         ret = ctx->rt->nm_vm_before_import(ctx, source->nm_vm_import);
         if (JS_IsException(ret))
@@ -1126,4 +1139,6 @@ source = "#ifdef NM_DUMP_LEAKS\n#define DUMP_LEAKS 1\n#endif\n" + source
 
 source = adapt_wasm(adapt_worker(adapt_utilities(adapt_async(source))))
 adapt_vm_jobs(adapt)
+vm_modules = adapt_vm_modules(adapt)
+source += "\n" + vm_modules
 Path(sys.argv[2]).write_text(adapt_dates(adapt_strings(source)))

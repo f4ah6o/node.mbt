@@ -172,7 +172,7 @@ JS_LIB_FULL := lib/buffer.js lib/events.js lib/path.js lib/process.js lib/warnin
 	$(if $(filter 1,$(NM_FEAT_ZLIB)),lib/zip.js,) lib/stream_iter.js \
 	$(if $(filter 1,$(NM_FEAT_INTL)),lib/temporal.js,) lib/platform.js \
 	$(if $(filter 1,$(NM_FEAT_INTL)),lib/intl.js,) \
-	$(if $(filter 1,$(NM_FEAT_SQLITE)),lib/sqlite.js,) lib/diagnostics.js lib/vm.js \
+	$(if $(filter 1,$(NM_FEAT_SQLITE)),lib/sqlite.js,) lib/diagnostics.js lib/vm.js lib/vm_modules.js \
 	lib/repl.js lib/serialization.js lib/child_process.js lib/ipc.js lib/signals.js \
 	lib/net.js lib/js_stream.js lib/tty.js lib/stdio.js lib/console.js lib/cluster.js lib/dgram.js lib/dns.js \
 	$(if $(filter 1,$(NM_FEAT_TLS)),lib/tls.js,) lib/http.js \
@@ -201,7 +201,7 @@ deps: $(if $(filter 1,$(NM_FEAT_WASM)),$(WASM_LIB),) .deps/ready .deps/node-v26.
 build dist:
 	mkdir -p $@
 
-build/quickjs.c: .deps/ready scripts/quickjs.py scripts/quickjs_vm.py scripts/quickjs_dates.py scripts/quickjs_async.py scripts/quickjs_utilities.py scripts/quickjs_dispose.py scripts/quickjs_worker.py scripts/quickjs_wasm.py scripts/quickjs_strings.py scripts/quickjs_json.py | build
+build/quickjs.c: .deps/ready scripts/quickjs.py scripts/quickjs_vm.py scripts/quickjs_vm_modules.py native/vm_modules.inc scripts/quickjs_dates.py scripts/quickjs_async.py scripts/quickjs_utilities.py scripts/quickjs_dispose.py scripts/quickjs_worker.py scripts/quickjs_wasm.py scripts/quickjs_strings.py scripts/quickjs_json.py | build
 	python3 scripts/quickjs.py $(QJS)/quickjs.c $@
 
 build/qjs-quickjs.o: build/quickjs.c build/flags.stamp
